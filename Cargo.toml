@@ -1,6 +1,6 @@
 [package]
 name="bobai"
-version="0.32.6"
+version="0.32.7"
 edition="2024"
 publish=false
 default-run="bobai"
@@ -28,3 +28,6 @@ strip=true
 [[bin]]
 name="bobai-overlay"
 path="src/overlay_main.rs"
+
+[build-dependencies]
+embed-resource = "2.5.2"

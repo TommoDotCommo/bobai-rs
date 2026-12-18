@@ -549,6 +549,10 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/bobai.png"))
+                    .expect("BobAI icon"),
+            )
             .with_inner_size(if preview && env::var_os("BOBAI_TEST_SMALL").is_some() {
                 [800., 560.]
             } else {
@@ -1909,7 +1913,7 @@ impl eframe::App for Desk {
                         if narrow {
                             let (r, _) =
                                 ui.allocate_exact_size(vec2(40., 42.), egui::Sense::hover());
-                            star(ui.painter(), r.center(), 19., HONEY);
+                            brand_icon(ui, r.center(), 40.);
                             for (i, name) in MENU.iter().enumerate() {
                                 if nav(ui, i, name, i == self.page) {
                                     self.page = i;

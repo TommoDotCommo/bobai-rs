@@ -61,30 +61,6 @@ impl Surface {
         self.round(x, y, w, 25, 7, tint(color));
         self.center(x + 2, y + 2, w - 4, 15, color, t);
     }
-    unsafe fn compass(&self, x: i32, y: i32) {
-        self.round(x - 12, y - 12, 24, 24, 12, GOLD);
-        self.round(x - 11, y - 11, 22, 22, 11, VIOLET);
-        let pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
-        for (r, c) in [(14, GOLD), (7, LIGHT)] {
-            let brush = CreateSolidBrush(c);
-            let old = SelectObject(self.dc, brush);
-            let points = [
-                (0, -r),
-                (3, -3),
-                (r, 0),
-                (3, 3),
-                (0, r),
-                (-3, 3),
-                (-r, 0),
-                (-3, -3),
-            ]
-            .map(|(a, b)| POINT { x: x + a, y: y + b });
-            Polygon(self.dc, points.as_ptr(), 8);
-            SelectObject(self.dc, old);
-            DeleteObject(brush);
-        }
-        SelectObject(self.dc, pen);
-    }
     pub(super) unsafe fn advisor_header(&self, v: &View, s: &Settings, align: bool) {
         self.wash(0, HEAD, 0x492b29, BAR);
         self.fill(0, HEAD - 1, 378, 1, EDGE);
@@ -99,7 +75,17 @@ impl Surface {
                 "Align   ·   Scroll to move   ·   Right-click to exit",
             );
         } else {
-            self.compass(23, 21);
+            DrawIconEx(
+                self.dc,
+                7,
+                5,
+                app_icon(32),
+                32,
+                32,
+                0,
+                null_mut(),
+                DI_NORMAL,
+            );
             self.text(44, 7, 74, 20, LIGHT, true, "BobAI");
             self.text(
                 118,

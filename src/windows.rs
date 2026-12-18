@@ -28,6 +28,17 @@ use windows_sys::Win32::{
     System::{LibraryLoader::GetModuleHandleW, Threading::*},
     UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
+// Shared handles belong to Windows. Request the nearest embedded size for each surface.
+unsafe fn app_icon(size: i32) -> HICON {
+    LoadImageW(
+        GetModuleHandleW(null()),
+        101usize as *const u16,
+        IMAGE_ICON,
+        size,
+        size,
+        LR_SHARED,
+    )
+}
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
@@ -1442,6 +1453,8 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
         wc.lpfnWndProc = Some(proc);
         wc.lpszClassName = class.as_ptr();
         wc.hInstance = GetModuleHandleW(null());
+        wc.hIcon = app_icon(GetSystemMetrics(SM_CXICON));
+        ensure!(!wc.hIcon.is_null(), "Missing BobAI application icon");
         wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
         ensure!(RegisterClassW(&wc) != 0, "Cannot register overlay window");
         let cfg = root.with_file_name("overlay-rust.json");
@@ -1458,8 +1471,8 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
         tray.uID = 1;
         tray.uCallbackMessage = WM_APP + 42;
         tray.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-        tray.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
-        let tip = wide("BobAI Rust · Control centre");
+        tray.hIcon = app_icon(GetSystemMetrics(SM_CXSMICON));
+        let tip = wide("BobAI · Control centre");
         tray.szTip[..tip.len()].copy_from_slice(&tip);
         Shell_NotifyIconW(NIM_ADD, &tray);
         let mut paused = false;

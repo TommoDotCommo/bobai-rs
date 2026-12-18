@@ -41,14 +41,36 @@ pub(super) fn star(p: &egui::Painter, c: Pos2, r: f32, color: Color) {
         ));
     }
 }
+pub(super) fn brand_icon(ui: &Panel, center: Pos2, size: f32) {
+    let key = egui::Id::new("bobai-logo");
+    let logo = ui
+        .ctx()
+        .data(|data| data.get_temp::<TextureHandle>(key))
+        .unwrap_or_else(|| {
+            let im = image::load_from_memory(include_bytes!("../assets/bobai.png"))
+                .expect("BobAI icon")
+                .thumbnail(96, 96)
+                .to_rgba8();
+            let tex = ui.ctx().load_texture(
+                "BobAI",
+                egui::ColorImage::from_rgba_unmultiplied([96, 96], &im),
+                egui::TextureOptions::LINEAR,
+            );
+            ui.ctx().data_mut(|data| data.insert_temp(key, tex.clone()));
+            tex
+        });
+    ui.painter().image(
+        logo.id(),
+        Rect::from_center_size(center, vec2(size, size)),
+        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+        Color::WHITE,
+    );
+}
 pub(super) fn brand(ui: &mut Panel) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 65.), Sense::hover());
     let p = ui.painter();
     let c = r.left_center() + vec2(24., -2.);
-    p.circle_stroke(c, 18., Stroke::new(1.3_f32, HONEY));
-    p.circle_filled(c, 16., Color::from_rgb(87, 52, 101));
-    star(p, c, 24., HONEY);
-    star(p, c, 10., CREAM);
+    brand_icon(ui, c, 48.);
     p.text(
         c + vec2(32., -8.),
         Align2::LEFT_CENTER,
