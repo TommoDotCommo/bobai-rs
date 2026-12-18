@@ -502,6 +502,7 @@ struct Settings {
     advisor: [i32; 2],
     tracker: [i32; 2],
     focus: bool,
+    keep_visible: bool,
     compact: bool,
     folded: bool,
     enabled: bool,
@@ -524,6 +525,7 @@ impl Default for Settings {
             advisor: [-1, -1],
             tracker: [-1, -1],
             focus: true,
+            keep_visible: true,
             compact: false,
             folded: false,
             enabled: true,
@@ -1399,6 +1401,7 @@ impl Ui {
         let s = &mut self.settings;
         let mut flags = [
             ("Focus view", &mut s.focus),
+            ("Keep visible when unfocused", &mut s.keep_visible),
             ("Tracker", &mut s.enabled),
             ("Turn and resources", &mut s.counters),
             ("Artwork", &mut s.images),
@@ -1837,13 +1840,19 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                 dirty = true;
             }
             let game = FindWindowW(null(), wide("Hearthstone").as_ptr());
-            let mut pid = 0;
-            let active = GetForegroundWindow();
-            GetWindowThreadProcessId(active, &mut pid);
             let show = !paused
-                && (!wait_game || !game.is_null())
-                && (game.is_null()
-                    || (IsIconic(game) == 0 && (active == game || pid == GetCurrentProcessId())));
+                && if game.is_null() {
+                    !wait_game
+                } else {
+                    IsWindowVisible(game) != 0
+                        && IsIconic(game) == 0
+                        && (ui.settings.keep_visible || {
+                            let active = GetForegroundWindow();
+                            let mut pid = 0;
+                            GetWindowThreadProcessId(active, &mut pid);
+                            active == game || pid == GetCurrentProcessId()
+                        })
+                };
             if visible != show {
                 visible = show;
                 if !show {

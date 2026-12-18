@@ -1420,6 +1420,7 @@ impl Desk {
                     "PANELS",
                     vec![
                         ("Tracker", &mut s.enabled),
+                        ("Keep visible when unfocused", &mut s.keep_visible),
                         ("Counters", &mut s.counters),
                         ("Artwork", &mut s.images),
                         ("Previews", &mut s.previews),

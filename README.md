@@ -156,6 +156,7 @@ Hover a blue card name, gallery entry or board tile to compare the normal and go
 ## Overlay controls
 
 - Drag a header by its grip to move a panel. Use the minus and plus controls to change its size. Panel bodies and badges pass clicks through to the game.
+- Keep visible when unfocused is on by default. Switching apps leaves BobAI over the game area. Minimize Hearthstone or pause BobAI from the tray to hide it. To hide on app switches, clear this option under Overlay → Panels and save the layout.
 - Focus opens by default with the recommended move, up to two follow-ups, one priority tip and available combat estimates. Older scouting is flagged when a recruit estimate uses a board outside the previous two turns.
 - Select Details in the advisor header for all notes, board strength and enabled card metrics. Choose Focus to switch back. Compact (+/−) shows just the main action.
 - Use the tracker arrows to change pages or select the page title to jump. Scroll over either header to read overflowing content. When a tracker page fits, the wheel changes pages. Hover over artwork for previews when available.
