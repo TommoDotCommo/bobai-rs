@@ -54,7 +54,7 @@ Enchanted Lasso evaluates the remaining shop minions, counting each slot once. O
 
 Sneed’s New Shredder gives the highest-Health minion in hand extra value for a shielded summon. Golden Shredder considers two. Equal Health splits the planning credit. The simulator samples ties when the hand is known. BobAI withholds estimates for unknown Shredder hands.
 
-The live overlay and Control Centre follow PowerTaskList combat markers while the recorder continues reading GameState. In Duos, **First fight simulation** covers only the opening 1v1. **Final fight simulation** replaces it once all four current opening boards can be simulated together. When both arrive together, the first result stays up for two seconds. Without a valid team result, only a calculable first fight can appear. The live Duos odds panel stays blank during recruitment and never fills missing boards from previous turns.
+The live overlay and Control Centre follow PowerTaskList combat markers while the recorder continues reading GameState. In Duos, **First fight simulation** covers only the opening 1v1. **Second fight simulation** uses the next observed 1v1, including surviving minions in their current condition. Both stay visible when available, even if the log delivers them together. **Final fight simulation** estimates the entire team round only when all four current opening boards are available and supported. The live Duos odds panel stays blank during recruitment and never fills missing boards from previous turns.
 
 ## Discover and positioning reviews
 

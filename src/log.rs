@@ -6,7 +6,6 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
 };
 #[derive(Default)]
 struct Entity {
@@ -92,7 +91,7 @@ pub struct Parser {
     playback: Option<State>,
     animating: bool,
     opening: Option<Wave>,
-    first_until: Option<Instant>,
+    second: Option<Wave>,
     wave_key: (i32, i32, i32),
     pub history: Vec<Wave>,
     pub teams: BTreeMap<i32, [Seen; 4]>,
@@ -125,21 +124,14 @@ impl Parser {
     pub fn displayed_wave(&self) -> Option<&Wave> {
         self.opening.as_ref()
     }
-    pub(crate) fn showing_first(&self) -> bool {
-        self.first_until.is_some()
-    }
-    fn advance_display(&mut self, now: Instant) -> bool {
-        if self.first_until.is_some_and(|end| now >= end) {
-            self.first_until = None;
-            return true;
-        }
-        false
+    pub fn second_wave(&self) -> Option<&Wave> {
+        self.second.as_ref()
     }
     fn clear_playback(&mut self) {
         self.animating = false;
         self.playback = None;
         self.opening = None;
-        self.first_until = None;
+        self.second = None;
     }
     /// Only the live tail consumes playback markers. Never apply a second
     /// copy of GameState entity mutations or change recording boundaries.
@@ -176,7 +168,7 @@ impl Parser {
             if line.contains(PHASE) && line.trim_end().ends_with("value=1") {
                 self.playback = self.snapshot(cat).filter(|s| s.phase == "combat");
                 self.opening = None;
-                self.first_until = None;
+                self.second = None;
             } else if waiting
                 && line.contains("BLOCK_START BlockType=ATTACK")
                 && let Some(w) = self.opening.as_ref()
@@ -186,11 +178,6 @@ impl Parser {
                 state.opponent_board = w.right.board.clone();
                 state.gems = w.left.gems;
                 state.enemy_gems = w.right.gems;
-                // All three waves can arrive in a single log read. Let the
-                // opening result be readable before displaying the team result.
-                if state.mode == "duos" {
-                    self.first_until = Some(Instant::now() + Duration::from_secs(2));
-                }
             }
         }
     }
@@ -1086,6 +1073,7 @@ impl Parser {
             board: s.opponent_board,
         };
         self.wave_key = key;
+        self.changes += 1;
         if s.mode == "duos" && enemy > 0 && enemy != pid {
             let [our, their] = &mut self.first_boards;
             for (team, id, board) in [(&mut *our, pid, &left), (&mut *their, enemy, &right)] {
@@ -1130,6 +1118,9 @@ impl Parser {
         // Later waves contain damaged survivors. Never label them as the opener.
         if self.opening.as_ref().is_none_or(|w| w.left.turn != turn) {
             self.opening = Some(wave.clone());
+            self.second = None;
+        } else if self.second.is_none() {
+            self.second = Some(wave.clone());
         }
         self.wave = Some(wave);
     }
@@ -1192,8 +1183,7 @@ impl Tail {
         let mut file = File::open(&path)?;
         let m = file.metadata()?;
         let idle = m.modified()?.elapsed().is_ok_and(|d| d.as_secs() > 120);
-        // A quiet log still needs a repaint when the first result expires.
-        let mut changed = self.parser.advance_display(Instant::now()) || idle != self.idle;
+        let mut changed = idle != self.idle;
         self.idle = idle;
         if self.path != path || m.len() < self.offset {
             self.parser = Parser {
@@ -1229,18 +1219,14 @@ impl Tail {
 mod attack_tests {
     use super::*;
     #[test]
-    fn opening_deadline_expires_once_and_resets_on_phase_change() {
-        let now = Instant::now();
+    fn phase_end_clears_both_fights() {
         let mut p = Parser {
-            first_until: Some(now + Duration::from_secs(2)),
+            opening: Some(Wave::default()),
+            second: Some(Wave::default()),
             ..Default::default()
         };
-        assert!(!p.advance_display(now));
-        assert!(p.advance_display(now + Duration::from_secs(2)));
-        assert!(!p.advance_display(now + Duration::from_secs(3)));
-        p.first_until = Some(now + Duration::from_secs(5));
         p.feed_live("PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=BACON_IN_COMBAT_PHASE value=0",&Catalog::default());
-        assert!(!p.showing_first());
+        assert!(p.displayed_wave().is_none() && p.second_wave().is_none());
     }
     #[test]
     fn whelp_requires_matching_active_power_and_consistent_tags() {

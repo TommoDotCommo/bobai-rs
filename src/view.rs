@@ -76,7 +76,15 @@ pub struct Badge {
     pub note: String,
 }
 #[derive(Clone, Default, Serialize)]
+pub struct FightSummary {
+    pub title: &'static str,
+    pub matchup: String,
+    pub odds: [i32; 3],
+}
+#[derive(Clone, Default, Serialize)]
 pub struct View {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prior_fights: Vec<FightSummary>,
     #[serde(skip)]
     pub counters: Vec<(&'static str, String)>,
     #[serde(skip)]
@@ -183,34 +191,33 @@ impl View {
             (own.and_then(|b| b.whelp), enemy.whelp),
         ))
     }
-    fn duos_combat(
+    pub fn duos_combat(
         &mut self,
         s: &State,
         cat: &Catalog,
         first: Option<&crate::log::Wave>,
         team: Option<&[Seen; 4]>,
-        hold_first: bool,
+        second: Option<&crate::log::Wave>,
     ) {
         let current = |b: &Seen| {
             b.turn == s.turn
                 && !b.board.is_empty()
                 && b.board.iter().all(|c| c.health > 0 && !c.name.is_empty())
         };
-        let team = team.filter(|boards| {
-            boards.iter().all(current) && combat::team_blocker(boards.each_ref(), true).is_none()
-        });
         self.advice.detail.clear();
-        if (hold_first || team.is_none())
-            && let Some(w) = first.filter(|w| {
-                current(&w.left)
-                    && current(&w.right)
-                    && combat::wave_blockers(&w.left)
-                        .chain(combat::wave_blockers(&w.right))
-                        .next()
-                        .is_none()
-            })
-        {
-            self.fight(
+        self.prior_fights.clear();
+        self.odds = None;
+        self.team_odds = false;
+        self.matchup.clear();
+        for (title, wave) in [
+            ("First fight simulation", first),
+            ("Second fight simulation", second),
+        ] {
+            let Some(w) = wave.filter(|w| current(&w.left) && current(&w.right)) else {
+                continue;
+            };
+            let mut result = Self::default();
+            result.fight(
                 &w.left.board,
                 w.left.gems,
                 Some(&w.left),
@@ -218,17 +225,27 @@ impl View {
                 cat,
                 if w.ours { "You" } else { "Partner" },
             );
-            if self.odds.is_some() {
-                self.advice.name = "First fight simulation".into();
-                self.matchup = format!("1v1 · {}", self.matchup);
-                return;
+            if let Some(odds) = result.odds {
+                self.prior_fights.push(FightSummary {
+                    title,
+                    matchup: result.matchup,
+                    odds,
+                });
             }
         }
-        if let Some(boards) = team {
+        if let Some(boards) = team.filter(|boards| {
+            boards.iter().all(current) && combat::team_blocker(boards.each_ref(), true).is_none()
+        }) {
             self.team(boards.each_ref(), cat, true, s);
             if self.team_odds {
                 self.advice.name = "Final fight simulation".into();
+                return;
             }
+        }
+        if let Some(fight) = self.prior_fights.pop() {
+            self.advice.name = fight.title.into();
+            self.odds = Some(fight.odds);
+            self.matchup = format!("1v1 · {}", fight.matchup);
         }
     }
     fn risk(&mut self, e: &combat::Estimate, s: &State, recent: bool) {
@@ -701,7 +718,7 @@ fn build_view(
                 cat,
                 p.displayed_wave(),
                 p.teams.get(&s.turn),
-                p.showing_first(),
+                p.second_wave(),
             );
         } else {
             if let Some(w) = p.displayed_wave().filter(|w| w.left.turn == s.turn) {
@@ -1844,36 +1861,50 @@ mod tests {
             right: side(1),
         };
         let mut all = [side(3), side(1), side(1), side(10)];
-        let simulate = |wave: Option<&crate::log::Wave>, team: Option<&[Seen; 4]>, hold| {
+        let simulate = |wave: Option<&crate::log::Wave>, team: Option<&[Seen; 4]>, second| {
             let mut v = View {
                 advice: row("Combat", "placeholder", ""),
                 ..Default::default()
             };
-            v.duos_combat(&state, &cat, wave, team, hold);
+            v.duos_combat(&state, &cat, wave, team, second);
             v
         };
-        let first = simulate(Some(&opening), Some(&all), true);
+        let second = crate::log::Wave {
+            ours: true,
+            left: side(1),
+            right: side(1),
+        };
+        let first = simulate(Some(&opening), None, None);
+        assert!(first.prior_fights.is_empty());
+        let two = simulate(Some(&opening), None, Some(&second));
+        assert_eq!(two.advice.name, "Second fight simulation");
+        assert_eq!(two.odds, Some([0, 100, 0]));
+        assert!(!two.team_odds);
+        assert_eq!(two.prior_fights[0].title, first.advice.name);
+        assert_eq!(two.prior_fights[0].odds, first.odds.unwrap());
         assert_eq!(first.advice.name, "First fight simulation");
         assert!(first.matchup.contains("Partner"));
         assert_eq!(first.odds, Some([100, 0, 0]));
         assert!(!first.team_odds);
-        let last = simulate(Some(&opening), Some(&all), false);
+        let last = simulate(Some(&opening), Some(&all), Some(&second));
+        assert_eq!(last.prior_fights.len(), 2);
+        assert_eq!(last.prior_fights[1].odds, two.odds.unwrap());
         assert_eq!(last.advice.name, "Final fight simulation");
         assert!(last.team_odds);
         assert_eq!(last.odds, Some([0, 0, 100]));
         all[3].turn = 4;
-        assert!(!simulate(Some(&opening), Some(&all), false).team_odds);
+        assert!(!simulate(Some(&opening), Some(&all), None).team_odds);
         all[3].turn = 5;
         all[3].board[0].name = "Auto Assembler".into();
-        let blocked = simulate(Some(&opening), Some(&all), false);
+        let blocked = simulate(Some(&opening), Some(&all), None);
         assert_eq!(blocked.odds, first.odds);
         assert_eq!(blocked.advice.name, first.advice.name);
         all[3].board.clear();
-        let blank = simulate(None, Some(&all), false);
+        let blank = simulate(None, Some(&all), None);
         assert!(blank.odds.is_none() && blank.advice.detail.is_empty() && blank.notes.is_empty());
         let mut unknown = opening;
         unknown.left.board[0].name = "Sneed's New Shredder".into();
-        let missing = simulate(Some(&unknown), None, false);
+        let missing = simulate(Some(&unknown), None, None);
         assert!(missing.odds.is_none() && missing.matchup.is_empty() && missing.notes.is_empty());
     }
     #[test]

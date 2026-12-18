@@ -767,6 +767,9 @@ impl Ui {
         {
             py += a.text(16, py, 346, 16, MINT, true, &v.context) + 7;
         }
+        for fight in &v.prior_fights {
+            py = a.fight_summary(py, fight);
+        }
         let top = py;
         py = a.advice(v, s, &mut self.images, top);
         if !s.compact && s.images && !v.advice.art.is_empty() {
@@ -1939,16 +1942,30 @@ unsafe fn preview(
                 )?;
             }
             if let Some((turn, team)) = p.teams.last_key_value()
-                && let Some(odds) = bobai::combat::duos(team.each_ref(), cat, true)
+                && bobai::combat::team_blocker(team.each_ref(), true).is_none()
             {
                 let mut fight = View {
                     in_combat: true,
-                    team_odds: true,
-                    odds: Some(odds),
-                    matchup: format!("Both teams · All four boards · T{turn}"),
                     ..Default::default()
                 };
-                fight.advice.name = "Final fight simulation".into();
+                let opener = bobai::log::Wave {
+                    ours: p
+                        .history
+                        .iter()
+                        .any(|w| w.left.turn == *turn && w.left.hero == team[0].hero),
+                    left: team[0].clone(),
+                    right: team[2].clone(),
+                };
+                fight.duos_combat(
+                    &bobai::model::State {
+                        turn: *turn,
+                        ..Default::default()
+                    },
+                    cat,
+                    Some(&opener),
+                    Some(team),
+                    p.second_wave(),
+                );
                 ui.paint(&fight, &rect, true);
                 for (from, to) in [("BobAI Rust", "CombatHeader"), ("Advice", "Combat")] {
                     fs::copy(

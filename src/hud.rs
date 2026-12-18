@@ -291,6 +291,21 @@ impl Surface {
         }
         y
     }
+    pub(super) unsafe fn fight_summary(&self, y: i32, fight: &bobai::view::FightSummary) -> i32 {
+        let [w, t, l] = fight.odds;
+        let title = self.text(16, y, 346, 18, LIGHT, true, fight.title);
+        let y = y + title;
+        let y = y + self.text(16, y, 346, 15, DIM, false, &fight.matchup) + 4;
+        for (i, (label, n, color)) in [("Win", w, MINT), ("Tie", t, GOLD), ("Loss", l, RED)]
+            .into_iter()
+            .enumerate()
+        {
+            let x = 16 + 118 * i as i32;
+            self.round(x, y, 110, 29, 8, tint(color));
+            self.center(x, y + 4, 110, 16, color, &format!("{label} {n}%"));
+        }
+        y + 40
+    }
     pub(super) unsafe fn odds(&self, y: i32, v: &View, odds: [i32; 3]) -> i32 {
         let [w, t, l] = odds;
         let mut x = 16;

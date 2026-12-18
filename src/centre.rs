@@ -1993,6 +1993,12 @@ impl eframe::App for Desk {
                             if let Some(s) = state {
                                 box_ui(ui,|ui|{
                                     resources(ui,s);
+                                    for fight in &v.prior_fights {
+                                        styled(ui,fight.title,19.,AQUA);
+                                        rich(ui,&fight.matchup);
+                                        let [w,t,l]=fight.odds;
+                                        metrics(ui,&[("Win",format!("{w}%")),("Tie",format!("{t}%")),("Loss",format!("{l}%"))]);
+                                    }
                                     styled(ui,&v.advice.name,23.,HONEY);
                                     rich(ui,&v.advice.detail);
                                     if let Some(a)=v.plan.first(){comparison(ui,&a.comparison);}
