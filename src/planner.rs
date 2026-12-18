@@ -1458,6 +1458,7 @@ fn search(
                     let us = crate::log::Seen {
                         turn: s.turn,
                         board: st.board.clone(),
+                        deity: st.deity,
                         gems: st.gems,
                         ..Default::default()
                     };

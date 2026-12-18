@@ -19,6 +19,89 @@ pub struct Finish {
     pub build: String,
     pub board_turn: i32,
 }
+fn enrich_board(saved: &mut serde_json::Value, b: &crate::log::Seen) -> bool {
+    use serde_json::json;
+    if saved["turn"] != b.turn
+        || saved["hero"] != b.hero
+        || saved["board"].as_array().is_none_or(|cards| {
+            cards.len() != b.board.len()
+                || cards
+                    .iter()
+                    .zip(&b.board)
+                    .any(|(v, c)| v["entityId"] != c.entity_id || v["cardId"] != c.card_id)
+        })
+    {
+        return false;
+    }
+    let mut changed = false;
+    let incoming = json!(b);
+    for key in ["whelp", "secrets", "deity"] {
+        if saved[key].is_null() && !incoming[key].is_null() {
+            saved[key] = incoming[key].clone();
+            changed = true;
+        }
+    }
+    if saved["gems"] == json!([1, 1]) && b.gems != (1, 1) && b.gems.0 > 0 && b.gems.1 > 0 {
+        saved["gems"] = incoming["gems"].clone();
+        changed = true;
+    }
+    for i in 0..b.board.len() {
+        for key in [
+            "combat",
+            "scriptStats",
+            "immuneWhileAttacking",
+            "rituals",
+            "undeadBonus",
+            "automatonCount",
+        ] {
+            let value = &incoming["board"][i][key];
+            if !value.is_null() && saved["board"][i][key].is_null() {
+                saved["board"][i][key] = value.clone();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+fn enrich_tape(saved: &mut serde_json::Value, t: &crate::coach::Tape) -> bool {
+    let mut changed = false;
+    if let Some(waves) = saved.get_mut("waves").and_then(|v| v.as_array_mut()) {
+        for (old, new) in waves.iter_mut().zip(&t.waves) {
+            if old["ours"] == new.ours {
+                changed |= enrich_board(&mut old["left"], &new.left);
+                changed |= enrich_board(&mut old["right"], &new.right);
+            }
+        }
+    }
+    for (turn, boards) in &t.teams {
+        let key = turn.to_string();
+        if let Some(old) = saved["teams"].get_mut(&key).and_then(|v| v.as_array_mut()) {
+            for (b, fresh) in old.iter_mut().zip(boards) {
+                changed |= enrich_board(b, fresh);
+            }
+        } else if saved["teams"][&key].is_null()
+            && boards.iter().any(|b| b.unopposed)
+            && boards
+                .iter()
+                .all(|b| b.turn == *turn && !b.board.is_empty())
+            && saved["waves"].as_array().is_some_and(|waves| {
+                waves.iter().any(|w| {
+                    w["left"]["turn"] == *turn
+                        && w["left"]["hero"] == boards[0].hero
+                        && w["right"]["hero"] == boards[2].hero
+                })
+            })
+        {
+            saved["teams"][&key] = serde_json::json!(boards);
+            changed = true;
+        }
+    }
+    if saved["attacks"].as_array().map_or(0, Vec::len) < t.attacks.len() {
+        saved["attacks"] = serde_json::json!(&t.attacks);
+        changed = true;
+    }
+    changed
+}
 pub struct History(Connection);
 impl History {
     pub fn open(cache: &Path) -> Result<Self> {
@@ -64,69 +147,29 @@ impl History {
                      ELSE excluded.tape END
                      WHERE json_array_length(excluded.tape,'$.steps')>json_array_length(detailed.tape,'$.steps')"
                 };
-                tx.execute(
+                let changed = tx.execute(
                     sql,
                     params![session, r.start, serde_json::to_string(&r.tape)?],
                 )?;
-                // Enrich older replays only when the original wave identity matches.
-                let enrich = |base: String, b: &crate::log::Seen| -> Result<()> {
-                    for (i, c) in b.board.iter().enumerate() {
-                        for (key, value) in [
-                            (
-                                "immuneWhileAttacking",
-                                c.immune_while_attacking.map(serde_json::Value::from),
-                            ),
-                            ("rituals", c.rituals.map(serde_json::Value::from)),
-                            ("undeadBonus", c.undead_bonus.map(serde_json::Value::from)),
-                        ] {
-                            if let Some(n) = value {
-                                tx.execute("UPDATE detailed SET tape=json_set(tape,?1,json(?2))
-                                WHERE session=?3 AND started=?4 AND json_extract(tape,?5||'.turn')=?6
-                                AND json_extract(tape,?5||'.hero')=?7 AND json_extract(tape,?8||'.entityId')=?9
-                                AND json_extract(tape,?1) IS NULL",params![format!("{base}.board[{i}].{key}"),n.to_string(),session,r.start,base,b.turn,b.hero,format!("{base}.board[{i}]"),c.entity_id])?;
-                            }
-                        }
+                if changed == 0 && !r.tape.engine.is_empty() {
+                    // Parse once per existing recording. Updating each card through
+                    // json_set separately rewrote megabytes per combat in the live loop.
+                    let original: String = tx.query_row(
+                        "SELECT json_object('waves',COALESCE(tape->'$.waves',json('[]')),
+                        'teams',COALESCE(tape->'$.teams',json('{}')),
+                        'attacks',COALESCE(tape->'$.attacks',json('[]')))
+                        FROM detailed WHERE session=? AND started=?",
+                        params![session, r.start],
+                        |row| row.get(0),
+                    )?;
+                    let mut saved: serde_json::Value = serde_json::from_str(&original)?;
+                    if enrich_tape(&mut saved, &r.tape) {
+                        tx.execute(
+                            "UPDATE detailed SET tape=json_set(tape,'$.waves',json(?),'$.teams',json(?),'$.attacks',json(?))
+                            WHERE session=? AND started=?",
+                            params![saved["waves"].to_string(),saved["teams"].to_string(),saved["attacks"].to_string(),session,r.start],
+                        )?;
                     }
-                    if !b.secrets.is_empty() {
-                        tx.execute("UPDATE detailed SET tape=json_set(tape,?1||'.secrets',json(?2))
-                            WHERE session=?3 AND started=?4 AND json_extract(tape,?1||'.hero')=?5
-                            AND json_extract(tape,?1||'.turn')=?6 AND json_extract(tape,?1||'.secrets') IS NULL",
-                            params![base,serde_json::to_string(&b.secrets)?,session,r.start,b.hero,b.turn])?;
-                    }
-                    if let Some(size) = b.whelp {
-                        tx.execute("UPDATE detailed SET tape=json_set(tape,?1||'.whelp',?2)
-                            WHERE session=?3 AND started=?4 AND json_extract(tape,?1||'.hero')=?5
-                            AND json_extract(tape,?1||'.turn')=?6 AND json_extract(tape,?1||'.whelp') IS NULL",
-                            params![base,size,session,r.start,b.hero,b.turn])?;
-                    }
-                    Ok(())
-                };
-                for (i, w) in r.tape.waves.iter().enumerate() {
-                    enrich(format!("$.waves[{i}].left"), &w.left)?;
-                    enrich(format!("$.waves[{i}].right"), &w.right)?;
-                }
-                for (turn, boards) in &r.tape.teams {
-                    if boards.iter().any(|b| b.unopposed)
-                        && boards
-                            .iter()
-                            .all(|b| b.turn == *turn && !b.board.is_empty())
-                    {
-                        tx.execute("UPDATE detailed SET tape=json_set(tape,?1,json(?2))
-                            WHERE session=?3 AND started=?4 AND json_extract(tape,?1) IS NULL
-                            AND EXISTS (SELECT 1 FROM json_each(tape,'$.waves') w
-                              WHERE json_extract(w.value,'$.left.turn')=?5
-                              AND json_extract(w.value,'$.left.hero')=?6 AND json_extract(w.value,'$.right.hero')=?7)",
-                            params![format!("$.teams.\"{turn}\""),serde_json::to_string(boards)?,session,r.start,turn,boards[0].hero,boards[2].hero])?;
-                    }
-                    for (i, b) in boards.iter().enumerate() {
-                        enrich(format!("$.teams.\"{turn}\"[{i}]"), b)?;
-                    }
-                }
-                // Backfill the observed timeline without replacing historical advice.
-                if !r.tape.attacks.is_empty() {
-                    tx.execute("UPDATE detailed SET tape=json_set(tape,'$.attacks',json(?))
-                        WHERE session=? AND started=? AND COALESCE(json_array_length(tape,'$.attacks'),0)<?",
-                        params![serde_json::to_string(&r.tape.attacks)?,session,r.start,r.tape.attacks.len()])?;
                 }
             }
         }
@@ -316,6 +359,37 @@ mod tests {
         assert!(db.recordings().unwrap()[0].1.teams[&1][1].unopposed);
     }
     #[test]
+    fn combat_backfill_is_idempotent_and_rejects_changed_entities() {
+        let mut b = crate::log::Seen {
+            turn: 3,
+            gems: (1, 1),
+            board: vec![crate::model::Card {
+                entity_id: 40,
+                card_id: "card".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut old = serde_json::json!(&b);
+        b.board[0].combat.extra_shields = 2;
+        b.deity = Some(crate::model::Deity {
+            dbid: 132532,
+            remaining: 3,
+            attack: 57,
+            health: 40,
+        });
+        b.gems = (2, 7);
+        b.board[0].entity_id = 42;
+        assert!(!enrich_board(&mut old, &b));
+        b.board[0].entity_id = 40;
+        assert!(enrich_board(&mut old, &b));
+        assert!(!enrich_board(&mut old, &b));
+        let saved: crate::log::Seen = serde_json::from_value(old).unwrap();
+        assert_eq!(saved.gems, (2, 7));
+        assert_eq!(saved.deity, b.deity);
+        assert_eq!(saved.board[0].combat.extra_shields, 2);
+    }
+    #[test]
     fn backfill_power_only_on_matching_turn_and_hero() {
         let mut db = History::init(Connection::open_in_memory().unwrap()).unwrap();
         let mut r = Finish {
@@ -363,7 +437,7 @@ mod tests {
         r.tape.engine = "old".into();
         r.tape.steps.push(Default::default());
         db.save(path, std::slice::from_ref(&r)).unwrap();
-        db.0.execute("UPDATE detailed SET tape=json_remove(tape,'$.attacks')", [])
+        db.0.execute("UPDATE detailed SET tape=json_set(json_remove(tape,'$.attacks'),'$.steps[0].score',json('1.23400000000000001234'))", [])
             .unwrap();
         r.tape.engine = "new".into();
         r.tape.attacks.push(crate::log::Attack {
@@ -372,6 +446,12 @@ mod tests {
         });
         db.save(path, std::slice::from_ref(&r)).unwrap();
         let saved = db.recordings().unwrap();
+        let original: String =
+            db.0.query_row("SELECT tape->'$.steps[0].score' FROM detailed", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(original, "1.23400000000000001234");
         assert_eq!(saved[0].1.engine, "old");
         assert_eq!(saved[0].1.attacks.len(), 1);
         r.tape.attacks.clear();

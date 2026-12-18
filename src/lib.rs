@@ -1,6 +1,7 @@
 pub mod card_family;
 pub mod coach;
 pub mod combat;
+pub mod combat_review;
 pub mod compat;
 pub mod data;
 pub mod decision;

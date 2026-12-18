@@ -127,7 +127,7 @@ fn run_app() -> Result<()> {
     );
     if matches!(cmd, "--help" | "help" | "-h") {
         println!(
-            "bobai check | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
+            "bobai check | combat-check | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
         );
         return Ok(());
     }
@@ -178,6 +178,15 @@ fn run_app() -> Result<()> {
         "centre" => windows::centre::open(cat, &root, logs)?,
         #[cfg(windows)]
         "game-worker" | "wait-game" => windows::run(cat, logs, &root)?,
+        "combat-check" => {
+            let games = bobai::history::History::open(&root)?.recordings()?;
+            let r = bobai::combat_review::Review::run(&games, &cat);
+            fs::write(
+                root.join("combat-review.json"),
+                serde_json::to_vec_pretty(&r)?,
+            )?;
+            println!("{}", r.summary());
+        }
         "recheck" => {
             let games = bobai::history::History::open(&root)?.recordings()?;
             let mut counts = std::collections::BTreeMap::new();

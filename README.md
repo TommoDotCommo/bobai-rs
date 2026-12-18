@@ -6,6 +6,16 @@ A standalone Battlegrounds advisor for Solo and Duos. It reads Hearthstone Power
 
 Download a Windows x64 ZIP from [Releases](https://github.com/TommoDotCommo/bobai-rs/releases). Extract both executables to the same folder and read START-HERE.md. Close both the tray process and Control Centre before replacing binaries between games.
 
+## Checking saved combats in v0.34
+
+Open **Validation → Check saved combats** or run `bobai.exe combat-check`. The check reads up to 60 local recordings, including games whose raw logs have rotated out. It writes the latest report to `combat-review.json` in the local cache. Use **Import logs** to fill gaps in older combat snapshots when the matching Power logs still exist.
+
+Each supported wave gets 320 trials. Each complete supported Duos round with a recorded win or loss gets 800 trials. A handoff is inferred from the next pairing in the same turn. A change of players can result from a stalemate. The check lists those inferences separately from recorded team results. Select a flagged match in Validation to inspect the turn. A flag means no trial reproduced that outcome. Small samples, missing effects and incomplete snapshots can all cause flags. Coverage and flags alone do not measure calibration.
+
+Combat now tracks remaining shield hits, magnetic Auto Assemblers, observed Avenge progress, active player Blood Gem values and Deity countdowns where exposed. It also carries effects through Duos fights and allows an unused reserve to fight after a stalemate. Trials keep the requested sample count. Percentages are rounded to whole numbers, with at least one point for each observed outcome.
+
+Combat remains an approximation. Random summon pools, simultaneous triggers, mid-combat copies, Deity buff distribution and hidden effects can diverge from the game. Unknown Deathrattles and missing required values can block a forecast. Old recordings without the original logs may lack these details.
+
 ## Comparing decisions in v0.32
 
 **Overlay and Live game.** The ranked recruit search compares visible purchase, play, pass, sale and upgrade sequences. A sale can also fund a specific immediate buy and play when one gold short. Refresh and Freeze are terminal choices because the next shop is unknown. A targeted refresh needs a standard buy reserve or a free refresh. The planner can still spend spare gold on a fallback refresh. Freeze protects unaffordable triples and build engines. The advisor checks hero powers separately.

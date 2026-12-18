@@ -958,6 +958,7 @@ fn build_view(
         {
             let us = Seen {
                 board: s.board.clone(),
+                deity: s.deity,
                 gems: s.gems,
                 turn: s.turn,
                 ..Default::default()
@@ -985,6 +986,7 @@ fn build_view(
                 if strong.is_some() || second.is_some() {
                     let us = Seen {
                         board: s.board.clone(),
+                        deity: s.deity,
                         gems: s.gems,
                         turn: s.turn,
                         ..Default::default()
@@ -1336,13 +1338,23 @@ fn recruit(
             {
                 let us = Seen {
                     board: s.board.clone(),
+                    deity: s.deity,
                     gems: s.gems,
                     turn: s.turn,
                     ..Default::default()
                 };
                 combat::team_placement([&us, ally, e, other], cat)
             } else {
-                combat::placement(&s.board, &e.board, cat, (s.gems, e.gems))
+                combat::seen_placement(
+                    &Seen {
+                        board: s.board.clone(),
+                        gems: s.gems,
+                        deity: s.deity,
+                        ..Default::default()
+                    },
+                    e,
+                    cat,
+                )
             }
         } else if warnings.is_empty() && !combat::position_sensitive(&s.board, cat) {
             if let Some(i) = s.board.iter().position(|c| {
@@ -1538,14 +1550,9 @@ pub fn reviews(p: &Parser, cat: &Catalog) -> Page {
         .rev()
         .take(5)
         .map(|w| {
-            let hint = combat::placement(
-                &w.left.board,
-                &w.right.board,
-                cat,
-                (w.left.gems, w.right.gems),
-            )
-            .map(|x| x.2)
-            .unwrap_or_else(|| "No reliable change".into());
+            let hint = combat::seen_placement(&w.left, &w.right, cat)
+                .map(|x| x.2)
+                .unwrap_or_else(|| "No reliable change".into());
             let mut hint = hint;
             if let Some([w, t, l]) = p
                 .teams

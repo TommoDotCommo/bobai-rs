@@ -173,6 +173,7 @@ pub fn analyze(s: &State, cat: &Catalog, enemy: &Seen, partner: &Partner) -> Com
             let us = Seen {
                 turn: s.turn,
                 board: board.to_vec(),
+                deity: s.deity,
                 gems: s.gems,
                 ..Default::default()
             };
@@ -188,13 +189,17 @@ pub fn analyze(s: &State, cat: &Catalog, enemy: &Seen, partner: &Partner) -> Com
             };
             combat::duos_samples([&us, partner, enemy, other], cat, false, n)
         } else {
+            let own = Seen {
+                deity: s.deity,
+                ..Default::default()
+            };
             Some(combat::wave_odds(
                 board,
                 &enemy.board,
                 cat,
                 (s.gems, enemy.gems),
                 n,
-                (None, Some(enemy)),
+                (Some(&own), Some(enemy)),
             ))
         }
     };

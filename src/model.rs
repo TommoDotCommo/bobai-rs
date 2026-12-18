@@ -5,6 +5,8 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Card {
+    #[serde(skip_serializing_if = "CombatTags::empty")]
+    pub combat: CombatTags,
     pub entity_id: i32,
     pub card_id: String,
     pub name: String,
@@ -48,6 +50,20 @@ pub struct Card {
     pub active: bool,
     pub targets: Vec<i32>,
 }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CombatTags {
+    pub extra_shields: u8,
+    pub avenge_progress: u8,
+    pub assemblers: [u8; 2],
+    pub golem: bool,
+    pub builder_ready: Option<bool>,
+}
+impl CombatTags {
+    pub fn empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
 impl Card {
     pub fn shredder(&self) -> bool {
         self.card_id.trim_end_matches("_G") == "BG21_HERO_030t"
@@ -78,12 +94,31 @@ impl Card {
     }
 }
 pub type Gems = (i32, i32);
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deity {
+    pub dbid: i32,
+    pub remaining: i32,
+    pub attack: i32,
+    pub health: i32,
+}
+impl Deity {
+    pub fn name(self) -> Option<&'static str> {
+        match self.dbid {
+            130610 => Some("C'Thun"),
+            132510 => Some("N'Zoth"),
+            132532 => Some("Y'Shaarj"),
+            _ => None,
+        }
+    }
+}
 fn base() -> Gems {
     (1, 1)
 }
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct State {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deity: Option<Deity>,
     pub phase: String,
     pub mode: String,
     pub turn: i32,

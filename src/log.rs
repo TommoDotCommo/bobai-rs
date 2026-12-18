@@ -42,6 +42,8 @@ fn field<'a>(s: &'a str, k: &str) -> &'a str {
 }
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Seen {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deity: Option<Deity>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unopposed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -76,6 +78,7 @@ pub struct Parser {
     entities: BTreeMap<i32, Entity>,
     players: BTreeMap<i32, i32>,
     names: HashMap<String, i32>,
+    combat_aliases: HashMap<String, i32>,
     game: i32,
     kind: String,
     current: i32,
@@ -181,6 +184,7 @@ impl Parser {
             {
                 state.board = w.left.board.clone();
                 state.opponent_board = w.right.board.clone();
+                state.deity = w.left.deity;
                 state.gems = w.left.gems;
                 state.enemy_gems = w.right.gems;
             }
@@ -443,12 +447,35 @@ impl Parser {
                 .and_then(|x| x.1.split_once(" tag="))
                 && let Some((tag, value)) = tags.split_once(" value=")
             {
-                self.set(
-                    self.reference(label),
+                // The two combat slots are reused under the active heroes' player names.
+                // Resolve only combat stats through these aliases, never recruit actions.
+                if tag == "BACON_CURRENT_COMBAT_PLAYER_ID" {
+                    let pid = int(value.split_whitespace().next().unwrap_or(""));
+                    if pid == 0 {
+                        self.combat_aliases.remove(label);
+                    } else if let Some((ours, p)) = self.local() {
+                        let slot = if pid == ours || pid == p.n("BACON_DUO_TEAMMATE_PLAYER_ID") {
+                            ours
+                        } else {
+                            self.dummy()
+                        };
+                        if let Some(id) = self.players.get(&slot) {
+                            self.combat_aliases.insert(label.to_owned(), *id);
+                        }
+                    }
+                }
+                let id = if matches!(
                     tag,
-                    value.split(' ').next().unwrap_or(""),
-                    cat,
-                )
+                    "BACON_BLOODGEMBUFFATKVALUE" | "BACON_BLOODGEMBUFFHEALTHVALUE"
+                ) {
+                    self.combat_aliases
+                        .get(label)
+                        .copied()
+                        .unwrap_or_else(|| self.reference(label))
+                } else {
+                    self.reference(label)
+                };
+                self.set(id, tag, value.split(' ').next().unwrap_or(""), cat)
             }
             return;
         }
@@ -724,11 +751,28 @@ impl Parser {
             targets: self.targets.get(&e.id).cloned().unwrap_or_default(),
             ..Default::default()
         };
+        c.combat.extra_shields =
+            (e.n("DIVINE_SHIELD") - e.n("DIVINE_SHIELD_DAMAGE") - 1).clamp(0, 255) as u8;
         if c.active {
             c.cost = e.n("INTERACTABLE_OBJECT_COST")
         }
         if let Some(d) = cat.cards.get(&e.key) {
             d.enrich(&mut c)
+        }
+        if c.name == "Tainted Tormentor" && e.yes("TAG_SCRIPT_DATA_NUM_1") {
+            c.script_stats = Some((e.n("TAG_SCRIPT_DATA_NUM_1"), 0));
+        }
+        let threshold = match c.name.as_str() {
+            "Merciless Warden" | "Deathly Striker" => 4,
+            "Vindictive Preacher" | "Timewarped Cage Gnawer" => 3,
+            _ => 0,
+        };
+        let remaining = e.n("TAG_SCRIPT_DATA_NUM_1");
+        if (1..=threshold).contains(&remaining) {
+            c.combat.avenge_progress = (threshold - remaining) as u8;
+        }
+        if c.name == "Prototype Builder" && e.tags.contains_key("TRIGGER_VISUAL") {
+            c.combat.builder_ready = Some(e.yes("TRIGGER_VISUAL"));
         }
         if c.name.is_empty() {
             c.name = e.key.clone()
@@ -787,6 +831,7 @@ impl Parser {
             next_partner: p.n("NEXT_OPPONENT_TEAMMATE_PLAYER_ID"),
             alternate: g.yes("BACON_ALT_TAVERN_IN_PROGRESS"),
             slots: self.choices.len(),
+            deity: self.deity(local),
             gems: p.gems(),
             enemy_gems: self
                 .players
@@ -826,6 +871,7 @@ impl Parser {
             s.phase = "recruit".into()
         }
         let button = format!("TB_BaconShopTechUp{:02}_Button", s.tavern_tier + 1);
+        let mut attachments = HashMap::<i32, CombatTags>::new();
         let mut rituals = HashMap::<i32, u16>::new();
         let mut army = HashMap::new();
         let mut automata = HashMap::new();
@@ -842,6 +888,12 @@ impl Parser {
             if active && kind == "ENCHANTMENT" && e.yes("ATTACHED") {
                 let id = e.n("ATTACHED");
                 match e.key.as_str() {
+                    "BG32_172e" | "BG32_172_Ge" => {
+                        let n = &mut attachments.entry(id).or_default().assemblers
+                            [usize::from(e.key == "BG32_172_Ge")];
+                        *n = n.saturating_add(1);
+                    }
+                    "BG36_MidGameEffect_000t61e" => attachments.entry(id).or_default().golem = true,
                     "BG37_900e" => {
                         let n = rituals.entry(id).or_default();
                         *n = n.saturating_add(1);
@@ -918,6 +970,10 @@ impl Parser {
             .chain(&mut s.hand)
             .chain(&mut s.shop)
         {
+            if let Some(tags) = attachments.get(&c.entity_id) {
+                c.combat.assemblers = tags.assemblers;
+                c.combat.golem = tags.golem;
+            }
             c.rituals = rituals.get(&c.entity_id).copied();
             c.undead_bonus = army.get(&c.entity_id).copied();
         }
@@ -942,10 +998,12 @@ impl Parser {
             (local, &mut s.hand),
             (local, &mut s.shop),
         ] {
-            for c in board
-                .iter_mut()
-                .filter(|c| matches!(c.name.as_str(), "Auto Assembler" | "Ancestral Automaton"))
-            {
+            for c in board.iter_mut().filter(|c| {
+                matches!(
+                    c.name.as_str(),
+                    "Auto Assembler" | "Ancestral Automaton" | "Prototype Builder"
+                ) || c.combat.assemblers != [0, 0]
+            }) {
                 c.automaton_count = automata.get(&owner).copied()
             }
         }
@@ -1012,6 +1070,17 @@ impl Parser {
             s.sync_shredder();
         }
         Some(s)
+    }
+    fn deity(&self, owner: i32) -> Option<Deity> {
+        let sigil = self.entities.values().find(|e| {
+            e.key == "BG_OldGod" && e.s("ZONE") == "SECRET" && e.n("CONTROLLER") == owner
+        })?;
+        Some(Deity {
+            dbid: sigil.n("TAG_SCRIPT_DATA_NUM_6"),
+            remaining: sigil.n("TAG_SCRIPT_DATA_NUM_1"),
+            attack: sigil.n("TAG_SCRIPT_DATA_NUM_2"),
+            health: sigil.n("TAG_SCRIPT_DATA_NUM_3"),
+        })
     }
     fn secrets(&self, owner: i32) -> Vec<String> {
         let mut active: Vec<_> = self
@@ -1103,6 +1172,7 @@ impl Parser {
         let left = Seen {
             unopposed: reserve && !s.board.is_empty(),
             secrets: self.secrets(local),
+            deity: s.deity,
             whelp: self.whelp(hero),
             turn,
             hero: self.card(hero, cat).name,
@@ -1113,6 +1183,7 @@ impl Parser {
         let right = Seen {
             unopposed: reserve && !s.opponent_board.is_empty(),
             secrets: self.secrets(dummy),
+            deity: self.deity(dummy),
             whelp: self.whelp(e),
             turn,
             hero: self.card(e, cat).name,
@@ -1270,6 +1341,40 @@ impl Tail {
 #[cfg(test)]
 mod attack_tests {
     use super::*;
+    #[test]
+    fn opponent_gems_follow_combat_alias_and_expire() {
+        let cat = Catalog::default();
+        let mut p = Parser::default();
+        for line in [
+            "Player EntityID=5 PlayerID=2",
+            "tag=BACON_DUO_TEAMMATE_PLAYER_ID value=4",
+            "Player EntityID=6 PlayerID=10",
+            "tag=BACON_DUMMY_PLAYER value=1",
+            "TAG_CHANGE Entity=temporary tag=BACON_CURRENT_COMBAT_PLAYER_ID value=8",
+            "TAG_CHANGE Entity=temporary tag=BACON_BLOODGEMBUFFHEALTHVALUE value=6",
+            "TAG_CHANGE Entity=temporary tag=BACON_CURRENT_COMBAT_PLAYER_ID value=0",
+            "TAG_CHANGE Entity=temporary tag=BACON_BLOODGEMBUFFHEALTHVALUE value=7",
+        ] {
+            p.power(line, &cat);
+        }
+        assert_eq!(p.entities[&6].gems(), (1, 7));
+        assert_eq!(p.entities[&5].gems(), (1, 1));
+    }
+    #[test]
+    fn partially_spent_divine_shield_survives_roundtrip() {
+        let p = Parser::default();
+        let e = Entity {
+            tags: HashMap::from([
+                ("DIVINE_SHIELD".into(), "3".into()),
+                ("DIVINE_SHIELD_DAMAGE".into(), "1".into()),
+            ]),
+            ..Default::default()
+        };
+        let c = p.card(&e, &Catalog::default());
+        let saved: Card = serde_json::from_value(serde_json::json!(c)).unwrap();
+        assert!(saved.divine_shield);
+        assert_eq!(saved.combat.extra_shields, 1);
+    }
     #[test]
     fn secrets_belong_to_the_active_controller_and_expire() {
         let mut p = Parser::default();

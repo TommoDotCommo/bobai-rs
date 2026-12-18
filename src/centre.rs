@@ -417,9 +417,13 @@ struct Desk {
     snapshot: (View, Option<State>),
     task: Option<mpsc::Receiver<String>>,
     status: String,
+    combat_review: Option<bobai::combat_review::Review>,
     report: Option<bobai::validation::Report>,
     shot: Option<PathBuf>,
     frames: usize,
+}
+fn load_combat_review(root: &Path) -> Option<bobai::combat_review::Review> {
+    serde_json::from_slice(&fs::read(root.join("combat-review.json")).ok()?).ok()
 }
 fn load_report(root: &Path) -> Option<bobai::validation::Report> {
     serde_json::from_slice(&fs::read(root.join("validation.json")).ok()?).ok()
@@ -541,6 +545,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
             String::new()
         },
         status: String::new(),
+        combat_review: load_combat_review(root),
         report: load_report(root),
         task: None,
         snapshot: Default::default(),
@@ -1063,6 +1068,21 @@ impl Desk {
             .filter(|w| w.left.turn == s.turn)
             .flat_map(|w| [&w.left, &w.right])
         {
+            if let Some(d) = b.deity
+                && let Some(name) = d.name()
+                && b.board.iter().any(|c| c.is("ABERRATION"))
+                && secrets.insert((&b.hero, name))
+            {
+                styled(
+                    ui,
+                    format!(
+                        "{} · {} {}/{} · {} deaths left",
+                        b.hero, name, d.attack, d.health, d.remaining
+                    ),
+                    17.,
+                    AQUA,
+                );
+            }
             for key in &b.secrets {
                 if secrets.insert((&b.hero, key)) {
                     styled(
@@ -1074,6 +1094,17 @@ impl Desk {
                 }
             }
             for c in &b.board {
+                if c.divine_shield && c.combat.extra_shields > 0 {
+                    rich(
+                        ui,
+                        format!(
+                            "{} · {} · Divine Shield absorbs {} hits",
+                            b.hero,
+                            c.name,
+                            1 + u16::from(c.combat.extra_shields)
+                        ),
+                    );
+                }
                 if let Some(n) = c.rituals
                     && effects.insert(c.entity_id)
                 {
@@ -1601,6 +1632,66 @@ impl Desk {
         });
     }
     fn validation(&mut self, ui: &mut Panel) {
+        box_ui(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                tag(ui, "COMBAT REPLAY CHECK");
+                if ui
+                    .add_enabled(
+                        self.task.is_none(),
+                        egui::Button::new("Check saved combats"),
+                    )
+                    .clicked()
+                {
+                    self.job("combat-check");
+                }
+            });
+            let Some(check) = &self.combat_review else {
+                ui.small("Compare simulated outcomes with saved matches, including games without Power logs.");
+                return;
+            };
+            ui.small(format!(
+                "Last check · v{} · {} games · {} inferred handoffs",
+                check.version, check.games, check.transitions
+            ));
+            metrics(
+                ui,
+                &[
+                    ("Waves", format!("{}/{}", check.simulated, check.waves)),
+                    ("Skipped", (check.waves - check.simulated).to_string()),
+                    (
+                        "Decisive teams",
+                        format!("{}/{}", check.checked, check.teams),
+                    ),
+                    ("Review", check.flags.len().to_string()),
+                ],
+            );
+            if !check.flags.is_empty() {
+                ui.small("No trial produced these outcomes. A teammate taking over can also mean a stalemate. Select a match to inspect the turn.");
+                for flag in &check.flags {
+                    if link_button(ui, format!("{} · T{}", flag.game, flag.turn)).clicked()
+                        && let Some(game) =
+                            self.records.iter().position(|(name, _)| name == &flag.game)
+                        && let Some(step) = self.records[game]
+                            .1
+                            .steps
+                            .iter()
+                            .rposition(|v| v.state.turn == flag.turn)
+                    {
+                        self.page = 2;
+                        self.game = game;
+                        self.step = step;
+                        self.show_move = false;
+                    }
+                    ui.small(&flag.detail);
+                }
+            }
+            ui.collapsing("Why waves were skipped", |ui| {
+                for (name, count) in &check.blockers {
+                    ui.label(format!("{count} × {}", bobai::combat::blocker_detail(name)));
+                }
+            });
+        });
+        ui.add_space(8.);
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(self.task.is_none(), egui::Button::new("Check recordings"))
@@ -2006,6 +2097,7 @@ impl eframe::App for Desk {
         {
             self.task = None;
             self.status = msg;
+            self.combat_review = load_combat_review(&self.root);
             self.report = load_report(&self.root);
             if let Err(e) = self.reload() {
                 self.status = e.to_string()
