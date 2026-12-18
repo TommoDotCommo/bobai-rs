@@ -167,7 +167,7 @@ At the first attack of each matchup, BobAI records active secrets by controller.
 
 ## Lobby scouting
 
-Hover a scouted hero’s name in Lobby → Standings to see the last observed lineup in combat order. The header shows the observation turn and age. The numbers below each card are its observed attack and health, which may differ from the printed card. Amber timestamps flag boards older than two turns. Unseen opponents have no preview. Hover the rank number for the hero card or use Browse to open a persistent board and inspect individual cards.
+Hover a scouted hero’s name in Lobby → Standings to see the last observed lineup in combat order. The header shows the observation turn and age. The numbers below each card are its observed attack and health, which may differ from the printed card. Amber timestamps flag boards older than two turns. Unseen opponents have no preview. Move from a hero name into the lineup and hover a minion for its full card and related cards. Hover the rank number for the hero card or use Browse to open a persistent board and inspect individual cards.
 
 ## Overlay controls
 
@@ -175,6 +175,7 @@ Hover a scouted hero’s name in Lobby → Standings to see the last observed li
 - Keep visible when unfocused is on by default. Switching apps leaves BobAI over the game area. Minimize Hearthstone or pause BobAI from the tray to hide it. To hide on app switches, clear this option under Overlay → Panels and save the layout.
 - Focus opens with the recommended move. Look above the card name for its slot and cost. Numbered steps follow the move. A close alternative is a different starting move. During combat, read the fight title above the win, tie and loss percentages. Older scouting is flagged when a recruit estimate uses a board outside the previous two turns.
 - Select Details in the advisor header for extra notes, board strength and enabled card metrics. Choose Focus to switch back. Compact (+/−) shows just the main action.
+- Hover a recommended card or a numbered follow-up step for full artwork when available. Cards, build targets and scouted lineups use smaller whole-card thumbnails.
 - Resource counters follow the right advisor. They sit above its header or directly below when there is no room above. Live Build shows the same commitment advice as the left guide, including key cards in hand.
 - Meta separates Duos hero results, Solo hero results and Solo tribes. The arrows move within a category. Average placement is lower for stronger finishes. Games is the sample size. Only heroes with 50+ games and tribes with 30+ games qualify.
 - Live Build stays below the right advisor independently of the left tab. During combat it shows the last shop snapshot. Hover a target for its full card. The status shows the hand slot, shop price or remaining tier upgrades.

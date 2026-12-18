@@ -58,8 +58,8 @@ impl Surface {
             .filter(|p| p.title == page.title)
             .map(|p| p.rows.len())
             .sum::<usize>();
-        self.wash(0, 48, 0x48312c, TEAL);
-        self.line(14, 9, 212, 21, LIGHT, &page.title);
+        self.wash(0, 36, 0x48312c, TEAL);
+        self.line(14, 4, 212, 20, LIGHT, &page.title);
         let Some(TrackerRow::Ranking { rank, .. }) = page.rows.first().map(|r| &r.display) else {
             let h = self.text(
                 14,
@@ -74,7 +74,7 @@ impl Surface {
         };
         self.center(
             205,
-            13,
+            7,
             139,
             15,
             MINT,
@@ -89,7 +89,7 @@ impl Surface {
         } else {
             "Finish out of 8. Lower is better."
         };
-        let mut y = 56 + self.text(14, 55, 324, 16, LIGHT, true, explanation) + 5;
+        let mut y = 40 + self.text(14, 40, 324, 16, LIGHT, true, explanation) + 2;
         y += self.text(
             14,
             y,
@@ -98,11 +98,11 @@ impl Surface {
             DIM,
             false,
             if tribes {
-                "BattleBytes · Solo builds with 30+ games. Small samples can shift quickly."
+                "BattleBytes · 30+ Solo games per tribe"
             } else {
-                "Firestone · 50+ games per hero. Use as a tiebreaker when choosing a hero."
+                "Firestone · 50+ games per hero"
             },
-        ) + 10;
+        ) + 5;
         for (x, w, t) in [
             (6, 38, if total > 1 { "#" } else { "" }),
             (45, 158, if tribes { "TRIBE" } else { "HERO" }),
@@ -124,21 +124,21 @@ impl Surface {
             let art = if let Some(img) = images.as_deref_mut()
                 && !row.art.is_empty()
             {
-                img.read_on(&row.art, 34, 50, TILE).is_some()
+                img.read_on(&row.art, 29, 42, TILE).is_some()
             } else {
                 false
             };
-            let left = if art { 83 } else { 46 };
-            let h = (self.text(400, 0, 206 - left, 16, LIGHT, true, &row.name) + 12).max(if art {
-                58
+            let left = if art { 76 } else { 46 };
+            let h = (self.text(400, 0, 206 - left, 16, LIGHT, true, &row.name) + 7).max(if art {
+                46
             } else if short {
-                42
+                34
             } else {
-                50
+                37
             });
             self.round(7, y, 338, h, 9, TILE);
             if art && let Some(img) = images.as_deref_mut() {
-                self.art(img, &row.art, 43, y + (h - 50) / 2, 34, 50);
+                self.art(img, &row.art, 43, y + (h - 42) / 2, 29, 42);
             }
             let mid = y + h / 2;
             if total > 1 {
@@ -182,7 +182,7 @@ impl Surface {
                     row.art.clone(),
                 ));
             }
-            y += h + 5;
+            y += h + 3;
         }
         if tribes {
             y += self.text(

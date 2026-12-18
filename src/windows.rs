@@ -485,6 +485,7 @@ impl Window {
                     | "BobAI Tracker"
                     | "Card marker"
                     | "Preview"
+                    | "Last board"
             ) {
                 let clip = CreateRectRgn(0, 0, 0, 0);
                 let clipped = GetWindowRgn(self.0, clip) != 0;
@@ -694,6 +695,10 @@ struct Ui {
     tracker: Window,
     counter: Window,
     preview: Window,
+    scout_panel: Window,
+    scout_cards: Vec<(RECT, String)>,
+    scout_area: Option<(RECT, usize)>,
+    scout_key: String,
     badges: Vec<Window>,
     images: Images,
     tab: usize,
@@ -720,6 +725,10 @@ impl Ui {
             tracker: Window::new("Panel", true),
             counter: Window::new("Counters", true),
             preview: Window::new("Preview", true),
+            scout_panel: Window::new("Last board", true),
+            scout_cards: vec![],
+            scout_area: None,
+            scout_key: String::new(),
             badges: vec![],
             images,
             tab: 0,
@@ -745,6 +754,7 @@ impl Ui {
             &self.pinned,
             &self.counter,
             &self.preview,
+            &self.scout_panel,
         ]
         .into_iter()
         .chain(&self.badges)
@@ -786,14 +796,21 @@ impl Ui {
         let counters = s.counters && !v.counters.is_empty();
         if counters {
             let n = v.counters.len();
-            let rows = if n <= 4 { 1 } else { 2 };
-            let h = rows * 48 + 4;
+            let rows = if n <= 6 { 1 } else { 2 };
+            let stride = if n <= 4 || n > 6 { 32 } else { 48 };
+            let h = rows * stride + 4;
             let bar = Surface::new(378, h);
             let per = n.div_ceil(rows as usize);
             for (i, (label, val)) in v.counters.iter().enumerate() {
                 let row = i / per;
                 let w = 370 / (n - row * per).min(per) as i32;
-                bar.resource(4 + (i % per) as i32 * w, 2 + row as i32 * 48, w, label, val);
+                bar.resource(
+                    4 + (i % per) as i32 * w,
+                    2 + row as i32 * stride,
+                    w,
+                    label,
+                    val,
+                );
             }
             let top = if y - r.top >= h + 6 {
                 y - h - 6
@@ -807,7 +824,7 @@ impl Ui {
             self.counter.hide();
         }
         let a = Surface::new(378, 2400);
-        let mut py = 12;
+        let mut py = 6;
         if !s.compact && !counters {
             py += a.text(16, py, 346, 16, MINT, true, &v.context) + 7;
         }
@@ -815,18 +832,33 @@ impl Ui {
             py = a.fight_summary(py, fight);
         }
         let top = py;
-        py = a.advice(v, s, &mut self.images, top);
-        if !s.compact && s.images && !v.advice.art.is_empty() {
-            self.hits.push((
-                RECT {
-                    left: x,
-                    top: y + HEAD + top,
-                    right: x + 378,
-                    bottom: y + HEAD + py.min(top + 112),
-                },
-                v.advice.art.clone(),
-            ))
+        let mut steps = vec![];
+        py = a.advice(v, s, &mut self.images, top, &mut steps);
+        if s.images {
+            let end = steps.first().map_or(py, |v| v.0);
+            steps.insert(0, (top, end, 0));
+            for (start, end, index) in steps {
+                let key = if index == 0 {
+                    &v.advice.art
+                } else if let Some(key) = v.plan_art.get(index) {
+                    key
+                } else {
+                    continue;
+                };
+                if !key.is_empty() {
+                    self.hits.push((
+                        RECT {
+                            left: x,
+                            top: y + HEAD + start,
+                            right: x + 378,
+                            bottom: y + HEAD + end,
+                        },
+                        key.clone(),
+                    ));
+                }
+            }
         }
+        let advice_hits = self.hits.len();
         if s.compact && v.in_combat {
             let text = match v.odds {
                 Some([w, t, l]) => format!(
@@ -846,7 +878,7 @@ impl Ui {
             }
             if s.focus {
                 if let Some((label, msg)) = v.focus_hint() {
-                    py += 7;
+                    py += 3;
                     let color = if matches!(label.as_str(), "RISK" | "CLEAVE") {
                         RED
                     } else {
@@ -903,7 +935,7 @@ impl Ui {
                     "Odds hidden · scouting is over two turns old",
                 ) + 12;
             } else if let Some(odds) = v.odds {
-                py = a.odds(py + 10, v, odds);
+                py = a.odds(py + 3, v, odds);
             }
         }
         if v.context.is_empty() {
@@ -933,10 +965,7 @@ impl Ui {
             (0, vec![])
         };
         let room = (available - height - 8).max(1);
-        let shown = (py + 10).min(room);
-        for (hit, _) in &mut self.hits {
-            hit.bottom = hit.bottom.min(y + HEAD + shown);
-        }
+        let shown = (py + 5).min(room);
         if height > 0 {
             let top = y + HEAD + shown + 6;
             self.pinned.show(&guide, x, top, height);
@@ -954,17 +983,13 @@ impl Ui {
             &self.advisor,
             &a,
             [x, y + HEAD],
-            (py + 10).min(2400),
+            (py + 5).min(2400),
             room,
             format!("{}{}{}", v.advice.name, s.focus, s.compact),
         );
-        if !v.advice.art.is_empty()
-            && s.images
-            && !s.compact
-            && let Some((hit, _)) = self.hits.first_mut()
-        {
+        for (hit, _) in &mut self.hits[..advice_hits] {
             hit.top = (hit.top - self.advice_scroll.offset).max(y + HEAD);
-            hit.bottom = (hit.bottom - self.advice_scroll.offset).min(r.bottom);
+            hit.bottom = (hit.bottom - self.advice_scroll.offset).min(y + HEAD + shown);
         }
         let [x, y] = s.tracker;
         if s.enabled {
@@ -1010,71 +1035,6 @@ impl Ui {
                         hit.bottom += y + TRACK_HEAD;
                         self.hits.push((hit, id));
                     }
-                } else if let Some(page) = page
-                    && self.tab == 2
-                {
-                    for pair in page.rows.chunks(2) {
-                        let mut end = yy;
-                        for (i, item) in pair.iter().enumerate() {
-                            let dx = i as i32 * 174 + 5;
-                            let (name, stats) =
-                                item.name.rsplit_once(" · ").unwrap_or((&item.name, ""));
-                            let title = panel.text(400, 0, 148, 17, LIGHT, true, name);
-                            let desc = panel.text(400, 0, 148, 15, DIM, false, &item.detail);
-                            let art = if s.images && !item.art.is_empty() {
-                                if short { 118 } else { 152 }
-                            } else {
-                                0
-                            };
-                            let art = if art > 0
-                                && self.images.read_on(&item.art, 100, art, TILE).is_some()
-                            {
-                                art
-                            } else {
-                                0
-                            };
-                            let h = title + desc + art + 58;
-                            panel.round(dx, yy + 6, 168, h, 12, TILE);
-                            let mut top = yy + 12;
-                            if art > 0 {
-                                panel.art(&mut self.images, &item.art, dx + 34, top, 100, art);
-                                top += art;
-                            }
-                            top += panel.draw_text(
-                                dx + 10,
-                                top,
-                                148,
-                                17,
-                                LIGHT,
-                                true,
-                                name,
-                                DT_CENTER | DT_WORDBREAK,
-                            ) + 4;
-                            panel.pill(
-                                dx + 35,
-                                top,
-                                98,
-                                if stats.ends_with('g') {
-                                    GOLD
-                                } else {
-                                    HUD_LILAC
-                                },
-                                stats,
-                            );
-                            panel.text(dx + 10, top + 30, 148, 15, DIM, false, &item.detail);
-                            end = end.max(yy + 12 + h);
-                            self.hits.push((
-                                RECT {
-                                    left: x + dx,
-                                    top: y + TRACK_HEAD + yy,
-                                    right: x + dx + 168,
-                                    bottom: y + TRACK_HEAD + yy + h + 6,
-                                },
-                                item.art.clone(),
-                            ));
-                        }
-                        yy = end;
-                    }
                 } else if let Some(page) = page {
                     if self.tab == 0
                         && self.index == 0
@@ -1097,10 +1057,10 @@ impl Ui {
                         if let Some(end) = panel.special_row(yy, &item.display) {
                             yy = end;
                         } else if let Some((n, _)) = item.progress {
-                            panel.wash(yy, 35, 0x402c2b, BG);
+                            panel.wash(yy, 28, 0x402c2b, BG);
                             panel.text(
                                 16,
-                                yy + 9,
+                                yy + 4,
                                 320,
                                 14,
                                 MINT,
@@ -1111,81 +1071,92 @@ impl Ui {
                                     "ON YOUR BOARD"
                                 },
                             );
-                            yy += 35;
-                            yy += panel.text(16, yy, 320, 24, LIGHT, true, &item.name) + 4;
+                            yy += 28;
+                            yy += panel.text(16, yy, 320, 21, LIGHT, true, &item.name) + 4;
                             let (reason, tactic) =
                                 item.detail.split_once('\n').unwrap_or((&item.detail, ""));
                             yy += panel.text(16, yy, 320, 17, HUD_LILAC, true, reason) + 6;
-                            yy += panel.text(16, yy, 320, 17, DIM, false, tactic) + 14;
+                            yy += panel.text(16, yy, 320, 16, DIM, false, tactic) + 6;
                             if page.rows.iter().any(|r| r.target.is_some()) {
                                 panel.text(16, yy, 320, 14, GOLD, true, "CARDS TO LOOK FOR");
                                 yy += 23;
                             }
                         } else {
-                            let target = item.target.is_some();
+                            let live = item.target.as_ref().is_some_and(|v| v.3);
+                            let art_h = if self.tab == 2 { 76 } else { 58 };
                             let art = s.images
                                 && !item.art.is_empty()
                                 && self
                                     .images
-                                    .read_on(
-                                        &item.art,
-                                        52,
-                                        if short { 64 } else { 76 },
-                                        if item.target.as_ref().is_some_and(|v| v.3) {
-                                            TEAL
-                                        } else {
-                                            TILE
-                                        },
-                                    )
+                                    .read_on(&item.art, 50, art_h, if live { TEAL } else { TILE })
                                     .is_some();
-                            let left = if art { 78 } else { 20 };
-                            let width = TRACKER_WIDTH - left - 20;
-                            let title = panel.text(370, 0, width, 19, LIGHT, true, &item.name);
-                            let detail = if target {
-                                54
+                            let left = if art { 66 } else { 16 };
+                            let width = TRACKER_WIDTH - left - 16;
+                            let (title, stat) = if self.tab == 2 {
+                                item.name.rsplit_once(" · ").unwrap_or((&item.name, ""))
                             } else {
-                                panel.text(370, 0, width, 17, DIM, false, &item.detail)
+                                (item.name.as_str(), "")
                             };
-                            let art_h = if short { 64 } else { 76 };
-                            let height = (title + detail + if short { 14 } else { 20 })
-                                .max(if art { art_h + 16 } else { 50 });
-                            yy += if short { 5 } else { 7 };
-                            let live = item.target.as_ref().is_some_and(|v| v.3);
+                            let title_w = width - if stat.is_empty() { 0 } else { 63 };
+                            let title_h = panel
+                                .text(370, 0, title_w, 17, LIGHT, true, title)
+                                .max(if stat.is_empty() { 0 } else { 25 });
+                            let detail = if let Some((tier, key, loc, _)) = &item.target {
+                                format!(
+                                    "T{tier}   ·   {}   ·   {loc}",
+                                    if *key { "Core" } else { "Support" }
+                                )
+                            } else {
+                                item.detail.clone()
+                            };
+                            let detail_h = if detail.is_empty() {
+                                0
+                            } else {
+                                panel.text(370, 0, width, 16, DIM, false, &detail) + 2
+                            };
+                            let height =
+                                (title_h + detail_h + 10).max(if art { art_h + 4 } else { 32 });
+                            yy += 4;
                             panel.row_tile(yy, height, live);
                             if art {
-                                let y = yy + (height - art_h) / 2;
-                                panel.art(&mut self.images, &item.art, 16, y, 52, art_h);
+                                panel.art(
+                                    &mut self.images,
+                                    &item.art,
+                                    12,
+                                    yy + (height - art_h) / 2,
+                                    50,
+                                    art_h,
+                                );
                             }
-                            let mut text_y = yy + (height - title - detail - 6) / 2;
-                            text_y += panel.text(
+                            let text_y = yy + (height - title_h - detail_h) / 2;
+                            panel.text(
                                 left,
                                 text_y,
-                                width,
-                                19,
+                                title_w,
+                                17,
                                 if live { MINT } else { LIGHT },
                                 true,
-                                &item.name,
-                            ) + 6;
-                            if let Some((tier, key, loc, _)) = &item.target {
-                                panel.pill(left, text_y, 68, HUD_LILAC, &format!("Tier {tier}"));
+                                title,
+                            );
+                            if !stat.is_empty() {
                                 panel.pill(
-                                    left + 74,
+                                    278,
                                     text_y,
-                                    89,
-                                    if *key { GOLD } else { HUD_SKY },
-                                    if *key { "Key card" } else { "Support" },
+                                    56,
+                                    if stat.ends_with('g') { GOLD } else { HUD_LILAC },
+                                    stat,
                                 );
+                            }
+                            if detail_h > 0 {
                                 panel.text(
                                     left,
-                                    text_y + 29,
+                                    text_y + title_h + 2,
                                     width,
                                     16,
                                     if live { MINT } else { DIM },
-                                    live,
-                                    loc,
+                                    false,
+                                    &detail,
                                 );
-                            } else {
-                                panel.text(left, text_y, width, 17, DIM, false, &item.detail);
                             }
                             yy += height;
                         }
@@ -1220,7 +1191,7 @@ impl Ui {
                     &self.tracker,
                     &panel,
                     [x, y + TRACK_HEAD],
-                    (yy + 10).min(3200),
+                    (yy + 5).min(3200),
                     r.bottom - y - TRACK_HEAD,
                     format!("{}/{}", self.tab, self.index),
                 );
@@ -1434,10 +1405,18 @@ impl Ui {
         }
     }
     unsafe fn tooltip(&mut self, r: &RECT, pt: POINT, cat: &Catalog, v: &View) {
-        if let Some((anchor, index)) = self
+        let in_board = self.scout_area.filter(|(area, _)| PtInRect(area, pt) != 0);
+        let active = self
             .scout_hits
             .iter()
             .find(|(rect, _)| PtInRect(rect, pt) != 0)
+            .or_else(|| {
+                self.scout_hits
+                    .iter()
+                    .find(|(_, i)| in_board.is_some_and(|(_, idx)| idx == *i))
+            });
+        let mut over_cards = false;
+        if let Some((anchor, index)) = active
             && let Some(TrackerRow::Standing {
                 scout: Some(board),
                 age,
@@ -1448,25 +1427,45 @@ impl Ui {
                 .and_then(|p| p.rows.get(*index))
                 .map(|r| &r.display)
         {
-            let anchor = *anchor;
+            let (anchor, index) = (*anchor, *index);
             let key = format!(
                 "board/{}/{}/{}/{}/{}/{}/{}",
                 index, board.hero, board.turn, age, anchor.left, anchor.top, self.settings.images
             );
-            if self.hover != key {
-                self.hover = key;
-                self.since = Instant::now();
-                self.preview.hide();
+            if self.scout_key != key {
+                self.scout_panel.hide();
+                self.scout_area = None;
+                self.scout_key = key.clone();
             }
-            if self.since.elapsed().as_millis() > 220 && IsWindowVisible(self.preview.0) == 0 {
-                self.show_scout(r, &anchor, board, *age, tribe);
+            over_cards = self.scout_area.is_some() && in_board.is_some_and(|(_, i)| i == index);
+            if !over_cards {
+                if self.hover != key {
+                    self.hover = key;
+                    self.since = Instant::now();
+                    self.preview.hide();
+                }
+                if self.since.elapsed().as_millis() > 220
+                    && IsWindowVisible(self.scout_panel.0) == 0
+                {
+                    self.show_scout(r, &anchor, board, *age, tribe, index);
+                }
+                return;
             }
-            return;
+            if IsWindowVisible(self.scout_panel.0) == 0 {
+                self.show_scout(r, &anchor, board, *age, tribe, index);
+            }
+        } else if self.scout_area.take().is_some() {
+            self.scout_panel.hide();
+            self.scout_cards.clear();
         }
 
         let key = if self.settings.previews && self.settings.images {
-            self.hits
-                .iter()
+            let hits = if over_cards {
+                &self.scout_cards
+            } else {
+                &self.hits
+            };
+            hits.iter()
                 .find(|(b, _)| PtInRect(b, pt) != 0)
                 .map(|x| x.1.as_str())
                 .unwrap_or("")
@@ -1998,6 +1997,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             if !ui.images.collect().is_empty() {
                 dirty = true;
                 ui.preview.hide();
+                ui.scout_panel.hide();
             }
             if last_art.elapsed() > Duration::from_secs(90) {
                 last_art = Instant::now();
@@ -2176,17 +2176,29 @@ unsafe fn preview(
                 ui.since = Instant::now() - Duration::from_secs(1);
                 ui.tooltip(&rect, pt, cat, &v);
                 ensure!(
-                    IsWindowVisible(ui.preview.0) != 0 && ui.hover.starts_with("board/"),
+                    IsWindowVisible(ui.scout_panel.0) != 0 && ui.hover.starts_with("board/"),
                     "No board preview"
                 );
                 let mut popup = rect;
                 ensure!(
-                    GetWindowRect(ui.preview.0, &mut popup) != 0
+                    GetWindowRect(ui.scout_panel.0, &mut popup) != 0
                         && popup.left >= rect.left
                         && popup.right <= rect.right
                         && popup.top >= rect.top
                         && popup.bottom <= rect.bottom,
                     "Board outside the game"
+                );
+                let (hit, id) = ui.scout_cards.first().context("Missing card hit")?.clone();
+                let pos = POINT {
+                    x: hit.left + 12,
+                    y: hit.top + 12,
+                };
+                ui.tooltip(&rect, pos, cat, &v);
+                ui.since = Instant::now() - Duration::from_secs(1);
+                ui.tooltip(&rect, pos, cat, &v);
+                ensure!(
+                    ui.hover == id && IsWindowVisible(ui.preview.0) != 0,
+                    "Cannot inspect scouted card"
                 );
                 return Ok(());
             }

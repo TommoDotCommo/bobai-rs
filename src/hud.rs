@@ -170,6 +170,7 @@ impl Surface {
         s: &Settings,
         images: &mut Images,
         top: i32,
+        steps: &mut Vec<(i32, i32, usize)>,
     ) -> i32 {
         if s.compact || v.in_combat || v.plan.is_empty() {
             return top
@@ -177,7 +178,7 @@ impl Surface {
                     16,
                     top,
                     346,
-                    if v.in_combat { 23 } else { 24 },
+                    if v.in_combat { 20 } else { 21 },
                     LIGHT,
                     true,
                     &v.advice.name,
@@ -185,8 +186,8 @@ impl Surface {
                 + 3;
         }
         let first = &v.plan[0];
-        let pic = s.images && self.art(images, &v.advice.art, 9, top, 80, 112);
-        let x = if pic { 97 } else { 16 };
+        let pic = s.images && self.art(images, &v.advice.art, 9, top, 55, 78);
+        let x = if pic { 71 } else { 12 };
         let mut y = top + 2;
         let mut detail = v.advice.detail.as_str();
         let mut dx = x;
@@ -244,35 +245,36 @@ impl Surface {
         if s.focus && first.comparison.confidence == "Close call" && dx + 88 <= 363 {
             self.pill(dx, y, 88, HUD_SKY, "Close call");
         }
-        y += 30;
-        y += self.text(x, y, 362 - x, 25, LIGHT, true, &v.advice.name) + 4;
+        y += 26;
+        y += self.text(x, y, 366 - x, 21, LIGHT, true, &v.advice.name) + 1;
         if !detail.is_empty() {
-            let left = if pic && y - top < 110 && detail.chars().count() < 74 {
+            let left = if pic && y - top < 78 && detail.chars().count() < 74 {
                 x
             } else {
                 16
             };
             if left == 16 && pic {
-                y = y.max(top + 115);
+                y = y.max(top + 80);
             }
-            y += self.text(left, y, 362 - left, 17, DIM, false, detail) + 3;
+            y += self.text(left, y, 366 - left, 16, DIM, false, detail) + 3;
         }
         if pic {
-            y = y.max(top + 112);
+            y = y.max(top + 78);
         }
         if v.plan.len() > 1 {
-            y += 8;
-            self.fill(16, y, 346, 1, EDGE);
-            y += 9;
+            y += 3;
+            self.fill(12, y, 354, 1, EDGE);
+            y += 5;
             for (i, step) in v.plan.iter().enumerate().take(3).skip(1) {
-                self.round(16, y, 25, 25, 12, TEAL);
-                self.center(16, y + 2, 25, 15, MINT, &(i + 1).to_string());
-                y += self.text(51, y, 311, 18, LIGHT, true, &step.text).max(25) + 6;
+                let start = y;
+                self.round(12, y, 22, 22, 10, TEAL);
+                self.center(12, y, 22, 15, MINT, &(i + 1).to_string());
+                y += self.text(42, y, 324, 16, LIGHT, true, &step.text).max(22) + 3;
+                steps.push((start, y, i));
             }
         }
         let cmp = &first.comparison;
         if cmp.choices.len() > 1 && (!s.focus || cmp.confidence == "Close call") {
-            y += 4;
             let alt = cmp.choices.get(1).map(|v| v.text.as_str()).unwrap_or("");
             let label = if s.focus {
                 "Or start with"
@@ -283,10 +285,10 @@ impl Surface {
                 .text(390, 0, 226, 16, DIM, false, alt)
                 .max(self.text(390, 0, 104, 15, GOLD, true, label))
                 .max(23);
-            self.round(12, y, 354, h + 14, 9, TILE);
-            self.text(22, y + 7, 104, 15, GOLD, true, label);
-            self.text(131, y + 7, 226, 16, DIM, false, alt);
-            y += h + 17;
+            self.round(12, y, 354, h + 7, 9, TILE);
+            self.text(22, y + 3, 104, 15, GOLD, true, label);
+            self.text(131, y + 3, 226, 16, DIM, false, alt);
+            y += h + 8;
         }
         y
     }
@@ -300,10 +302,10 @@ impl Surface {
             .enumerate()
         {
             let x = 16 + 118 * i as i32;
-            self.round(x, y, 110, 29, 8, tint(color));
-            self.center(x, y + 4, 110, 16, color, &format!("{label} {n}%"));
+            self.round(x, y, 110, 24, 7, tint(color));
+            self.center(x, y + 1, 110, 16, color, &format!("{label} {n}%"));
         }
-        y + 40
+        y + 29
     }
     pub(super) unsafe fn odds(&self, y: i32, v: &View, odds: [i32; 3]) -> i32 {
         let [w, t, l] = odds;
@@ -313,21 +315,21 @@ impl Surface {
             .enumerate()
         {
             let dx = 16 + 118 * i as i32;
-            self.round(dx, y, 110, 78, 12, tint(color));
-            self.center(dx, y + 8, 110, 15, color, label);
-            self.center(dx, y + 26, 110, 32, LIGHT, &format!("{n}%"));
+            self.round(dx, y, 110, 49, 9, tint(color));
+            self.center(dx, y + 1, 110, 14, color, label);
+            self.center(dx, y + 16, 110, 24, LIGHT, &format!("{n}%"));
             let len = if i == 2 { 362 - x } else { 346 * n / 100 };
             if len > 0 {
-                self.fill(x, y + 89, len, 6, color);
+                self.fill(x, y + 53, len, 4, color);
             }
             x += len;
         }
-        let mut end = y + 106;
+        let mut end = y + 60;
         end += self.text(16, end, 346, 16, DIM, false, &v.matchup);
         end
     }
     pub(super) unsafe fn special_row(&self, top: i32, item: &TrackerRow) -> Option<i32> {
-        let y = top + 8;
+        let y = top + 4;
         match item {
             TrackerRow::Budget {
                 gold,
@@ -345,26 +347,26 @@ impl Surface {
                 .enumerate()
                 {
                     let x = 8 + i as i32 * 114;
-                    self.round(x, y, 108, 64, 11, tint(color));
-                    self.center(x, y + 6, 108, 14, color, title);
+                    self.round(x, y, 108, 49, 9, tint(color));
+                    self.center(x, y + 1, 108, 14, color, title);
                     let value = if title == "REFRESH" {
                         format!("{val}g")
                     } else {
                         val.to_string()
                     };
-                    self.center(x, y + 23, 108, 25, LIGHT, &value);
+                    self.center(x, y + 17, 108, 22, LIGHT, &value);
                 }
-                self.row_tile(y + 72, 87, false);
+                self.row_tile(y + 54, 64, false);
                 self.pill(
                     20,
-                    y + 86,
+                    y + 60,
                     106,
                     MINT,
                     &format!("{rolls} refresh{}", if *rolls == 1 { "" } else { "es" }),
                 );
                 self.text(
                     137,
-                    y + 87,
+                    y + 61,
                     191,
                     16,
                     LIGHT,
@@ -380,19 +382,19 @@ impl Surface {
                 } else {
                     "Assumes no sales or discounts.".into()
                 };
-                self.text(20, y + 121, 312, 16, DIM, false, &note);
-                Some(y + 159)
+                self.text(20, y + 90, 312, 16, DIM, false, &note);
+                Some(y + 118)
             }
             TrackerRow::Level {
                 cost,
                 remaining,
                 reserve,
             } => {
-                self.row_tile(y, 84, false);
-                self.pill(20, y + 12, 106, HUD_LILAC, &format!("Level · {cost}g"));
+                self.row_tile(y, 62, false);
+                self.pill(20, y + 5, 106, HUD_LILAC, &format!("Level · {cost}g"));
                 self.text(
                     137,
-                    y + 11,
+                    y + 5,
                     190,
                     18,
                     GOLD,
@@ -404,8 +406,8 @@ impl Surface {
                 } else {
                     format!("You’d need {}g more to buy a minion.", reserve - remaining)
                 };
-                self.text(20, y + 46, 312, 16, DIM, false, &note);
-                Some(y + 84)
+                self.text(20, y + 33, 312, 16, DIM, false, &note);
+                Some(y + 62)
             }
             TrackerRow::Standing {
                 place,
@@ -423,19 +425,19 @@ impl Surface {
                     "Next" => RED,
                     _ => DIM,
                 };
-                let h = self.text(370, 0, 222, 18, LIGHT, true, hero);
-                self.row_tile(y, h + 54, false);
-                self.center(12, y + 8, 39, 17, color, &format!("#{place}"));
-                self.text(53, y + 8, 222, 18, LIGHT, true, hero);
+                let h = self.text(370, 0, 222, 17, LIGHT, true, hero);
+                self.row_tile(y, h + 36, false);
+                self.center(12, y + 3, 39, 17, color, &format!("#{place}"));
+                self.text(53, y + 3, 222, 17, LIGHT, true, hero);
                 if !role.is_empty() {
-                    self.pill(277, y + 7, 56, color, role);
+                    self.pill(277, y + 2, 56, color, role);
                 }
-                self.pill(53, y + h + 13, 65, HUD_LILAC, &format!("Tier {tier}"));
-                self.pill(124, y + h + 13, 65, RED, &format!("♥ {hp}"));
+                self.pill(53, y + h + 6, 65, HUD_LILAC, &format!("Tier {tier}"));
+                self.pill(124, y + h + 6, 65, RED, &format!("♥ {hp}"));
                 if scout.is_some() {
                     self.pill(
                         196,
-                        y + h + 13,
+                        y + h + 6,
                         137,
                         if *age > 2 { GOLD } else { MINT },
                         &format!(
@@ -448,7 +450,7 @@ impl Surface {
                 } else {
                     self.draw_text(
                         198,
-                        y + h + 15,
+                        y + h + 8,
                         137,
                         15,
                         DIM,
@@ -457,7 +459,7 @@ impl Surface {
                         DT_SINGLELINE | DT_END_ELLIPSIS,
                     );
                 }
-                Some(y + h + 54)
+                Some(y + h + 36)
             }
             TrackerRow::Text => None,
             _ => self.run_row(y, item),
@@ -474,8 +476,30 @@ impl Surface {
             "FREE" => ("↻", MINT),
             _ => ("✦", RED),
         };
+        if w >= 90 {
+            let split = if w < 105 { w / 2 } else { w * 55 / 100 };
+            self.round(x + 2, y + 1, w - 4, 30, 8, tint(color));
+            let tag = format!("{glyph} {label}");
+            self.center(
+                x + 2,
+                y + 6,
+                split,
+                13,
+                color,
+                if w < 110 { label } else { &tag },
+            );
+            self.center(
+                x + split,
+                y + 4,
+                w - split - 2,
+                if val.len() > 4 { 15 } else { 17 },
+                LIGHT,
+                val,
+            );
+            return;
+        }
         self.round(x + 2, y + 3, w - 4, 42, 9, tint(color));
-        self.center(x + 1, y + 4, w - 2, 13, color, &format!("{glyph} {label}"));
+        self.center(x + 1, y + 4, w - 2, 13, color, label);
         self.center(x + 2, y + 18, w - 4, 19, LIGHT, val);
     }
 }

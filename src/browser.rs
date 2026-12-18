@@ -60,7 +60,7 @@ impl Browser {
             + if self.runs {
                 ((y - top) / 56) as usize
             } else {
-                ((y - top) / 66 * 2 + x / 176) as usize
+                ((y - top) / 56 * 2 + x / 176) as usize
             };
         let index = *self.choices.get(i)?;
         self.open = false;
@@ -140,7 +140,7 @@ impl Browser {
             .filter(|(_, p)| tab != 2 || tier(p) == self.tier)
             .map(|(i, _)| i)
             .collect();
-        self.capacity = ((available - y - 40) / 66).clamp(1, 6) as usize * 2;
+        self.capacity = ((available - y - 40) / 56).clamp(1, 6) as usize * 2;
         if self.offset >= self.choices.len() {
             self.offset = 0
         }
@@ -148,9 +148,9 @@ impl Browser {
         for (i, &idx) in list.iter().enumerate() {
             let p = &pages[idx];
             let x = 5 + (i % 2) as i32 * 176;
-            let top = y + (i / 2) as i32 * 66;
+            let top = y + (i / 2) as i32 * 56;
             let active = idx == index;
-            s.round(x, top + 3, 166, 60, 10, if active { TEAL } else { TILE });
+            s.round(x, top + 3, 166, 50, 10, if active { TEAL } else { TILE });
             let title = if tab == 2 {
                 p.title.split(" · ").nth(1).unwrap_or(&p.title)
             } else {
@@ -177,13 +177,13 @@ impl Browser {
             } else {
                 HUD_LILAC
             };
-            s.fill(x + 2, top + 15, 3, 35, accent);
+            s.fill(x + 2, top + 12, 3, 30, accent);
             let art = if matches!(tab, 2 | 3)
                 && let Some(img) = images.as_deref_mut()
                 && let Some(r) = p.rows.iter().find(|r| !r.art.is_empty())
-                && s.art(img, &r.art, x + 7, top + 6, 36, 54)
+                && s.art(img, &r.art, x + 7, top + 4, 32, 48)
             {
-                39
+                34
             } else {
                 0
             };
@@ -193,7 +193,7 @@ impl Browser {
             if h > 21 && h <= 49 {
                 s.text(
                     left,
-                    top + (66 - h) / 2,
+                    top + (56 - h) / 2,
                     width,
                     16,
                     if active { MINT } else { LIGHT },
@@ -203,17 +203,20 @@ impl Browser {
             } else {
                 s.line(
                     left,
-                    top + 9,
+                    top + 6,
                     width,
                     16,
                     if active { MINT } else { LIGHT },
                     title,
                 );
-                s.line(left, top + 34, width, 14, accent, &subtitle);
+                s.line(left, top + 29, width, 14, accent, &subtitle);
             }
         }
-        self.footer = y + list.len().div_ceil(2) as i32 * 66;
+        self.footer = y + list.len().div_ceil(2) as i32 * 56;
         let count = self.choices.len().div_ceil(self.capacity).max(1);
+        if count == 1 {
+            return self.footer;
+        }
         s.wash(self.footer, 40, BAR, TEAL);
         s.center(4, self.footer + 8, 116, 16, MINT, "‹   Previous");
         s.center(
@@ -247,12 +250,12 @@ impl Surface {
             "GROWTH" => "Growth",
             _ => name,
         };
-        let h = self.text(400, 0, 247, 16, LIGHT, false, detail).max(24) + 16;
+        let h = self.text(400, 0, 247, 16, LIGHT, false, detail).max(20) + 10;
         self.round(10, y, 358, h, 10, TILE);
         self.fill(12, y + 9, 3, h - 18, color);
-        self.line(21, y + 8, 87, 15, color, label);
-        self.text(111, y + 8, 247, 16, LIGHT, false, detail);
-        y + h + 6
+        self.line(21, y + 5, 87, 15, color, label);
+        self.text(111, y + 5, 247, 16, LIGHT, false, detail);
+        y + h + 2
     }
     pub(super) unsafe fn guide(
         &self,
@@ -266,46 +269,31 @@ impl Surface {
         let Some(lead) = page.rows.first() else {
             return (0, hits);
         };
-        self.wash(0, 68, 0x482931, TEAL);
-        self.line(
-            14,
-            7,
-            206,
-            14,
-            MINT,
-            if combat {
-                "BUILD   /   LAST SHOP"
-            } else {
-                if matches!(lead.progress, Some((0, _))) {
-                    "POSSIBLE BUILD"
-                } else {
-                    "LIVE BUILD"
-                }
-            },
-        );
+        let label = if combat {
+            "Last shop"
+        } else if matches!(lead.progress, Some((0, _))) {
+            "Possible build"
+        } else {
+            "Live build"
+        };
+        let name_h = self.text(400, 0, 247, 19, LIGHT, true, &lead.name).max(35);
+        let mut y = name_h + 10;
+        self.wash(0, y, 0x482931, TEAL);
+        let h = self.text(400, 0, 247, 19, LIGHT, true, &lead.name);
+        self.text(12, (y - h) / 2, 247, 19, LIGHT, true, &lead.name);
+        self.center(259, 3, 112, 14, MINT, label);
         if let Some((n, total)) = lead.progress {
-            self.pill(250, 8, 114, GOLD, &format!("{n} / {total} core"));
-            let w = 346 / total.max(1) as i32;
-            for i in 0..total {
-                self.fill(
-                    16 + i as i32 * w,
-                    62,
-                    w - 4,
-                    4,
-                    if i < n { MINT } else { EDGE },
-                );
-            }
+            self.center(259, 20, 112, 15, GOLD, &format!("{n} / {total} core"));
         }
-        self.line(14, 27, 348, 22, LIGHT, &lead.name);
-        let mut y = 74;
+        y += 4;
         let (reason, tactic) = lead.detail.split_once('\n').unwrap_or(("", &lead.detail));
         if !reason.is_empty() {
             let height = self.text(400, 0, 346, 16, HUD_LILAC, true, reason);
             if y + height + 6 <= available {
-                y += self.text(16, y, 346, 16, HUD_LILAC, true, reason) + 6;
+                y += self.text(16, y, 346, 16, HUD_LILAC, true, reason) + 2;
             } else if matches!(lead.progress, Some((0, _))) {
-                self.fill(9, 4, 224, 21, TEAL);
-                self.line(14, 6, 213, 15, GOLD, "STAY FLEXIBLE");
+                self.fill(259, 1, 112, 19, TEAL);
+                self.center(259, 2, 112, 14, GOLD, "Stay flexible");
             }
         }
         let h = self.text(400, 0, 346, 16, DIM, false, tactic);
@@ -315,80 +303,68 @@ impl Surface {
             .filter(|r| r.target.is_some())
             .take(3)
             .collect();
-        if y + h + if targets.is_empty() { 10 } else { 124 } <= available {
-            y += self.text(16, y, 346, 16, DIM, false, tactic) + 8;
+        if y + h + if targets.is_empty() { 10 } else { 100 } <= available {
+            y += self.text(16, y, 346, 16, DIM, false, tactic) + 4;
         }
-        let art = show_art
-            && y + 200 <= available
-            && targets.iter().all(|row| {
-                let live = row.target.as_ref().unwrap().3;
-                images
-                    .read_on(&row.art, 54, 80, if live { TEAL } else { TILE })
-                    .is_some()
-            });
-        let tile_h = if art { 188 } else { 106 };
-        for (i, row) in targets.iter().enumerate() {
-            let (t, key, loc, live) = row.target.as_ref().unwrap();
-            let x = 8 + 122 * i as i32;
-            if y + tile_h + 6 > available {
+        let available_rows = available - y - 4;
+        let tile_h = if available_rows >= 126 { 40 } else { 30 };
+        for row in &targets {
+            let (tier, key, loc, live) = row.target.as_ref().unwrap();
+            if y + tile_h + 2 > available {
                 break;
-            }
-            self.round(x, y, 116, tile_h, 11, if *live { TEAL } else { TILE });
-            let mut top = y + 5;
-            self.center(
-                x,
-                top,
-                116,
-                14,
-                if *key { GOLD } else { HUD_SKY },
-                &format!("T{t}  ·  {}", if *key { "Core" } else { "Support" }),
-            );
-            top += 21;
-            if art {
-                self.art(images, &row.art, x + 31, top, 54, 80);
-                top += 82;
-            }
-            let name_h = self.text(400, 0, 106, 15, LIGHT, true, &row.name);
-            if name_h <= 40 {
-                self.draw_text(
-                    x + 5,
-                    top + (40 - name_h) / 2,
-                    106,
-                    15,
-                    LIGHT,
-                    true,
-                    &row.name,
-                    DT_CENTER | DT_WORDBREAK,
-                );
-            } else {
-                self.center(x + 3, top + 10, 110, 14, LIGHT, &row.name);
             }
             let loc = loc
                 .replace("In your tier range", "Available")
                 .replace("Upgrade 1 more tier", "Tier up +1")
                 .replace(" more tiers", "")
                 .replace("Upgrade ", "Tier up +");
-            self.center(
-                x + 3,
-                top + 49,
-                110,
-                14,
-                if *live { MINT } else { DIM },
-                &loc,
-            );
+            self.round(8, y, 362, tile_h, 8, if *live { TEAL } else { TILE });
+            let art =
+                show_art && tile_h >= 40 && self.art(images, &row.art, 12, y + 1, 31, tile_h - 2);
+            let x = if art { 48 } else { 14 };
+            let color = if *key { GOLD } else { HUD_SKY };
+            if tile_h >= 40 {
+                self.line(
+                    x,
+                    y + (tile_h - 40) / 2,
+                    315,
+                    16,
+                    if *live { MINT } else { LIGHT },
+                    &row.name,
+                );
+                self.line(
+                    x,
+                    y + (tile_h - 40) / 2 + 21,
+                    117,
+                    14,
+                    color,
+                    &format!("T{tier}  ·  {}", if *key { "Core" } else { "Support" }),
+                );
+                self.line(
+                    x + 120,
+                    y + (tile_h - 40) / 2 + 21,
+                    196,
+                    14,
+                    if *live { MINT } else { DIM },
+                    &loc,
+                );
+            } else {
+                self.line(x, y + 4, 36, 15, color, &format!("T{tier}"));
+                self.line(x + 33, y + 4, 203, 15, LIGHT, &row.name);
+                self.center(252, y + 5, 114, 14, if *live { MINT } else { DIM }, &loc);
+            }
             hits.push((
                 RECT {
-                    left: x,
+                    left: 8,
                     top: y,
-                    right: x + 116,
+                    right: 370,
                     bottom: y + tile_h,
                 },
                 row.art.clone(),
             ));
+            y += tile_h + 2;
         }
-        if !hits.is_empty() {
-            y += tile_h + 6;
-        }
+        y += 3;
         if let Some(rate) = page.rows.last().filter(|r| r.name.starts_with('~'))
             && y + 35 <= available
         {

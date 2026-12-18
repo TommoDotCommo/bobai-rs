@@ -41,7 +41,7 @@ impl Surface {
                 let avg = placements.iter().sum::<i32>() as f64 / games as f64;
                 let wins = placements.iter().filter(|&&p| p == 1).count();
                 let top = placements.iter().filter(|&&p| p <= cut).count();
-                self.wash(y, 35, 0x49322b, TEAL);
+                self.wash(y, 30, 0x49322b, TEAL);
                 self.line(14, y + 6, 154, 17, MINT, &mode.to_uppercase());
                 self.center(
                     221,
@@ -64,20 +64,20 @@ impl Surface {
                 .enumerate()
                 {
                     let x = 8 + i as i32 * 114;
-                    self.round(x, y + 43, 108, 68, 11, tint(*c));
-                    self.center(x, y + 49, 108, 14, *c, label);
-                    self.center(x, y + 67, 108, 28, LIGHT, val);
+                    self.round(x, y + 34, 108, 50, 11, tint(*c));
+                    self.center(x, y + 36, 108, 14, *c, label);
+                    self.center(x, y + 52, 108, 23, LIGHT, val);
                 }
                 let n = games.min(10);
-                self.line(13, y + 120, 220, 14, DIM, "RECENT PLACEMENTS");
-                self.line(270, y + 120, 78, 14, MINT, "Latest ›");
+                self.line(13, y + 89, 220, 14, DIM, "RECENT PLACEMENTS");
+                self.line(270, y + 89, 78, 14, MINT, "Latest ›");
                 let w = (336 / n as i32).min(50);
                 for (i, &p) in placements.iter().take(n).rev().enumerate() {
                     let x = 344 - w * (n - i) as i32;
                     let c = result_color(p, mode);
                     self.round(
                         x,
-                        y + 144,
+                        y + 111,
                         w - 3,
                         31,
                         7,
@@ -85,14 +85,14 @@ impl Surface {
                     );
                     self.center(
                         x,
-                        y + 148,
+                        y + 115,
                         w - 3,
                         17,
                         if i + 1 == n { BG } else { c },
                         &p.to_string(),
                     );
                 }
-                Some(y + 178)
+                Some(y + 145)
             }
             TrackerRow::BuildRecord {
                 name,
@@ -135,25 +135,25 @@ impl Surface {
             } => {
                 let c = result_color(*place, mode);
                 let title = self.text(400, 0, 207, 17, LIGHT, true, hero).max(21);
-                let h = title + 43;
+                let h = title + 37;
                 self.row_tile(y, h, false);
-                self.round(15, y + 6, 44, 30, 8, tint(c));
-                self.center(10, y + 38, 54, 13, DIM, &mode.to_uppercase());
-                self.center(15, y + 8, 44, 20, c, &format!("#{place}"));
+                self.round(15, y + 4, 44, 30, 8, tint(c));
+                self.center(10, y + 35, 54, 13, DIM, &mode.to_uppercase());
+                self.center(15, y + 6, 44, 20, c, &format!("#{place}"));
                 self.text(69, y + 6, 207, 17, LIGHT, true, hero);
                 self.pill(281, y + 7, 53, HUD_LILAC, &format!("T{turn}"));
                 if date.is_empty() {
-                    self.line(69, y + title + 10, 245, 14, DIM, "This session");
+                    self.line(69, y + title + 6, 245, 14, DIM, "This session");
                 } else {
                     self.line(
                         69,
-                        y + title + 10,
+                        y + title + 6,
                         146,
                         15,
                         HUD_SKY,
                         if build.is_empty() { "No build" } else { build },
                     );
-                    self.line(222, y + title + 11, 115, 14, DIM, &short_date(date));
+                    self.line(222, y + title + 7, 115, 14, DIM, &short_date(date));
                 }
                 Some(y + h)
             }

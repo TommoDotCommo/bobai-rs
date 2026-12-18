@@ -133,6 +133,8 @@ pub struct View {
     pub passes: Vec<crate::replacement::PassTrial>,
     pub odds: Option<[i32; 3]>,
     pub plan: Vec<Action>,
+    #[serde(skip)]
+    pub plan_art: Vec<String>,
     pub badges: Vec<Badge>,
     pub picking: bool,
     #[serde(skip)]
@@ -762,6 +764,15 @@ fn build_view(
             .collect();
         v.tabs[1].push(page("Ranked opening moves", rows));
     }
+    v.plan_art = v
+        .plan
+        .iter()
+        .take(3)
+        .map(|a| {
+            s.get(a.target_entity_id)
+                .map_or_else(String::new, |c| c.card_id.clone())
+        })
+        .collect();
     if let Some(a) = v.plan.first() {
         v.advice = row(
             &a.text,
