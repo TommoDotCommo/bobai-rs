@@ -33,19 +33,23 @@ fn wide(s: &str) -> Vec<u16> {
 }
 const TRACKER_WIDTH: i32 = 352;
 const TAB_WIDTH: i32 = 51;
-const BG: u32 = 0x231910;
-const BAR: u32 = 0x37291b;
-const LIGHT: u32 = 0xf4ede6;
-const DIM: u32 = 0xd9c7b5;
-const GOLD: u32 = 0x8fdaff;
-const MINT: u32 = 0xcee086;
-const RED: u32 = 0x9c91ff;
-const EDGE: u32 = 0x554332;
+#[path = "hud.rs"]
+mod hud;
+use hud::*;
+const BG: u32 = 0x201412;
+const BAR: u32 = 0x372421;
+const LIGHT: u32 = 0xfff8f9;
+const DIM: u32 = 0xe4cbcb;
+const GOLD: u32 = 0x82ceff;
+const MINT: u32 = 0xbdec66;
+const RED: u32 = 0x9f87ff;
+const EDGE: u32 = 0x553939;
 struct Surface {
     dc: HDC,
     bmp: HBITMAP,
     old: HGDIOBJ,
     width: i32,
+    art_bounds: std::cell::RefCell<Vec<(RECT, u32)>>,
 }
 impl Drop for Surface {
     fn drop(&mut self) {
@@ -69,6 +73,7 @@ impl Surface {
             bmp,
             old,
             width: w,
+            art_bounds: Default::default(),
         };
         s.fill(0, 0, w, h, BG);
         s
@@ -98,6 +103,20 @@ impl Surface {
         bold: bool,
         text: &str,
     ) -> i32 {
+        self.draw_text(x, y, width, size, color, bold, text, DT_WORDBREAK)
+    }
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_text(
+        &self,
+        x: i32,
+        y: i32,
+        width: i32,
+        size: i32,
+        color: u32,
+        bold: bool,
+        text: &str,
+        style: u32,
+    ) -> i32 {
         if text.is_empty() {
             return 0;
         }
@@ -106,16 +125,21 @@ impl Surface {
             0,
             0,
             0,
-            if bold { 650 } else { 400 },
+            if bold { 600 } else { 400 },
             0,
             0,
             0,
             1,
             0,
             0,
-            5,
+            4,
             0,
-            wide("Segoe UI").as_ptr(),
+            wide(if bold {
+                "Segoe UI Semibold"
+            } else {
+                "Segoe UI"
+            })
+            .as_ptr(),
         );
         let old = SelectObject(self.dc, f);
         let mut r = RECT {
@@ -126,8 +150,9 @@ impl Surface {
         };
         SetTextColor(self.dc, color);
         let s = wide(text);
-        let flags = DT_WORDBREAK | DT_NOPREFIX;
+        let flags = style | DT_NOPREFIX;
         DrawTextW(self.dc, s.as_ptr(), -1, &mut r, flags | DT_CALCRECT);
+        r.right = x + width;
         DrawTextW(self.dc, s.as_ptr(), -1, &mut r, flags);
         SelectObject(self.dc, old);
         DeleteObject(f);
@@ -142,7 +167,8 @@ impl Surface {
         size: i32,
         height: i32,
     ) -> bool {
-        let Some(im) = images.read(key, size, height) else {
+        let bg = GetPixel(self.dc, x + size / 2, y + height / 2);
+        let Some(im) = images.read_on(key, size, height, bg) else {
             return false;
         };
         let mut info: BITMAPINFO = std::mem::zeroed();
@@ -152,6 +178,15 @@ impl Surface {
         h.biHeight = -(im.height() as i32);
         h.biPlanes = 1;
         h.biBitCount = 32;
+        self.art_bounds.borrow_mut().push((
+            RECT {
+                left: x,
+                top: y,
+                right: x + size,
+                bottom: y - h.biHeight,
+            },
+            bg,
+        ));
         StretchDIBits(
             self.dc,
             x + (size - h.biWidth) / 2,
@@ -173,7 +208,7 @@ impl Surface {
 struct Images {
     folder: PathBuf,
     files: HashMap<String, (String, String)>,
-    cache: HashMap<(String, i32, i32), Option<RgbaImage>>,
+    cache: HashMap<(String, i32, i32, u32), Option<RgbaImage>>,
     queue: mpsc::SyncSender<String>,
     ready: mpsc::Receiver<(String, bool)>,
     pending: std::collections::HashSet<String>,
@@ -298,17 +333,20 @@ impl Images {
             }
         });
         if !loaded.is_empty() {
-            self.cache.retain(|(key, _, _), _| !loaded.contains(key));
+            self.cache.retain(|(key, _, _, _), _| !loaded.contains(key));
         }
         loaded
     }
     fn read(&mut self, key: &str, size: i32, height: i32) -> Option<&RgbaImage> {
+        self.read_on(key, size, height, BG)
+    }
+    fn read_on(&mut self, key: &str, size: i32, height: i32, bg: u32) -> Option<&RgbaImage> {
         let (_, file) = self.files.get(key)?;
         if self.cache.len() > 220 {
             self.cache.clear();
         }
         self.cache
-            .entry((key.into(), size, height))
+            .entry((key.into(), size, height, bg))
             .or_insert_with(|| {
                 let path = self.folder.join(file);
                 if !path.exists() {
@@ -331,16 +369,21 @@ impl Images {
                     let mix = |c: u8, bg: u8| {
                         ((c as u32 * a as u32 + bg as u32 * (255 - a as u32)) / 255) as u8
                     };
-                    pix.0 = [mix(b, 35), mix(g, 25), mix(r, 16), 255];
+                    pix.0 = [
+                        mix(b, (bg >> 16) as u8),
+                        mix(g, (bg >> 8) as u8),
+                        mix(r, bg as u8),
+                        255,
+                    ];
                 }
                 Some(buf)
             })
             .as_ref()
     }
 }
-struct Window(HWND);
+struct Window(HWND, &'static str, std::cell::Cell<(i32, i32)>);
 impl Window {
-    unsafe fn new(title: &str, pass: bool) -> Self {
+    unsafe fn new(title: &'static str, pass: bool) -> Self {
         let ex = WS_EX_TOPMOST
             | WS_EX_TOOLWINDOW
             | WS_EX_NOACTIVATE
@@ -361,7 +404,7 @@ impl Window {
             null(),
         );
         assert!(!hwnd.is_null(), "CreateWindow failed: {}", GetLastError());
-        Self(hwnd)
+        Self(hwnd, title, std::cell::Cell::new((0, 0)))
     }
     unsafe fn hide(&self) {
         ShowWindow(self.0, SW_HIDE);
@@ -391,6 +434,24 @@ impl Window {
             eprintln!("Layered window error {}", GetLastError());
             return;
         }
+        if self.2.get() != (s.width, h) {
+            let r = if self.1 == "Card marker" { 8 } else { 13 };
+            let bottom = matches!(self.1, "Advice" | "Panel");
+            let top = self.1 == "BobAI Rust" || self.1 == "BobAI Tracker" && h > NAV;
+            let region = CreateRoundRectRgn(
+                0,
+                if bottom { -r } else { 0 },
+                s.width + 1,
+                h + 1 + if top { r } else { 0 },
+                r * 2,
+                r * 2,
+            );
+            if SetWindowRgn(self.0, region, 1) == 0 {
+                DeleteObject(region);
+            } else {
+                self.2.set((s.width, h));
+            }
+        }
         if let Some(folder) = env::var_os("BOBAI_PREVIEW_DIR") {
             let mut title = [0u16; 64];
             let n = GetWindowTextW(self.0, title.as_mut_ptr(), 64);
@@ -405,11 +466,21 @@ impl Window {
                     | "Card marker"
                     | "Preview"
             ) {
+                let clip = CreateRectRgn(0, 0, 0, 0);
+                let clipped = GetWindowRgn(self.0, clip) != 0;
                 let mut pixels = image::RgbaImage::new(s.width as u32, h as u32);
                 for (i, j, p) in pixels.enumerate_pixels_mut() {
+                    if clipped
+                        && (i < 14 || i + 14 >= s.width as u32)
+                        && (j < 14 || j + 14 >= h as u32)
+                        && PtInRegion(clip, i as i32, j as i32) == 0
+                    {
+                        continue;
+                    }
                     let c = GetPixel(s.dc, i as i32, j as i32);
                     *p = image::Rgba([c as u8, (c >> 8) as u8, (c >> 16) as u8, 255]);
                 }
+                DeleteObject(clip);
                 pixels
                     .save(PathBuf::from(folder).join(format!("{name}.png")))
                     .expect("write preview");
@@ -570,6 +641,14 @@ impl Scroll {
             self.offset,
             SRCCOPY,
         );
+        // Hide clipped artwork while scrolling. The row still has its hover preview.
+        for &(rect, color) in surface.art_bounds.borrow().iter() {
+            let top = rect.top - self.offset;
+            let bottom = rect.bottom - self.offset;
+            if top < 0 || bottom > visible {
+                crop.fill(rect.left, top, rect.right - rect.left, bottom - top, color);
+            }
+        }
         let thumb = (visible * visible / height).max(8);
         crop.fill(w - 4, 0, 4, visible, EDGE);
         crop.fill(
@@ -666,84 +745,26 @@ impl Ui {
         self.place(r);
         let s = &self.settings;
         let [x, y] = s.advisor;
-        let head = Surface::new(378, 34);
-        head.fill(0, 0, 378, 34, BAR);
-        if self.align.is_some() {
-            head.text(
-                12,
-                7,
-                285,
-                14,
-                GOLD,
-                true,
-                "Align · wheel to adjust · right-click to finish",
-            );
-        } else {
-            head.text(
-                14,
-                5,
-                190,
-                17,
-                MINT,
-                true,
-                if v.team_odds {
-                    "BobAI   /   Duos"
-                } else {
-                    "BobAI"
-                },
-            );
-            head.fill(205, 4, 89, 26, EDGE);
-            head.text(
-                223,
-                6,
-                70,
-                16,
-                LIGHT,
-                true,
-                if s.focus { "Details" } else { "Focus" },
-            );
-        }
-        head.text(
-            314,
-            4,
-            28,
-            20,
-            LIGHT,
-            true,
-            if s.compact { "+" } else { "−" },
-        );
-        head.text(350, 4, 22, 20, LIGHT, true, "×");
-        self.right.show(&head, x, y, 34);
+        let head = Surface::new(378, HEAD);
+        head.advisor_header(v, s, self.align.is_some());
+        self.right.show(&head, x, y, HEAD);
         let a = Surface::new(378, 2400);
-        let mut py = 10;
-        if !s.compact && (!s.focus || !s.counters || v.counters.is_empty()) {
-            py += a.text(14, py, 350, 15, MINT, true, &v.context) + 4
+        let mut py = 12;
+        if !s.compact
+            && (!v.in_combat || !s.counters)
+            && (!s.focus || !s.counters || v.counters.is_empty())
+        {
+            py += a.text(16, py, 346, 16, MINT, true, &v.context) + 7;
         }
         let top = py;
-        let pic = !s.compact && s.images && a.art(&mut self.images, &v.advice.art, 14, py, 60, 84);
-        let indent = if pic { 86 } else { 14 };
-        if pic && s.focus {
-            py += a.text(
-                indent,
-                py,
-                275,
-                14,
-                MINT,
-                true,
-                if v.picking { "CHOICE" } else { "NEXT MOVE" },
-            );
-        }
-        py += a.text(indent, py, 364 - indent, 24, GOLD, true, &v.advice.name) + 4;
-        if pic {
-            py = py.max(top + 84);
-        }
+        py = a.advice(v, s, &mut self.images, top);
         if !s.compact && s.images && !v.advice.art.is_empty() {
             self.hits.push((
                 RECT {
                     left: x,
-                    top: y + 34 + top,
+                    top: y + HEAD + top,
                     right: x + 378,
-                    bottom: y + 34 + py,
+                    bottom: y + HEAD + py.min(top + 112),
                 },
                 v.advice.art.clone(),
             ))
@@ -759,42 +780,38 @@ impl Ui {
             py += a.text(14, py, 350, 16, MINT, true, &text) + 4;
         }
         if !s.compact {
-            if let Some(plan) = v.plan.first().filter(|a| !a.comparison.choices.is_empty()) {
-                py += a.text(
-                    14,
-                    py,
-                    350,
-                    16,
-                    if plan.comparison.confidence == "Close call" {
-                        GOLD
-                    } else {
-                        MINT
-                    },
-                    true,
-                    &plan.comparison.headline(),
-                ) + 3;
-            }
-            if !v.in_combat || v.odds.is_none() {
-                py += 6;
-                py += a.text(14, py, 350, 17, LIGHT, false, &v.advice.detail) + 6;
+            if v.plan.is_empty()
+                && (!v.in_combat || v.odds.is_none())
+                && !v.advice.detail.is_empty()
+            {
+                py += a.text(16, py + 4, 346, 17, DIM, false, &v.advice.detail) + 6;
             }
             if s.focus {
-                for (i, action) in v.plan.iter().enumerate().take(3).skip(1) {
-                    py += 5;
-                    a.fill(14, py, 26, 24, BAR);
-                    a.text(22, py, 18, 16, MINT, true, &(i + 1).to_string());
-                    py += a.text(48, py, 316, 17, LIGHT, true, &action.text).max(24);
-                }
                 if let Some((label, msg)) = v.focus_hint() {
-                    py += 10;
+                    py += 7;
                     let color = if matches!(label.as_str(), "RISK" | "CLEAVE") {
                         RED
                     } else {
-                        MINT
+                        HUD_LILAC
                     };
-                    let h = a.text(26, py, 338, 16, DIM, false, msg);
-                    a.fill(14, py, 3, h, color);
-                    py += h + 4;
+                    a.fill(16, py, 346, 1, EDGE);
+                    py += 9;
+                    a.text(
+                        16,
+                        py,
+                        65,
+                        14,
+                        color,
+                        true,
+                        match label.as_str() {
+                            "DUOS" | "ALLY" => "TEAM",
+                            "ORDER" => "ORDER",
+                            "POWER" => "POWER",
+                            "RISK" => "RISK",
+                            _ => "TIP",
+                        },
+                    );
+                    py += a.text(83, py - 1, 279, 16, DIM, false, msg).max(21);
                 }
             } else {
                 if !v.strength.is_empty() {
@@ -818,10 +835,13 @@ impl Ui {
                     }
                 }
                 for (name, detail) in &v.notes {
+                    if name == "NEXT" && !v.plan.is_empty() {
+                        continue;
+                    }
                     a.fill(14, py, 350, 1, EDGE);
                     py += 6;
-                    a.text(14, py, 60, 12, MINT, true, name);
-                    py += a.text(76, py, 288, 15, LIGHT, false, detail) + 7
+                    a.center(8, py, 68, 13, HUD_LILAC, name);
+                    py += a.text(83, py, 279, 16, LIGHT, false, detail).max(20) + 9
                 }
             }
             if v.stale_odds && v.odds.is_some() {
@@ -834,117 +854,46 @@ impl Ui {
                     true,
                     "Odds hidden · scouting is over two turns old",
                 ) + 12;
-            } else if let Some([w, t, l]) = v.odds {
-                py += 10;
-                a.fill(0, py, 378, 200, BAR);
-                let mut start = 0;
-                for (i, (label, pct, color)) in
-                    [("Win", w, MINT), ("Tie", t, GOLD), ("Loss", l, RED)]
-                        .iter()
-                        .enumerate()
-                {
-                    let dx = 14 + i as i32 * 122;
-                    let end = if i == 2 {
-                        378
-                    } else {
-                        (start + 378 * pct / 100).min(378)
-                    };
-                    if end > start {
-                        a.fill(start, py, end - start, 5, *color);
-                    }
-                    start = end;
-                    a.text(dx, py + 12, 110, 15, LIGHT, true, label);
-                    a.text(dx, py + 29, 112, 25, *color, true, &format!("{pct}%"));
-                }
-                py += 64;
-                py += a.text(
-                    14,
-                    py,
-                    350,
-                    15,
-                    DIM,
-                    false,
-                    &format!(
-                        "Estimate · {}",
-                        v.matchup.strip_prefix("Duos · ").unwrap_or(&v.matchup)
-                    ),
-                );
+            } else if let Some(odds) = v.odds {
+                py = a.odds(py + 10, v, odds);
             }
         }
         self.advice_scroll.display(
             &self.advisor,
             &a,
-            [x, y + 34],
+            [x, y + HEAD],
             (py + 10).min(2400),
-            r.bottom - y - 34,
+            r.bottom - y - HEAD,
             format!("{}{}{}", v.advice.name, s.focus, s.compact),
         );
         if let Some((hit, _)) = self.hits.first_mut() {
-            hit.top = (hit.top - self.advice_scroll.offset).max(y + 34);
+            hit.top = (hit.top - self.advice_scroll.offset).max(y + HEAD);
             hit.bottom = (hit.bottom - self.advice_scroll.offset).min(r.bottom);
         }
         let [x, y] = s.tracker;
         if s.enabled {
-            let header = Surface::new(TRACKER_WIDTH, 64);
-            header.fill(0, 0, TRACKER_WIDTH, 32, BAR);
-            header.text(6, 6, 20, 14, DIM, true, "⠿");
-            for (i, tab) in TABS.iter().enumerate() {
-                let left = 22 + i as i32 * TAB_WIDTH;
-                if i == self.tab {
-                    header.fill(left, 0, TAB_WIDTH, 30, EDGE);
-                }
-                header.text(
-                    left + 4,
-                    7,
-                    TAB_WIDTH - 4,
-                    14,
-                    if i == self.tab { MINT } else { LIGHT },
-                    true,
-                    tab,
-                );
-                if i == self.tab {
-                    header.fill(left, 30, TAB_WIDTH, 2, MINT)
-                }
-            }
-            header.text(
-                333,
-                5,
-                20,
-                16,
-                LIGHT,
-                true,
-                if s.folded { "+" } else { "−" },
-            );
+            let header = Surface::new(TRACKER_WIDTH, TRACK_HEAD);
             let pages = &v.tabs[self.tab];
             self.index = self.index.min(pages.len().saturating_sub(1));
             let page = pages.get(self.index);
-            if pages.len() > 1 {
-                header.text(9, 32, 20, 21, MINT, true, "‹");
-                header.text(332, 32, 20, 21, MINT, true, "›");
-            }
-            header.text(
-                32,
-                39,
-                288,
-                15,
-                GOLD,
-                true,
-                page.map_or(TABS[self.tab], |p| &p.title),
-            );
+            header.tracker_header(self.tab, self.index, pages, s.folded);
             self.left
-                .show(&header, x, y, if s.folded { 32 } else { 64 });
+                .show(&header, x, y, if s.folded { NAV } else { TRACK_HEAD });
             if !s.folded {
                 let panel = Surface::new(TRACKER_WIDTH, 3200);
+                let short = r.bottom - y - TRACK_HEAD < 580;
                 let first_hit = self.hits.len();
                 let mut yy = 0;
                 if let Some(page) = page {
                     for item in &page.rows {
                         let top = yy;
-                        if let Some((n, _)) = item.progress {
-                            panel.fill(0, yy, TRACKER_WIDTH, 33, BAR);
+                        if let Some(end) = panel.special_row(yy, &item.display) {
+                            yy = end;
+                        } else if let Some((n, _)) = item.progress {
+                            panel.wash(yy, 35, 0x402c2b, BG);
                             panel.text(
-                                15,
-                                yy + 7,
+                                16,
+                                yy + 9,
                                 320,
                                 14,
                                 MINT,
@@ -955,64 +904,74 @@ impl Ui {
                                     "ON YOUR BOARD"
                                 },
                             );
-                            yy += 33;
-                            yy += panel.text(15, yy, 320, 24, GOLD, true, &item.name) + 3;
+                            yy += 35;
+                            yy += panel.text(16, yy, 320, 24, LIGHT, true, &item.name) + 4;
                             let (reason, tactic) =
                                 item.detail.split_once('\n').unwrap_or((&item.detail, ""));
-                            yy += panel.text(15, yy, 322, 17, LIGHT, true, reason) + 5;
-                            yy += panel.text(15, yy, 322, 16, DIM, false, tactic) + 12;
+                            yy += panel.text(16, yy, 320, 17, HUD_LILAC, true, reason) + 6;
+                            yy += panel.text(16, yy, 320, 17, DIM, false, tactic) + 14;
                             if page.rows.iter().any(|r| r.target.is_some()) {
-                                panel.text(15, yy, 320, 14, MINT, true, "CARDS TO LOOK FOR");
-                                yy += 25;
+                                panel.text(16, yy, 320, 14, GOLD, true, "CARDS TO LOOK FOR");
+                                yy += 23;
                             }
                         } else {
-                            panel.fill(12, yy, TRACKER_WIDTH - 24, 1, EDGE);
-                            yy += 9;
-                            let pic =
-                                s.images && panel.art(&mut self.images, &item.art, 10, yy, 54, 78);
-                            let left = if pic { 74 } else { 15 };
-                            let width = TRACKER_WIDTH - left - 12;
-                            yy += panel.text(
+                            let target = item.target.is_some();
+                            let art = s.images && !item.art.is_empty();
+                            let left = if art { 90 } else { 20 };
+                            let width = TRACKER_WIDTH - left - 20;
+                            let title = panel.text(370, 0, width, 19, LIGHT, true, &item.name);
+                            let detail = if target {
+                                54
+                            } else {
+                                panel.text(370, 0, width, 17, DIM, false, &item.detail)
+                            };
+                            let art_h = if short { 78 } else { 94 };
+                            let height = (title + detail + if short { 16 } else { 28 })
+                                .max(if art { art_h + 16 } else { 50 });
+                            yy += if short { 5 } else { 7 };
+                            let live = item.target.as_ref().is_some_and(|v| v.3);
+                            panel.row_tile(yy, height, live);
+                            if art {
+                                let y = yy + (height - art_h) / 2;
+                                if !panel.art(&mut self.images, &item.art, 16, y, 66, art_h) {
+                                    panel.round(26, y + 24, 46, 46, 14, BAR);
+                                    panel.center(
+                                        26,
+                                        y + 30,
+                                        46,
+                                        23,
+                                        HUD_LILAC,
+                                        &item
+                                            .name
+                                            .chars()
+                                            .find(|c| c.is_alphabetic())
+                                            .unwrap_or('✦')
+                                            .to_string(),
+                                    );
+                                }
+                            }
+                            let mut text_y = yy + (height - title - detail - 6) / 2;
+                            text_y += panel.text(
                                 left,
-                                yy,
+                                text_y,
                                 width,
-                                18,
-                                if item.name.contains("Next") {
-                                    MINT
-                                } else {
-                                    LIGHT
-                                },
+                                19,
+                                if live { MINT } else { LIGHT },
                                 true,
                                 &item.name,
-                            ) + 4;
-                            if let Some((tier, key, loc, live)) = &item.target {
-                                panel.fill(left, yy, 59, 22, 0x594032);
-                                panel.text(
-                                    left + 8,
-                                    yy + 1,
-                                    50,
-                                    15,
-                                    0xffc8dd,
-                                    true,
-                                    &format!("Tier {tier}"),
-                                );
-                                panel.text(
-                                    left + 70,
-                                    yy + 1,
-                                    145,
-                                    15,
-                                    if *key { GOLD } else { DIM },
-                                    true,
+                            ) + 6;
+                            if let Some((tier, key, loc, _)) = &item.target {
+                                panel.pill(left, text_y, 68, HUD_LILAC, &format!("Tier {tier}"));
+                                panel.pill(
+                                    left + 74,
+                                    text_y,
+                                    89,
+                                    if *key { GOLD } else { HUD_SKY },
                                     if *key { "Key card" } else { "Support" },
                                 );
-                                yy += 25;
-                                let live = *live;
-                                if live {
-                                    panel.fill(0, top, 4, 86, MINT);
-                                }
-                                yy += panel.text(
+                                panel.text(
                                     left,
-                                    yy,
+                                    text_y + 29,
                                     width,
                                     16,
                                     if live { MINT } else { DIM },
@@ -1020,20 +979,17 @@ impl Ui {
                                     loc,
                                 );
                             } else {
-                                yy += panel.text(left, yy, width, 16, DIM, false, &item.detail);
+                                panel.text(left, text_y, width, 17, DIM, false, &item.detail);
                             }
-                            if pic {
-                                yy = yy.max(top + 87);
-                            }
-                            yy += 10;
+                            yy += height;
                         }
                         if s.images && !item.art.is_empty() {
                             self.hits.push((
                                 RECT {
                                     left: x,
-                                    top: y + 64 + top,
+                                    top: y + TRACK_HEAD + top,
                                     right: x + TRACKER_WIDTH,
-                                    bottom: y + 64 + yy,
+                                    bottom: y + TRACK_HEAD + yy,
                                 },
                                 item.art.clone(),
                             ))
@@ -1046,13 +1002,13 @@ impl Ui {
                 self.panel_scroll.display(
                     &self.tracker,
                     &panel,
-                    [x, y + 64],
-                    yy.min(3200),
-                    r.bottom - y - 64,
+                    [x, y + TRACK_HEAD],
+                    (yy + 10).min(3200),
+                    r.bottom - y - TRACK_HEAD,
                     format!("{}/{}", self.tab, self.index),
                 );
                 for (hit, _) in &mut self.hits[first_hit..] {
-                    hit.top = (hit.top - self.panel_scroll.offset).max(y + 64);
+                    hit.top = (hit.top - self.panel_scroll.offset).max(y + TRACK_HEAD);
                     hit.bottom = (hit.bottom - self.panel_scroll.offset).min(r.bottom);
                 }
             } else {
@@ -1063,31 +1019,14 @@ impl Ui {
             self.tracker.hide()
         }
         if s.counters && !v.counters.is_empty() {
-            let cell = if r.right - r.left < 1600 { 70 } else { 82 };
-            let w = cell * v.counters.len() as i32;
-            let bar = Surface::new(w, 58);
+            let cell = if r.right - r.left < 1600 { 78 } else { 92 };
+            let w = cell * v.counters.len() as i32 + 4;
+            let bar = Surface::new(w, 66);
             for (i, (label, val)) in v.counters.iter().enumerate() {
-                let dx = i as i32 * cell;
-                let color = match *label {
-                    "GOLD" => GOLD,
-                    "HP" if val.parse::<i32>().unwrap_or(99) <= 15 => RED,
-                    "TURN" | "FREE" => MINT,
-                    _ => LIGHT,
-                };
-                bar.fill(dx, 0, cell - 1, 58, BAR);
-                bar.text(dx + 9, 4, cell - 10, 14, DIM, true, label);
-                bar.text(
-                    dx + 9,
-                    21,
-                    cell - 10,
-                    if val.len() > 4 { 16 } else { 23 },
-                    color,
-                    true,
-                    val,
-                );
+                bar.resource(2 + i as i32 * cell, cell, label, val);
             }
             self.counter
-                .show(&bar, (r.left + r.right - w) / 2, r.top + 18, 58);
+                .show(&bar, (r.left + r.right - w) / 2, r.top + 16, 66);
         } else {
             self.counter.hide()
         }
@@ -1184,7 +1123,7 @@ impl Ui {
             let w = if label.is_empty() && note.is_empty() {
                 25
             } else {
-                (if simple { 16 } else { 38 }
+                (if simple { 22 } else { 38 }
                     + label.chars().count() as i32 * if s.focus { 10 } else { 8 })
                 .max(36 + note.len() as i32 * 6)
                 .min(175)
@@ -1238,7 +1177,9 @@ impl Ui {
             }
             hh = (hh + 5).clamp(26, 104);
             if simple {
-                b.fill(0, 0, 3, hh, color);
+                hh = 30;
+                b.fill(0, 0, w, hh, color);
+                b.center(1, 4, w - 2, 16, BG, label);
             } else {
                 b.fill(0, 0, 25, hh, color);
                 if let Some(g) = grade {
@@ -1692,7 +1633,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                 if left || msg.hwnd == ui.right.0 {
                     match msg.message {
                         WM_LBUTTONDOWN => {
-                            if left && y >= 32 {
+                            if left && y >= NAV {
                                 if x < 30 {
                                     ui.index = (ui.index + n - 1) % n
                                 } else if x > TRACKER_WIDTH - 31 {
@@ -1924,6 +1865,9 @@ unsafe fn preview(
                 fs::copy(folder.join("Panel.png"), folder.join("History.png"))?;
                 ui.index = 0;
             }
+            ui.tab = 0;
+            ui.paint(&v, &rect, true);
+            fs::copy(folder.join("Panel.png"), folder.join("Lobby.png"))?;
             ui.tab = 3;
             ui.paint(&v, &rect, true);
             fs::copy(folder.join("Panel.png"), folder.join("Builds.png"))?;
@@ -1981,7 +1925,36 @@ unsafe fn preview(
                     folder.join("FocusBadge.png"),
                 )?;
             }
+            if let Some((turn, team)) = p.teams.last_key_value()
+                && let Some(odds) = bobai::combat::duos(team.each_ref(), cat, true)
+            {
+                let mut fight = View {
+                    in_combat: true,
+                    team_odds: true,
+                    odds: Some(odds),
+                    matchup: format!("Both teams · All four boards · T{turn}"),
+                    ..Default::default()
+                };
+                fight.advice.name = "Final fight simulation".into();
+                ui.paint(&fight, &rect, true);
+                for (from, to) in [("BobAI Rust", "CombatHeader"), ("Advice", "Combat")] {
+                    fs::copy(
+                        folder.join(format!("{from}.png")),
+                        folder.join(format!("{to}.png")),
+                    )?;
+                }
+                let head = image::open(folder.join("CombatHeader.png"))?;
+                let body = image::open(folder.join("Combat.png"))?;
+                let mut combined =
+                    image::RgbaImage::new(head.width(), head.height() + body.height());
+                image::imageops::replace(&mut combined, &head, 0, 0);
+                image::imageops::replace(&mut combined, &body, 0, head.height().into());
+                combined.save(folder.join("Fight.png"))?;
+                ui.paint(&v, &rect, true);
+            }
             ui.settings.focus = false;
+            ui.paint(&v, &rect, true);
+            fs::copy(folder.join("Advice.png"), folder.join("Details.png"))?;
             if let Ok(id) = env::var("BOBAI_PREVIEW_CARD") {
                 ui.hits = vec![(rect, id.clone())];
                 ui.hover = id;

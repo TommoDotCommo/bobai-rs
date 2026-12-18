@@ -6,11 +6,38 @@ use crate::{
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
+#[derive(Default, Clone, Debug)]
+pub enum TrackerRow {
+    #[default]
+    Text,
+    Budget {
+        gold: i32,
+        refresh: i32,
+        free: i32,
+        rolls: i32,
+        reserve: i32,
+    },
+    Level {
+        cost: i32,
+        remaining: i32,
+        reserve: i32,
+    },
+    Standing {
+        place: i32,
+        hero: String,
+        role: String,
+        tier: i32,
+        hp: i32,
+        tribe: String,
+    },
+}
 #[derive(Default, Clone, Serialize, Debug)]
 pub struct Row {
     pub name: String,
     pub detail: String,
     pub art: String,
+    #[serde(skip)]
+    pub display: TrackerRow,
     #[serde(skip)]
     pub target: Option<(i32, bool, String, bool)>,
     #[serde(skip)]
@@ -524,11 +551,20 @@ fn build_view(
         } else {
             "Unseen".into()
         };
-        standings.push(row(
+        let mut entry = row(
             format!("{place}  {}  {role}", c.name),
             format!("Tier {t} · {hp} HP · {tribe}"),
             c.card_id,
-        ))
+        );
+        entry.display = TrackerRow::Standing {
+            place,
+            hero: c.name,
+            role,
+            tier: t,
+            hp,
+            tribe,
+        };
+        standings.push(entry);
     }
     v.tabs[0].insert(0, page("Standings · last seen", standings));
     let seen = p
@@ -554,6 +590,13 @@ fn build_view(
             ),
             "",
         )];
+        rows[0].display = TrackerRow::Budget {
+            gold: s.gold,
+            refresh: refresh_price(&s),
+            free: s.free_refreshes,
+            rolls: b.rolls,
+            reserve: b.reserve,
+        };
         if let Some(level) = s
             .tavern_upgrade_cost
             .filter(|cost| *cost > 0 && *cost <= s.gold)
@@ -567,6 +610,11 @@ fn build_view(
                 },
                 "",
             ));
+            rows[1].display = TrackerRow::Level {
+                cost: level,
+                remaining: s.gold - level,
+                reserve: b.reserve,
+            };
         }
         v.tabs[1].push(page("Gold budget", rows));
     }

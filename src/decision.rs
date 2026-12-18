@@ -175,7 +175,7 @@ pub fn team_plan(s: &State, p: &Partner) -> Option<String> {
     } else if a.tier < s.tavern_tier {
         "Hold tempo while partner catches up"
     } else {
-        "Stagger upgrades"
+        "Level on different turns"
     };
     let target = s
         .hand
@@ -200,7 +200,7 @@ pub fn team_plan(s: &State, p: &Partner) -> Option<String> {
                 .then_some((triple, c, cost))
         })
         .max_by_key(|(triple, _, cost)| (*triple, -cost));
-    let mut text = format!("{lead} · partner T{} Tier {}", a.turn, a.tier);
+    let mut text = format!("{lead}. Ally was tier {} on turn {}.", a.tier, a.turn);
     if let Some((triple, c, cost)) = target {
         text += &format!(
             " · {} for {} costs {cost}g with pass ({}g left). Check portal and partner space.",
