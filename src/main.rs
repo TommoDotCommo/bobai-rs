@@ -348,7 +348,7 @@ fn main() -> Result<()> {
     let result = run_app();
     #[cfg(windows)]
     if let Err(err) = &result
-        && env::args().len() == 1
+        && (env::args().len() == 1 || env::args().nth(1).as_deref() == Some("centre"))
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
         let message: Vec<_> = format!(

@@ -4,6 +4,26 @@ use std::process::{Child, Command};
 use windows_sys::Win32::UI::Shell::NIM_MODIFY;
 const CLASS: &str = "BobAI.Tray";
 const EVENT: u32 = WM_APP + 42;
+const CLICK: u32 = WM_APP + 44;
+const RESTORE: u32 = WM_APP + 45;
+static TASKBAR: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+// Explorer can send notifications directly to the window procedure, bypassing
+// GetMessage. Queue actionable events so the main loop owns all tray state.
+unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
+    if msg == EVENT {
+        if matches!(l as u32, WM_LBUTTONUP | WM_RBUTTONUP) {
+            PostMessageW(h, CLICK, w, l);
+        }
+        return 0;
+    }
+    if msg != 0 && TASKBAR.get() == Some(&msg) {
+        PostMessageW(h, RESTORE, 0, 0);
+        return 0;
+    }
+    proc(h, msg, w, l)
+}
+
 pub const PAUSE: u32 = WM_APP + 43;
 pub const CENTRE: &str = "BobAI  •  Control centre";
 
@@ -19,15 +39,30 @@ pub fn singleton(name: &str) -> Result<bool> {
         Ok(true)
     }
 }
-pub fn focus_centre() {
+pub fn focus_centre() -> bool {
     unsafe {
         let h = FindWindowW(null(), wide(CENTRE).as_ptr());
         if !h.is_null() {
-            if IsIconic(h) != 0 {
+            if IsIconic(h) != 0 || IsWindowVisible(h) == 0 {
                 ShowWindow(h, SW_RESTORE);
             }
             SetForegroundWindow(h);
+            return true;
         }
+        false
+    }
+}
+unsafe fn open_centre(h: HWND) {
+    SetForegroundWindow(h);
+    if !focus_centre()
+        && let Err(e) = launch("centre")
+    {
+        MessageBoxW(
+            h,
+            wide(&format!("Could not open Control centre: {e}")).as_ptr(),
+            wide("BobAI").as_ptr(),
+            MB_ICONERROR,
+        );
     }
 }
 fn host() -> HWND {
@@ -91,7 +126,7 @@ pub fn run() -> Result<()> {
     unsafe {
         let class = wide(CLASS);
         let wc = WNDCLASSW {
-            lpfnWndProc: Some(proc),
+            lpfnWndProc: Some(tray_proc),
             lpszClassName: class.as_ptr(),
             hInstance: GetModuleHandleW(null()),
             ..std::mem::zeroed()
@@ -124,7 +159,7 @@ pub fn run() -> Result<()> {
         let moon = glyph(true);
         let pause = glyph(false);
         let active = app_icon(GetSystemMetrics(SM_CXSMICON));
-        let restored = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+        TASKBAR.get_or_init(|| RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
         let game = wide("Hearthstone");
         let mut worker: Option<Child> = None;
         let mut paused = false;
@@ -198,10 +233,10 @@ pub fn run() -> Result<()> {
                 break;
             }
             let mut toggle = msg.message == PAUSE;
-            if msg.message == EVENT {
+            if msg.message == CLICK {
                 match msg.lParam as u32 {
                     WM_LBUTTONUP => {
-                        let _ = launch("centre");
+                        open_centre(h);
                     }
                     WM_RBUTTONUP => {
                         let mut pt = POINT { x: 0, y: 0 };
@@ -224,7 +259,7 @@ pub fn run() -> Result<()> {
                         items.push("Exit tracker".into());
                         match menu(h, pt, &items) {
                             2 => {
-                                let _ = launch("centre");
+                                open_centre(h);
                             }
                             i if i == items.len() => break,
                             3 => toggle = true,
@@ -234,7 +269,7 @@ pub fn run() -> Result<()> {
                     }
                     _ => {}
                 }
-            } else if msg.message == restored {
+            } else if msg.message == RESTORE {
                 added = false;
             } else {
                 DispatchMessageW(&msg);
@@ -262,4 +297,41 @@ pub fn run() -> Result<()> {
         DestroyWindow(h);
     }
     Ok(())
+}
+
+#[test]
+fn shell_clicks_reach_the_loop_even_when_sent_synchronously() {
+    unsafe {
+        let class = wide("BobAI.Tray.Test");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(tray_proc),
+            lpszClassName: class.as_ptr(),
+            hInstance: GetModuleHandleW(null()),
+            ..std::mem::zeroed()
+        };
+        assert_ne!(RegisterClassW(&wc), 0);
+        let h = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            wc.hInstance,
+            null(),
+        );
+        assert!(!h.is_null());
+        let mut msg: MSG = std::mem::zeroed();
+        for button in [WM_LBUTTONUP, WM_RBUTTONUP] {
+            SendMessageW(h, EVENT, 1, button as isize);
+            assert_ne!(PeekMessageW(&mut msg, h, CLICK, CLICK, PM_REMOVE), 0);
+            assert_eq!(msg.lParam as u32, button);
+            assert_eq!(PeekMessageW(&mut msg, h, CLICK, CLICK, PM_REMOVE), 0);
+        }
+        DestroyWindow(h);
+    }
 }

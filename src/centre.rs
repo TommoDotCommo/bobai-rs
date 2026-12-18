@@ -1978,6 +1978,9 @@ impl eframe::App for Desk {
         }
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.shot.is_none() && ctx.cumulative_pass_nr() == 1 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         ctx.request_repaint_after(Duration::from_millis(250));
         for id in self.art.images.collect() {
             self.art.textures.remove(&id);

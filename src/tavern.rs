@@ -16,7 +16,7 @@ pub(super) fn fonts(ctx: &egui::Context) {
     let title = FontFamily::Name("title".into());
     defs.families
         .insert(title.clone(), defs.families[&body].clone());
-    for (key, family) in [("georgiab", title), ("segoeui", body)] {
+    for (key, family) in [("segoeuib", title), ("segoeui", body)] {
         if let Ok(bytes) = fs::read(folder.join(format!("{key}.ttf"))) {
             defs.font_data
                 .insert(key.into(), Arc::new(egui::FontData::from_owned(bytes)));
