@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bobai.local/contracts/combat-request.v1.schema.json",
+  "title": "BobAI combat simulator request v1",
+  "type": "object",
+  "required": ["schemaVersion", "friendlyBoard", "opponentBoard", "friendlyTier", "opponentTier", "simulations"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "friendlyBoard": { "type": "array", "maxItems": 7, "items": { "$ref": "#/$defs/card" } },
+    "opponentBoard": { "type": "array", "maxItems": 7, "items": { "$ref": "#/$defs/card" } },
+    "friendlyTier": { "type": "integer", "minimum": 0, "maximum": 7 },
+    "opponentTier": { "type": "integer", "minimum": 0, "maximum": 7 },
+    "simulations": { "type": "integer", "minimum": 1, "maximum": 100000 }
+  },
+  "$defs": {
+    "card": {
+      "type": "object",
+      "required": ["cardId", "attack", "health", "tier", "golden"],
+      "properties": {
+        "cardId": { "type": "string", "minLength": 1 },
+        "attack": { "type": "integer" },
+        "health": { "type": "integer" },
+        "tier": { "type": "integer", "minimum": 0, "maximum": 7 },
+        "golden": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bobai.local/contracts/combat-result.v1.schema.json",
+  "title": "BobAI combat simulator result v1",
+  "type": "object",
+  "required": ["available", "winProbability", "tieProbability", "lossProbability", "expectedDamage"],
+  "properties": {
+    "available": { "type": "boolean" },
+    "winProbability": { "type": "number", "minimum": 0, "maximum": 1 },
+    "tieProbability": { "type": "number", "minimum": 0, "maximum": 1 },
+    "lossProbability": { "type": "number", "minimum": 0, "maximum": 1 },
+    "expectedDamage": { "type": "number" },
+    "simulator": { "type": ["string", "null"] },
+    "error": { "type": ["string", "null"] }
+  },
+  "additionalProperties": true
+}

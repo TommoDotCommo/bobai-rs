@@ -1,0 +1,24 @@
+{
+  "name": "tribal support follows an established board",
+  "catalog": [
+    {"id": "BG_VANILLA", "name": "Vanilla Recruit", "type": "MINION", "techLevel": 2, "attack": 4, "health": 4},
+    {"id": "BG_BEAST_SUPPORT", "name": "Beast Support", "type": "MINION", "techLevel": 2, "attack": 4, "health": 4, "text": "At the end of your turn, give your Beasts +1/+1."},
+    {"id": "BG_BOARD_BEAST", "name": "Board Beast", "type": "MINION", "techLevel": 1, "attack": 2, "health": 2, "races": ["BEAST"]}
+  ],
+  "state": {
+    "schemaVersion": 1, "capturedAt": "2026-08-11T00:00:00Z", "phase": "recruit", "turn": 6,
+    "gold": 3, "health": 30, "armor": 0, "tavernTier": 2, "heroPowerUsed": false,
+    "board": [
+      {"entityId": 10, "cardId": "BG_BOARD_BEAST", "name": "Board Beast", "zonePosition": 1, "attack": 2, "health": 2, "cost": 3, "tier": 1, "golden": false, "tribes": ["BEAST"]},
+      {"entityId": 11, "cardId": "BG_BOARD_BEAST", "name": "Board Beast", "zonePosition": 2, "attack": 2, "health": 2, "cost": 3, "tier": 1, "golden": false, "tribes": ["BEAST"]},
+      {"entityId": 12, "cardId": "BG_BOARD_BEAST", "name": "Board Beast", "zonePosition": 3, "attack": 2, "health": 2, "cost": 3, "tier": 1, "golden": false, "tribes": ["BEAST"]}
+    ],
+    "hand": [],
+    "shop": [
+      {"entityId": 1, "cardId": "BG_VANILLA", "name": "Vanilla Recruit", "zonePosition": 1, "attack": 4, "health": 4, "cost": 3, "tier": 2, "golden": false, "tribes": []},
+      {"entityId": 2, "cardId": "BG_BEAST_SUPPORT", "name": "Beast Support", "zonePosition": 2, "attack": 4, "health": 4, "cost": 3, "tier": 2, "golden": false, "tribes": []}
+    ],
+    "availableTribes": ["BEAST"]
+  },
+  "expected": {"firstAction": "BUY", "targetEntityId": 2}
+}

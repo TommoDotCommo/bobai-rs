@@ -1,0 +1,289 @@
+[
+  {
+    "name": "Automaton Mechs",
+    "tribe": "MECHANICAL",
+    "engines": [
+      "Ancestral Automaton",
+      "Auto Assembler"
+    ],
+    "support": [
+      "Kangor's Apprentice",
+      "Prosthetic Hand",
+      "Titus Rivendare"
+    ],
+    "tactic": "Resummon Automatons to grow the rest of the board.",
+    "guide": "mech_automaton"
+  },
+  {
+    "name": "Deathrattle Elementals",
+    "tribe": "ELEMENTAL",
+    "engines": [
+      "Land Upheaver"
+    ],
+    "support": [
+      "Gentle Djinni",
+      "Titus Rivendare",
+      "Monstrous Macaw"
+    ],
+    "tactic": "Cycle Elementals to improve Land Upheaver's Deathrattle.",
+    "guide": "elemental_deathrattle"
+  },
+  {
+    "name": "End-turn Gems",
+    "tribe": "QUILBOAR",
+    "engines": [
+      "Earthsong Shaman",
+      "Redtusk Thornraiser"
+    ],
+    "support": [
+      "Drakkari Enchanter",
+      "Sanguine Champion",
+      "Fearless Foodie",
+      "Geomagus Roogug"
+    ],
+    "tactic": "Stack keywords on Earthsong and repeat its end-of-turn effect.",
+    "guide": "quilboar_bonus_keyword"
+  },
+  {
+    "name": "Rally Gems",
+    "tribe": "QUILBOAR",
+    "engines": [
+      "Bloodsnout Warlord",
+      "Sanguine Refiner",
+      "Bonker"
+    ],
+    "support": [
+      "Tusked Camper",
+      "Prickly Piper",
+      "Moon-Bacon Jazzer",
+      "Fearless Foodie",
+      "Dauntless Adventurer"
+    ],
+    "tactic": "Lead with your Gem scaler before your other Rally attackers.",
+    "guide": ""
+  },
+  {
+    "name": "Magnetic Mechs",
+    "tribe": "MECHANICAL",
+    "engines": [
+      "Polarizing Beatboxer",
+      "Junk Jouster"
+    ],
+    "support": [
+      "Scrap Scraper",
+      "Clunker Junker",
+      "Annoy-o-Module",
+      "Accord-o-Tron"
+    ],
+    "tactic": "Magnetize onto a different Mech so Beatboxer also gets the buff.",
+    "guide": ""
+  },
+  {
+    "name": "Shield Mechs",
+    "tribe": "MECHANICAL",
+    "engines": [
+      "Surging Sanctifier",
+      "Defense Mechanism",
+      "Light Generator"
+    ],
+    "support": [
+      "Deflect-o-Bot",
+      "Annoy-o-Module",
+      "Divine Sparkbot"
+    ],
+    "tactic": "Protect your damage dealers with repeated Divine Shields.",
+    "guide": "mech_divine_shield"
+  },
+  {
+    "name": "Beast summons",
+    "tribe": "BEAST",
+    "engines": [
+      "Goldrinn, the Great Wolf",
+      "Banana Slamma",
+      "Lurking Leviathan"
+    ],
+    "support": [
+      "Monstrous Macaw",
+      "Titus Rivendare",
+      "Sewer Lord",
+      "Sewer Rat",
+      "Manasaber"
+    ],
+    "tactic": "Trigger summon buffs early and keep support minions on the right.",
+    "guide": "beast_goldrinn"
+  },
+  {
+    "name": "Undead overflow",
+    "tribe": "UNDEAD",
+    "engines": [
+      "Catacomb Crasher",
+      "Thundering Abomination"
+    ],
+    "support": [
+      "Deathly Striker",
+      "Titus Rivendare",
+      "Saronite Colossus",
+      "Harmless Bonehead"
+    ],
+    "tactic": "Keep the board full to turn excess summons into stats.",
+    "guide": "undead_overflow"
+  },
+  {
+    "name": "Undead attack",
+    "tribe": "UNDEAD",
+    "engines": [
+      "Shackled Shade",
+      "Forsaken Weaver"
+    ],
+    "support": [
+      "Deathly Striker",
+      "Titus Rivendare",
+      "Wintergrasp Ghoul",
+      "Harmless Bonehead"
+    ],
+    "tactic": "Prioritize extra bodies to reuse permanent Attack buffs.",
+    "guide": "undead_attack"
+  },
+  {
+    "name": "Elemental keywords",
+    "tribe": "ELEMENTAL",
+    "engines": [
+      "Wave Watcher",
+      "Desert Duelist"
+    ],
+    "support": [
+      "Drakkari Enchanter",
+      "Thunder Knight",
+      "Crackling Cyclone"
+    ],
+    "tactic": "Spread different keywords for Wave Watcher.",
+    "guide": "elemental_bonus_keyword"
+  },
+  {
+    "name": "Elemental shop",
+    "tribe": "ELEMENTAL",
+    "engines": [
+      "Living Azerite",
+      "Unbound Tempest"
+    ],
+    "support": [
+      "Tavern Tempest",
+      "Gentle Djinni",
+      "Leyline Surfacer",
+      "Air Revenant"
+    ],
+    "tactic": "Cast cheap Tavern spells before buying buffed Elementals.",
+    "guide": ""
+  },
+  {
+    "name": "Hand Murlocs",
+    "tribe": "MURLOC",
+    "engines": [
+      "Choral Mrrrglr",
+      "Futurefin",
+      "Shamanic Tidecaller"
+    ],
+    "support": [
+      "Bream Counter",
+      "Costume Enthusiast",
+      "Drakkari Enchanter"
+    ],
+    "tactic": "Keep a high-stat minion in hand for combat.",
+    "guide": ""
+  },
+  {
+    "name": "Battlecry Dragons",
+    "tribe": "DRAGON",
+    "engines": [
+      "Kalecgos, Arcane Aspect"
+    ],
+    "support": [
+      "Brann Bronzebeard",
+      "Draconic Warden",
+      "Young Murk-Eye"
+    ],
+    "tactic": "Leave a slot open to cycle Battlecries.",
+    "guide": ""
+  },
+  {
+    "name": "Spell Dragons",
+    "tribe": "DRAGON",
+    "engines": [
+      "Fire-forged Evoker",
+      "Nether Drake",
+      "Scaled Sovereign"
+    ],
+    "support": [
+      "Persistent Poet",
+      "Felfire Conjurer",
+      "Ignition Specialist",
+      "Efficient Engineer"
+    ],
+    "tactic": "Repeat Dragon buffs with cheap Tavern spells and end-of-turn effects.",
+    "guide": "dragon_end_of_turn"
+  },
+  {
+    "name": "Bounty Pirates",
+    "tribe": "PIRATE",
+    "engines": [
+      "Wizened Captain",
+      "Proud Privateer",
+      "Sky Admiral Rogers"
+    ],
+    "support": [
+      "Shipwrecked Rascal",
+      "Blade Collector",
+      "Gunpowder Courier"
+    ],
+    "tactic": "Generate Bounties and spend them with your payoff in play.",
+    "guide": "pirate_bounty"
+  },
+  {
+    "name": "Consume Demons",
+    "tribe": "DEMON",
+    "engines": [
+      "Batty Terrorguard",
+      "Champion of Sargeras"
+    ],
+    "support": [
+      "Twisted Wrathguard",
+      "Void Pup Trainer",
+      "Devilish Distractor",
+      "Man'ari Messenger"
+    ],
+    "tactic": "Buff the Tavern before triggering a consume effect.",
+    "guide": "demon_shop_buff"
+  },
+  {
+    "name": "Self-damage Demons",
+    "tribe": "DEMON",
+    "engines": [
+      "Tichondrius",
+      "Dream Inquisitor"
+    ],
+    "support": [
+      "Soul Rewinder",
+      "Imposing Percussionist",
+      "Batty Terrorguard"
+    ],
+    "tactic": "Secure damage protection before cycling self-damage effects.",
+    "guide": "demon_self_damage"
+  },
+  {
+    "name": "Discard Aberrations",
+    "tribe": "ABERRATION",
+    "engines": [
+      "Mindbender Ghur'sha",
+      "Harbinger Aph'lass",
+      "Tainted Tormentor"
+    ],
+    "support": [
+      "Mindbending Recruiter",
+      "Shambling Shadowfiend",
+      "Ominous Ooze",
+      "Faceless Necromancer"
+    ],
+    "tactic": "Generate expendable cards before using discard effects.",
+    "guide": "aberration_ooze"
+  }
+]

@@ -1,0 +1,21 @@
+/target/
+/.cache/
+*.log
+*.exe
+.env
+*.sqlite3*
+
+# Local game data and machine-specific settings
+/cache/
+/Logs/
+/replays/
+/recordings/
+*.jsonl
+*.db
+*.sqlite
+*.bak
+.env.*
+*.pem
+*.key
+/validation*.json
+/update-report.txt

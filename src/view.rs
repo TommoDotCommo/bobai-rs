@@ -1,0 +1,1567 @@
+use crate::{
+    combat,
+    log::{Parser, Seen},
+    model::*,
+    planner::*,
+};
+use serde::Serialize;
+use std::collections::BTreeMap;
+#[derive(Default, Clone, Serialize, Debug)]
+pub struct Row {
+    pub name: String,
+    pub detail: String,
+    pub art: String,
+    #[serde(skip)]
+    pub progress: Option<(usize, usize)>,
+}
+fn row(a: impl Into<String>, b: impl Into<String>, c: impl Into<String>) -> Row {
+    Row {
+        name: a.into(),
+        detail: b.into(),
+        art: c.into(),
+        progress: None,
+    }
+}
+#[derive(Clone, Default, Serialize)]
+pub struct Page {
+    pub title: String,
+    pub rows: Vec<Row>,
+}
+fn page(t: impl Into<String>, rows: Vec<Row>) -> Page {
+    Page {
+        title: t.into(),
+        rows,
+    }
+}
+pub const TABS: [&str; 6] = ["Lobby", "Shop", "Cards", "Builds", "Meta", "Runs"];
+#[derive(Clone, Default, Serialize)]
+pub struct Badge {
+    pub zone: usize,
+    pub count: usize,
+    pub slot: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grade: Option<char>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outlook: Option<Outlook>,
+    pub label: String,
+    pub note: String,
+}
+#[derive(Clone, Default, Serialize)]
+pub struct View {
+    #[serde(skip)]
+    pub counters: Vec<(&'static str, String)>,
+    #[serde(skip)]
+    pub stale_odds: bool,
+    #[serde(skip)]
+    pub survival_warning: bool,
+    pub status: String,
+    pub strength: String,
+    pub share: Option<i32>,
+    pub context: String,
+    pub advice: Row,
+    pub notes: Vec<(String, String)>,
+    pub matchup: String,
+    pub team_odds: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub passes: Vec<crate::replacement::PassTrial>,
+    pub odds: Option<[i32; 3]>,
+    pub plan: Vec<Action>,
+    pub badges: Vec<Badge>,
+    pub picking: bool,
+    #[serde(skip)]
+    pub tabs: [Vec<Page>; 6],
+}
+impl View {
+    pub fn focus_hint(&self) -> Option<&(String, String)> {
+        if self.survival_warning {
+            return self.notes.iter().find(|(k, _)| k == "RISK");
+        }
+        ["TEAM", "ODDS", "CLEAVE", "VS", "ORDER", "POWER", "PLAN"]
+            .iter()
+            .find_map(|label| self.notes.iter().find(|(k, _)| k == label))
+    }
+    fn note(&mut self, label: &str, value: impl Into<String>) {
+        let v = value.into();
+        if !v.is_empty() {
+            self.notes.push((label.into(), v))
+        }
+    }
+    fn badge(
+        &mut self,
+        zone: usize,
+        count: usize,
+        c: &Card,
+        label: impl Into<String>,
+        note: String,
+    ) {
+        if count == 0 || c.zone_position < 1 || c.zone_position as usize > count {
+            return;
+        }
+        let label = label.into();
+        if label.is_empty() && note.is_empty() {
+            return;
+        }
+        self.badges.push(Badge {
+            zone,
+            count,
+            slot: c.zone_position,
+            grade: None,
+            outlook: None,
+            label,
+            note,
+        })
+    }
+    fn fight(
+        &mut self,
+        a: &[Card],
+        g: Gems,
+        own: Option<&Seen>,
+        enemy: &Seen,
+        cat: &Catalog,
+        label: &str,
+    ) {
+        if a.is_empty() || enemy.board.is_empty() {
+            return;
+        }
+        self.matchup = format!("{label} vs {} · T{}", enemy.hero, enemy.turn);
+        if let Some(name) = own
+            .and_then(|x| combat::wave_blockers(x).next())
+            .or_else(|| combat::wave_blockers(enemy).next())
+            .or_else(|| combat::omitted(a, &enemy.board))
+        {
+            self.note(
+                "ODDS",
+                format!(
+                    "1v1 unavailable vs {} · T{} · {} effect unsupported",
+                    enemy.hero, enemy.turn, name
+                ),
+            );
+            return;
+        }
+        self.odds = Some(combat::wave_odds(
+            a,
+            &enemy.board,
+            cat,
+            (g, enemy.gems),
+            320,
+            (own.and_then(|b| b.whelp), enemy.whelp),
+        ))
+    }
+    fn risk(&mut self, e: &combat::Estimate, s: &State, recent: bool) {
+        let mut detail = format!(
+            "~{:.1} average damage · ~{}% lethal · {} trials",
+            e.damage, e.lethal, e.samples
+        );
+        if !recent {
+            detail += " · Older scouting";
+        } else if s.turn >= 9 {
+            if s.damage_cap > 0 && s.damage_cap < s.hp() {
+                detail += &format!(
+                    " · At least {} HP left at the damage cap",
+                    s.hp() - s.damage_cap
+                );
+            } else if e.lethal >= 25 {
+                self.survival_warning = true;
+                self.notes.insert(
+                    0,
+                    (
+                        "RISK".into(),
+                        format!("{detail}. Check survival before leveling."),
+                    ),
+                );
+                return;
+            }
+        }
+        self.note("RISK", detail)
+    }
+    fn team(&mut self, boards: [&Seen; 4], cat: &Catalog, known: bool, s: &State) {
+        if let Some(reason) = boards.iter().find_map(|b| combat::wave_blockers(b).next()) {
+            self.note("TEAM", format!("Duos odds unavailable · {reason}"));
+            return;
+        }
+        if let Some(e) = combat::team_forecast(boards, cat, known, 800, s.hp(), s.damage_cap) {
+            let odds = e.odds;
+            self.stale_odds = !known
+                && boards[1..]
+                    .iter()
+                    .any(|v| !(1..=2).contains(&(s.turn - v.turn)));
+            if !known && boards[2].tier > 0 && boards[3].tier > 0 {
+                self.risk(&e, s, !self.stale_odds);
+            }
+            self.notes.retain(|(label, _)| label != "ODDS");
+            self.team_odds = true;
+            self.odds = Some(odds);
+            self.matchup = if known {
+                format!("Duos · T{} opening boards", boards[0].turn)
+            } else {
+                format!(
+                    "Duos · ally T{} · rivals T{}/T{} · mixed leads",
+                    boards[1].turn, boards[2].turn, boards[3].turn
+                )
+            };
+        }
+    }
+}
+pub fn library(cat: &Catalog) -> [Vec<Page>; 6] {
+    let mut tabs: [Vec<Page>; 6] = Default::default();
+    let mut groups = BTreeMap::<String, Vec<Row>>::new();
+    for d in cat
+        .cards
+        .values()
+        .filter(|d| d.is_pool_minion || d.is_pool_spell)
+    {
+        let family = if d.is_pool_spell {
+            "Spells".into()
+        } else if d.tribes.is_empty() {
+            "Neutral".into()
+        } else {
+            d.tribes.join("/")
+        };
+        let stats = if d.is_pool_spell {
+            format!("{}g", d.cost)
+        } else {
+            format!("{}/{}", d.attack, d.health)
+        };
+        groups
+            .entry(format!("Tier {} · {family}", d.tier))
+            .or_default()
+            .push(row(format!("{} · {stats}", d.name), &d.text, &d.card_id))
+    }
+    for (title, mut rows) in groups {
+        rows.sort_by(|a, b| a.name.cmp(&b.name));
+        for (i, chunk) in rows.chunks(4).enumerate() {
+            tabs[2].push(page(format!("{title} · {}", i + 1), chunk.to_vec()))
+        }
+    }
+    for b in &cat.builds {
+        let mut rows = vec![];
+        for name in b.engines.iter().chain(&b.support) {
+            if let Some(d) = cat
+                .cards
+                .values()
+                .find(|d| d.is_pool_minion && d.name == *name)
+            {
+                rows.push(row(
+                    name,
+                    format!(
+                        "{} · Tier {}",
+                        if b.engines.contains(name) {
+                            "Core"
+                        } else {
+                            "Support"
+                        },
+                        d.tier
+                    ),
+                    &d.card_id,
+                ))
+            }
+        }
+        rows.push(row("How to play", &b.tactic, ""));
+        if let Some((grade, names)) = cat.guides.get(&b.guide) {
+            rows.push(row(format!("Firestone · {grade}"), names.join(", "), ""))
+        }
+        tabs[3].push(page(&b.name, rows))
+    }
+    for chunk in cat.tribes.chunks(8) {
+        tabs[4].push(page(
+            "Solo tribes · BattleBytes",
+            chunk
+                .iter()
+                .map(|(t, a, n)| row(t, format!("{a:.2} avg · {n} games"), ""))
+                .collect(),
+        ))
+    }
+    for mode in ["solo", "duos"] {
+        let mut heroes: Vec<_> = cat.heroes.iter().filter(|((m, _), _)| m == mode).collect();
+        heroes.sort_by(|a, b| a.1.0.total_cmp(&b.1.0));
+        for (i, chunk) in heroes.chunks(8).enumerate() {
+            tabs[4].push(page(
+                format!("{mode} · Firestone · {}", i + 1),
+                chunk
+                    .iter()
+                    .map(|((_, key), (avg, n))| {
+                        row(
+                            cat.cards.get(key).map_or(key.clone(), |d| d.name.clone()),
+                            format!("{avg:.2} avg · {n} games"),
+                            key,
+                        )
+                    })
+                    .collect(),
+            ))
+        }
+    }
+    tabs
+}
+fn composition(cards: &[Card]) -> String {
+    let mut counts = BTreeMap::new();
+    for t in cards.iter().flat_map(|c| &c.tribes).filter(|t| *t != "ALL") {
+        *counts.entry(t).or_insert(0) += 1
+    }
+    counts
+        .into_iter()
+        .max_by_key(|x| x.1)
+        .map_or_else(|| "Mixed".into(), |(t, n)| format!("{n} {t}"))
+}
+fn board_page(seen: &Seen) -> Page {
+    page(
+        format!("{} · seen T{}", seen.hero, seen.turn),
+        seen.board
+            .iter()
+            .map(|c| row(&c.name, c.stats(), &c.card_id))
+            .collect(),
+    )
+}
+pub fn board_meter(cards: &[Card], seen: Option<&Seen>) -> (String, Option<i32>) {
+    let sum = |board: &[Card]| {
+        board.iter().fold((0i64, 0i64), |(a, h), c| {
+            (
+                a + i64::from(c.attack.max(0)),
+                h + i64::from(c.health.max(0)),
+            )
+        })
+    };
+    let (a, h) = sum(cards);
+    let mut text = format!(
+        "Board {}/7  ·  {a} ATK  /  {h} HP  ·  {} shields",
+        cards.len(),
+        cards.iter().filter(|c| c.divine_shield).count()
+    );
+    let share = seen.filter(|e| !e.board.is_empty()).and_then(|e| {
+        let (x, y) = sum(&e.board);
+        if a + h + x + y == 0 {
+            return None;
+        }
+        text += &format!("  ·  vs T{} {x}/{y}", e.turn);
+        Some(((a + h) * 100 / (a + h + x + y)) as i32)
+    });
+    (text, share)
+}
+
+pub fn view(p: &Parser, cat: &Catalog, idle: bool, manual: Option<usize>) -> View {
+    let mut v = View::default();
+    let mut runs = vec![];
+    for mode in ["solo", "duos"] {
+        let a: Vec<_> = p.results.iter().filter(|r| r.0 == mode).collect();
+        if !a.is_empty() {
+            runs.push(row(
+                mode,
+                format!(
+                    "{} games · {:.2} avg · {} wins",
+                    a.len(),
+                    a.iter().map(|r| r.1).sum::<i32>() as f64 / a.len() as f64,
+                    a.iter().filter(|r| r.1 == 1).count()
+                ),
+                "",
+            ))
+        }
+    }
+    for (mode, place, t, hero) in p.results.iter().rev().take(6) {
+        let id = cat
+            .cards
+            .values()
+            .find(|d| d.card_type == "HERO" && d.name == *hero)
+            .map_or("", |d| &d.card_id);
+        runs.push(row(
+            format!("#{place}  {hero}"),
+            format!("{mode} · T{t}"),
+            id,
+        ))
+    }
+    v.tabs[5].push(page("This session", runs));
+    let Some(s) = p.snapshot(cat).filter(|_| !idle) else {
+        v.advice = row(
+            "Ready for Battlegrounds",
+            "Waiting for a live Solo or Duos game.",
+            "",
+        );
+        return v;
+    };
+    v.context = format!(
+        "{} · T{} · Tier {} · {}g · {} HP",
+        s.mode,
+        s.turn,
+        s.tavern_tier,
+        s.gold,
+        s.hp()
+    );
+    if s.turn > 0 {
+        v.counters = vec![
+            ("TURN", s.turn.to_string()),
+            ("TIER", s.tavern_tier.to_string()),
+            ("HP", s.hp().to_string()),
+        ];
+        if s.phase == "recruit" {
+            v.counters.extend([
+                ("GOLD", s.gold.to_string()),
+                ("HAND", format!("{}/10", s.hand.len())),
+            ]);
+            if let Some(c) = s.tavern_upgrade_cost {
+                v.counters.push(("LEVEL", format!("{c}g")));
+            }
+            if s.free_refreshes > 0 {
+                v.counters.push(("FREE", s.free_refreshes.to_string()));
+            }
+            if s.gems != (1, 1) {
+                v.counters
+                    .push(("GEMS", format!("+{}/+{}", s.gems.0, s.gems.1)));
+            }
+        }
+        v.status = if s.phase == "combat" {
+            format!("TURN {}     ·     COMBAT", s.turn)
+        } else {
+            format!(
+                "{}   ·   Hand {}/10   ·   Gems +{}/+{}",
+                v.context,
+                s.hand.len(),
+                s.gems.0,
+                s.gems.1
+            )
+        };
+        if s.phase == "recruit" {
+            if let Some(c) = s.tavern_upgrade_cost {
+                v.status += &format!("   ·   Level {c}g")
+            }
+            if s.free_refreshes > 0 {
+                v.status += &format!("   ·   {} free rolls", s.free_refreshes)
+            }
+        }
+    }
+    let mut standings = vec![];
+    for (place, pid, c, t, hp, role) in p.lobby(cat) {
+        let obs = if role == "Ally" {
+            p.ally.as_ref()
+        } else {
+            p.scouted.get(&pid)
+        };
+        let tribe = if let Some(seen) = obs {
+            v.tabs[0].push(board_page(seen));
+            format!("{} · T{}", composition(&seen.board), seen.turn)
+        } else if role == "You" && s.phase == "recruit" {
+            composition(&s.board)
+        } else {
+            "Unseen".into()
+        };
+        standings.push(row(
+            format!("{place}  {}  {role}", c.name),
+            format!("Tier {t} · {hp} HP · {tribe}"),
+            c.card_id,
+        ))
+    }
+    v.tabs[0].insert(0, page("Standings · last seen", standings));
+    let seen = p
+        .scouted
+        .get(&s.next)
+        .filter(|e| (1..=4).contains(&(s.turn - e.turn)));
+    let mut partner = Partner::new(&s, cat, p.ally.as_ref(), manual);
+    if s.next_partner > 0 && s.next_partner != s.next {
+        partner.rival = p.scouted.get(&s.next_partner)
+    }
+    let mut alternatives = vec![];
+    v.plan = advise(&s, cat, seen, &partner, &mut alternatives);
+    if s.phase == "recruit" && !s.alternate && s.choices.is_empty() {
+        let b = crate::economy::Budget::new(&s);
+        let mut rows = vec![row(
+            b.hint(),
+            format!(
+                "{}g now · {}g next refresh · {} free. Assumes standard buys and no sales.",
+                s.gold,
+                refresh_price(&s),
+                s.free_refreshes
+            ),
+            "",
+        )];
+        if let Some(level) = s
+            .tavern_upgrade_cost
+            .filter(|cost| *cost > 0 && *cost <= s.gold)
+        {
+            rows.push(row(
+                format!("Level for {level}g · {}g left", s.gold - level),
+                if s.gold - level >= b.reserve {
+                    "Enough for a standard minion"
+                } else {
+                    "Buying a standard minion would require more gold"
+                },
+                "",
+            ));
+        }
+        v.tabs[1].push(page("Gold budget", rows));
+    }
+    if !alternatives.is_empty() {
+        let rows = v
+            .plan
+            .first()
+            .into_iter()
+            .chain(&alternatives)
+            .enumerate()
+            .map(|(i, a)| {
+                row(
+                    format!("{}. {}", i + 1, a.text),
+                    &a.detail,
+                    s.get(a.target_entity_id).map_or("", |c| &c.card_id),
+                )
+            })
+            .collect();
+        v.tabs[1].push(page("Ranked opening moves", rows));
+    }
+    if let Some(a) = v.plan.first() {
+        v.advice = row(
+            &a.text,
+            &a.detail,
+            s.get(a.target_entity_id).map_or("", |c| &c.card_id),
+        )
+    } else {
+        v.advice = row(
+            if s.phase == "combat" {
+                "Combat"
+            } else if s.phase == "pick" {
+                "Check the offer"
+            } else {
+                "Waiting for the Tavern"
+            },
+            "Advice updates at the next decision.",
+            "",
+        )
+    }
+    if s.phase == "pick" {
+        v.picking = true;
+        let mut rows = vec![];
+        let choices = ranked_offers(&s, cat);
+        for (i, offer) in choices.iter().enumerate() {
+            let c = offer.card;
+            let text = cat.description(c).map_or("", |d| d.text.as_str());
+            let mut name = c.name.clone();
+            if let Some((avg, n)) = cat.hero_stats(c, &s.mode) {
+                name += &format!(" · {avg:.2} ({n})")
+            } else if s.alternate || c.card_type == "BATTLEGROUND_TRINKET" {
+                name += &format!(" · {}g", c.cost)
+            }
+            let detail = if c.card_type == "HERO" || offer.reason.is_empty() {
+                text.into()
+            } else {
+                format!("{} · {text}", offer.reason)
+            };
+            rows.push(row(name, detail, &c.card_id));
+            if !s.alternate && (2..=4).contains(&s.slots) {
+                v.badge(
+                    if c.card_type == "HERO" { 4 } else { 3 },
+                    s.slots,
+                    c,
+                    if i == 0 {
+                        "PICK #1".into()
+                    } else {
+                        format!("Rank {}", i + 1)
+                    },
+                    String::new(),
+                )
+            }
+        }
+        for c in &s.choices {
+            if !choices.iter().any(|v| v.card.entity_id == c.entity_id) {
+                rows.push(row(&c.name, "Over budget", &c.card_id))
+            }
+        }
+        v.tabs[1].push(page("Offers · advisor order", rows));
+    } else if s.phase == "combat" {
+        if let Some(w) = p.wave.as_ref().filter(|x| x.left.turn == s.turn) {
+            v.fight(
+                &w.left.board,
+                w.left.gems,
+                Some(&w.left),
+                &w.right,
+                cat,
+                if w.ours { "You" } else { "Partner" },
+            )
+        }
+        if let Some(team) = p.teams.get(&s.turn) {
+            v.team(team.each_ref(), cat, true, &s)
+        }
+        let mut threats: Vec<_> = s
+            .opponent_board
+            .iter()
+            .filter(|c| {
+                c.health > 0
+                    && (c.attack >= 10
+                        || c.venomous
+                        || c.poisonous
+                        || c.windfury
+                        || combat::splash_attacker(c)
+                        || c.name == "Leeroy the Reckless")
+            })
+            .collect();
+        threats
+            .sort_by_key(|c| std::cmp::Reverse((c.venomous || c.poisonous, c.windfury, c.attack)));
+        for c in threats.into_iter().take(2) {
+            v.badge(
+                0,
+                s.opponent_board.len(),
+                c,
+                if combat::splash_attacker(c) {
+                    "CLEAVE".into()
+                } else if c.venomous || c.poisonous {
+                    "POISON".into()
+                } else if c.windfury {
+                    "WIND ×2".into()
+                } else if c.name == "Leeroy the Reckless" {
+                    "LEEROY".into()
+                } else {
+                    format!("{} ATK", c.attack)
+                },
+                "enemy".into(),
+            )
+        }
+    } else if s.phase == "recruit" {
+        (v.strength, v.share) = board_meter(&s.board, seen.filter(|e| s.turn - e.turn <= 2));
+        let mut dash = dashboard(&s, cat, &partner);
+        if let Some(tip) = hero_tip(&s) {
+            dash.rows.push(row("Hero plan", tip, ""))
+        }
+        if let Some((a, _)) = power_option(&s, cat, seen)
+            && s.hero_power.as_ref().is_some_and(|p| {
+                matches!(p.name.as_str(), "I Spy" | "Imprison" | "The Galaxy's Lens")
+            })
+        {
+            dash.rows.insert(
+                0,
+                row(
+                    a.text,
+                    a.detail,
+                    s.hero_power.as_ref().map_or("", |p| &p.card_id),
+                ),
+            );
+        }
+        let mut rivals = vec![s.next];
+        if s.mode == "duos" && s.next_partner != s.next {
+            rivals.push(s.next_partner);
+        }
+        for id in rivals {
+            if let Some((past, now)) = p.prior.get(&id).zip(p.scouted.get(&id))
+                && let Some(trend) = crate::strategy::growth(s.turn, past, now)
+            {
+                if s.turn >= 9 {
+                    v.note("SCOUT", &trend);
+                }
+                dash.rows.push(row("Scouting · attack + health", trend, ""));
+            }
+        }
+        v.tabs[3].push(dash);
+        recruit(&mut v, &s, cat, seen, &partner, manual);
+        shop_grades(&mut v, &s, cat);
+        shop_outlook(&mut v, &s, cat, partner.build);
+        if let (Some(ally), Some(enemy), Some(other)) = (partner.seen, seen, partner.rival)
+            && s.next != s.next_partner
+            && (1..=4).contains(&(s.turn - other.turn))
+        {
+            let us = Seen {
+                board: s.board.clone(),
+                gems: s.gems,
+                turn: s.turn,
+                ..Default::default()
+            };
+            v.team([&us, ally, enemy, other], cat, false, &s);
+        }
+    }
+    v
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Outlook {
+    pub now: String,
+    pub later: String,
+    pub reason: String,
+}
+/// Name a known route to future value. A body alone is not proof of scaling.
+pub fn outlook(c: &Card, cat: &Catalog, own: Option<&Build>, ally: Option<&Build>) -> Outlook {
+    let now = c.stats();
+    let result = |later: &str, reason: String| Outlook {
+        now: now.clone(),
+        later: later.into(),
+        reason,
+    };
+    let role = |b: &Build| synergy(c, b);
+    for (build, who, score, tag) in [
+        (own, "Your", 5, "Engine"),
+        (ally, "Ally", 5, "Ally core"),
+        (own, "Your", 3, "Support"),
+        (ally, "Ally", 3, "Ally help"),
+    ] {
+        if let Some(b) = build
+            && role(b) == score
+        {
+            return result(tag, format!("{who} build · {} · {}", b.name, b.tactic));
+        }
+    }
+    let text = cat.description(c).map_or("", |d| d.text.as_str());
+    let lower = text.to_ascii_lowercase();
+    if let Some(tail) = lower.strip_prefix("at the end of your turn, gain +")
+        && let Some((a, h)) = tail.trim_end_matches('.').split_once("/+")
+        && let (Ok(a), Ok(h)) = (a.parse::<u16>(), h.parse::<u16>())
+    {
+        return result(&format!("+{a}/+{h}"), text.into());
+    }
+    if let Some(b) = cat.builds.iter().find(|b| role(b) == 5) {
+        return result(
+            "Build core",
+            format!("Possible build · {} · {}", b.name, b.tactic),
+        );
+    }
+    if lower.contains("at the end of your turn") || lower.contains("at the start of your turn") {
+        return result("Per turn", text.into());
+    }
+    if lower.contains("permanently")
+        || lower.contains("this game") && lower.contains("for the rest of")
+    {
+        return result("Lasting", text.into());
+    }
+    if [
+        "whenever ",
+        "after you ",
+        "after a friendly ",
+        "every time ",
+    ]
+    .iter()
+    .any(|s| lower.contains(s))
+        && ["gain +", "give ", "get a ", "get an ", "play a blood gem"]
+            .iter()
+            .any(|s| lower.contains(s))
+        && ![
+            "in combat",
+            "this combat",
+            "until next turn",
+            "until your next turn",
+        ]
+        .iter()
+        .any(|s| lower.contains(s))
+    {
+        return result("Trigger", text.into());
+    }
+    result(
+        "?",
+        if text.is_empty() {
+            "No known scaling trigger".into()
+        } else {
+            text.into()
+        },
+    )
+}
+fn shop_outlook(v: &mut View, s: &State, cat: &Catalog, ally: Option<&Build>) {
+    if !s.valid() || s.alternate || !s.choices.is_empty() || s.phase != "recruit" {
+        return;
+    }
+    let own = fit(&s.board, cat).map(|x| x.0);
+    let mut rows = vec![];
+    for c in s.shop.iter().filter(|c| c.minion()) {
+        let info = outlook(c, cat, own, ally);
+        rows.push(row(
+            format!("{} · {} · {}", c.zone_position, c.name, info.later),
+            format!("Now {} · {}", info.now, info.reason),
+            &c.card_id,
+        ));
+        if let Some(b) = v
+            .badges
+            .iter_mut()
+            .find(|b| b.zone == 0 && b.slot == c.zone_position)
+        {
+            b.outlook = Some(info);
+        } else {
+            v.badges.push(Badge {
+                zone: 0,
+                count: s.shop.len(),
+                slot: c.zone_position,
+                outlook: Some(info),
+                ..Default::default()
+            });
+        }
+    }
+    if !rows.is_empty() {
+        v.tabs[1].push(page("Now and later · Shop", rows));
+    }
+}
+fn shop_grades(v: &mut View, s: &State, cat: &Catalog) {
+    if !s.valid() || s.alternate || !s.choices.is_empty() || s.phase != "recruit" {
+        return;
+    }
+    for c in &s.shop {
+        let Some(grade) = cat.turns.shop(s, c).and_then(|sample| sample.grade()) else {
+            continue;
+        };
+        if let Some(b) = v
+            .badges
+            .iter_mut()
+            .find(|b| b.zone == 0 && b.slot == c.zone_position)
+        {
+            b.grade = Some(grade);
+        } else {
+            v.badges.push(Badge {
+                zone: 0,
+                count: s.shop.len(),
+                slot: c.zone_position,
+                grade: Some(grade),
+                ..Default::default()
+            });
+        }
+    }
+}
+fn recruit(
+    v: &mut View,
+    s: &State,
+    cat: &Catalog,
+    seen: Option<&Seen>,
+    partner: &Partner,
+    manual: Option<usize>,
+) {
+    let Some(first) = v.plan.first().cloned() else {
+        return;
+    };
+    v.note(
+        "NEXT",
+        v.plan
+            .iter()
+            .skip(1)
+            .take(2)
+            .map(|x| x.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" · "),
+    );
+    if let Some(timing) = power_timing(s, &v.plan, cat) {
+        v.note("POWER", timing);
+    }
+    let mut label = partner.build.map_or_else(
+        || {
+            partner
+                .seen
+                .map_or_else(String::new, |a| composition(&a.board))
+        },
+        |b| b.name.clone(),
+    );
+    if !label.is_empty() {
+        if manual.is_some() {
+            label += " · manual"
+        } else if let Some(a) = partner.seen {
+            label += &format!(" · T{}", a.turn)
+        }
+    }
+    let pass_id = v
+        .plan
+        .iter()
+        .find(|a| a.kind == "PASS")
+        .map_or(0, |a| a.target_entity_id);
+    let strategy = crate::strategy::Strategy::new(s, cat, partner);
+    if !strategy.strength_note.is_empty() {
+        label = format!("{} · {}", strategy.focus(), strategy.strength_note);
+    }
+    v.note("DUOS", label);
+    if let Some((id, b, name)) = &strategy.pivot
+        && v.plan
+            .iter()
+            .any(|a| a.kind == "PLAY" && a.target_entity_id == *id)
+    {
+        v.note(
+            "PIVOT",
+            format!("{name} opens {b} with support already on board."),
+        );
+    }
+    let build = fit(&s.board, cat).map(|x| x.0);
+    if let Some(b) = build {
+        let evidence = crate::strategy::commitment(&s.board, b);
+        let stage = if strategy.urgent {
+            "Stabilize"
+        } else if evidence.committed {
+            "Commit"
+        } else if evidence.cores > 0 {
+            "Develop"
+        } else {
+            "Explore"
+        };
+        v.note(
+            "PLAN",
+            format!(
+                "{stage} · {} · {} core, {} support. {}",
+                b.name, evidence.cores, evidence.support, b.tactic
+            ),
+        )
+    }
+    let routes = planned_routes(s, &v.plan);
+    if let Some((_, detail)) = routes.first() {
+        v.note("AHEAD", detail);
+    }
+    if routes.len() > 1 {
+        let mut rows = routes
+            .into_iter()
+            .enumerate()
+            .map(|(i, (label, detail))| {
+                row(
+                    if i == 0 {
+                        format!("Best estimate · {label}")
+                    } else {
+                        label
+                    },
+                    detail,
+                    "",
+                )
+            })
+            .collect::<Vec<_>>();
+        rows.push(row("Estimates after this plan","Assumes normal income and minion prices. Shop contents and future triggers are unknown.",""));
+        v.tabs[3].push(page("Compare the next two turns", rows));
+    }
+    if s.board.len() == 7 {
+        let mut options = s
+            .board
+            .iter()
+            .map(|c| {
+                let guard = sale_guard(s, c, build);
+                let label = guard.unwrap_or("Compare for replacement");
+                let score = value(c, &s.board, cat);
+                (
+                    guard.is_some(),
+                    score,
+                    row(
+                        format!("{} · {}", c.zone_position, c.name),
+                        format!("{label} · {}", c.stats()),
+                        &c.card_id,
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        options.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        v.tabs[1].push(page(
+            "Board slots · lowest value first",
+            options.into_iter().map(|v| v.2).collect(),
+        ));
+    }
+    if let Some(e) = seen {
+        v.fight(&s.board, s.gems, None, e, cat, "You");
+        v.stale_odds = !(1..=2).contains(&(s.turn - e.turn));
+        if s.mode == "solo" && v.odds.is_some() {
+            let risk = combat::solo_forecast(s, e, cat);
+            v.odds = Some(risk.odds);
+            if e.tier > 0 {
+                v.risk(&risk, s, !v.stale_odds)
+            }
+        }
+    }
+    let mut rivals = seen
+        .into_iter()
+        .chain(partner.rival.filter(|_| s.next != s.next_partner));
+    let mut exposed = vec![];
+    let mut counters = vec![];
+    let mut scouting = vec![];
+    let mut warnings = vec![];
+    for foe in &mut rivals {
+        if let Some(threat) = crate::strategy::exposure(s, foe) {
+            exposed.extend_from_slice(&threat.slots);
+            scouting.push(row("Cleave risk", &threat.detail, ""));
+            warnings.push(threat);
+        }
+        if let Some(counter) = crate::strategy::counter(s, foe) {
+            scouting.push(row(
+                "Counter option",
+                &counter.detail,
+                counter.shop_slot.map_or("", |i| &s.shop[i].card_id),
+            ));
+            counters.push(counter);
+        }
+    }
+    if !scouting.is_empty() {
+        v.tabs[0].insert(
+            usize::from(!v.tabs[0].is_empty()),
+            page("Upcoming opponents", scouting),
+        );
+    }
+    if let Some(threat) = warnings.iter().max_by_key(|w| w.slots.len()) {
+        v.note("CLEAVE", &threat.detail);
+    }
+    if let Some(hint) = counters.iter().max_by_key(|c| c.shop_slot.is_some()) {
+        v.note("VS", &hint.detail);
+    }
+    let mut order = None;
+    if matches!(first.kind, "END_TURN" | "FREEZE") && s.board.len() > 1 {
+        if let Some(e) = seen.filter(|e| s.turn - e.turn <= 2) {
+            order = if let (Some(ally), Some(other)) = (partner.seen, partner.rival)
+                && s.next != s.next_partner
+                && (1..=2).contains(&(s.turn - other.turn))
+            {
+                let us = Seen {
+                    board: s.board.clone(),
+                    gems: s.gems,
+                    turn: s.turn,
+                    ..Default::default()
+                };
+                combat::team_placement([&us, ally, e, other], cat)
+            } else {
+                combat::placement(&s.board, &e.board, cat, (s.gems, e.gems))
+            }
+        } else if warnings.is_empty() && !combat::position_sensitive(&s.board, cat) {
+            if let Some(i) = s.board.iter().position(|c| {
+                c.name == "Titus Rivendare" && c.zone_position != s.board.len() as i32
+            }) {
+                order = Some((
+                    i,
+                    s.board.len() - 1,
+                    "Protect Titus at the right end.".into(),
+                ))
+            } else if let Some(i) = s
+                .board
+                .iter()
+                .position(|c| {
+                    cat.description(c)
+                        .is_some_and(|d| d.text.contains("Rally:"))
+                })
+                .filter(|i| *i > 0)
+            {
+                order = Some((
+                    i,
+                    0,
+                    format!("Lead with {} for an early Rally.", s.board[i].name),
+                ))
+            }
+        }
+    }
+    if let Some((_, _, ref hint)) = order {
+        v.note("ORDER", hint)
+    }
+    let mut rows = vec![];
+    let crate::replacement::Comparisons { swaps, passes } = seen
+        .map(|e| crate::replacement::analyze(s, cat, e, partner))
+        .unwrap_or_default();
+    if !swaps.is_empty() {
+        let mut comparisons = vec![];
+        for swap in &swaps {
+            let c = &s.shop[swap.shop];
+            let location = swap
+                .outgoing
+                .map(|i| format!("Replace B{} · {}", i + 1, s.board[i].name))
+                .unwrap_or_else(|| "Play at right end".into());
+            let mode = if swap.team { "Duos" } else { "1v1" };
+            comparisons.push(row(
+                format!("Shop {} · {} · {:+}pp", swap.shop + 1, c.name, swap.delta()),
+                format!(
+                    "{location} · {mode} win {}% → {}% · loss {}% → {}%",
+                    swap.before[0], swap.after[0], swap.before[2], swap.after[2]
+                ),
+                &c.card_id,
+            ));
+        }
+        comparisons.push(row("Combat estimates only","One buy and play. Excludes Battlecries, future scaling and sale triggers. B is your board slot.",""));
+        v.tabs[1].insert(0, page("Compare shop minions", comparisons));
+    }
+    if !passes.is_empty()
+        && let (Some(ally), Some(enemy), Some(other)) = (partner.seen, seen, partner.rival)
+    {
+        let pages = passes.len().div_ceil(3);
+        for (i, chunk) in passes.chunks(3).enumerate() {
+            let mut rows = vec![row(
+                format!(
+                    "Ally T{} · Rivals T{} / T{}",
+                    ally.turn, enemy.turn, other.turn
+                ),
+                if chunk.iter().all(|r| r.close()) {
+                    "No clear combat edge. Pass costs 1g extra. 400 trials per option, assuming immediate play. Excludes Battlecries, sale triggers and scaling."
+                } else {
+                    "400 trials each. Assumes portal and immediate play. Excludes Battlecries, sale triggers and scaling. Small gaps can be noise."
+                },
+                "",
+            )];
+            for r in chunk {
+                let card = &s.shop[r.shop];
+                rows.push(row(
+                    format!("#{} · {}", r.shop + 1, card.name),
+                    format!("{}\n{}", r.summary(), r.detail(card.cost)),
+                    &card.card_id,
+                ));
+            }
+            let title = format!("Keep or pass · {}/{pages}", i + 1);
+            if passes.iter().all(|r| r.close()) {
+                v.tabs[1].push(page(title, rows));
+            } else {
+                v.tabs[1].insert(i, page(title, rows));
+            }
+        }
+        v.passes = passes;
+    }
+    for (zone, cards) in [&s.shop, &s.board, &s.hand].into_iter().enumerate() {
+        for (idx, c) in cards.iter().enumerate() {
+            let mut mark = if zone == 0 && pass_id > 0 && c.entity_id == pass_id {
+                "BUY → PASS"
+            } else if c.entity_id == first.target_entity_id {
+                first.kind
+            } else if c.entity_id == first.effect_target_entity_id {
+                "TARGET"
+            } else if c.entity_id == pass_id {
+                "PASS"
+            } else {
+                ""
+            }
+            .to_string();
+            if zone == 1
+                && let Some((i, to, _)) = order
+                && i == idx
+            {
+                mark = format!("MOVE → B{}", to + 1)
+            }
+            if mark.is_empty()
+                && let Some((n, a)) = v
+                    .plan
+                    .iter()
+                    .take(3)
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, a)| a.target_entity_id == c.entity_id && c.entity_id > 0)
+            {
+                mark = format!("#{} {}", n + 1, a.kind);
+            }
+            if zone == 1 && mark.is_empty() && exposed.contains(&idx) {
+                mark = "SPLASH".into();
+            }
+            let mut metric = String::new();
+            if zone == 0 {
+                let fit = build.map_or(0, |b| synergy(c, b));
+                let tag = if s.copies(c) >= 2 {
+                    "TRIPLE"
+                } else if c.pair || s.copies(c) == 1 {
+                    "PAIR"
+                } else if c.ally_triple {
+                    "ALLY TRIPLE"
+                } else if c.ally_pair {
+                    "ALLY PAIR"
+                } else if counters.iter().any(|c| c.shop_slot == Some(idx)) {
+                    "COUNTER"
+                } else if fit >= 5 {
+                    "CORE"
+                } else {
+                    ""
+                };
+                if mark.is_empty() {
+                    mark = tag.into()
+                } else if !tag.is_empty() && mark == "BUY" {
+                    mark += &format!(" · {tag}")
+                }
+                if mark.is_empty()
+                    && s.copies(c) == 0
+                    && build.is_some_and(|b| b.support.contains(&c.name))
+                {
+                    mark = "SUPPORT".into()
+                }
+                if fit > 0 {
+                    metric = format!("Fit {fit}/5")
+                }
+                if let Some(swap) = swaps.iter().find(|v| v.shop == idx) {
+                    metric = swap.label();
+                }
+                let price = if c.cost == 999 {
+                    "Health cost".into()
+                } else {
+                    format!("{}g", c.cost)
+                };
+                rows.push(row(
+                    format!("{}  {}", c.zone_position, c.name),
+                    format!("{price}  {tag}  {metric}"),
+                    &c.card_id,
+                ))
+            }
+            v.badge(zone, cards.len(), c, mark, metric)
+        }
+    }
+    v.tabs[1].push(page("Shop · left to right", rows));
+    let stats = s
+        .shop
+        .iter()
+        .filter_map(|c| {
+            let sample = cat.turns.shop(s, c)?;
+            Some(row(&c.name, sample.graded_label(), &c.card_id))
+        })
+        .collect::<Vec<_>>();
+    if !stats.is_empty() {
+        v.tabs[1].push(page(
+            format!("Firestone · Solo T{} · Top 10%", s.turn),
+            stats,
+        ));
+    }
+}
+pub fn reviews(p: &Parser, cat: &Catalog) -> Page {
+    let rows = p
+        .history
+        .iter()
+        .rev()
+        .take(5)
+        .map(|w| {
+            let hint = combat::placement(
+                &w.left.board,
+                &w.right.board,
+                cat,
+                (w.left.gems, w.right.gems),
+            )
+            .map(|x| x.2)
+            .unwrap_or_else(|| "No reliable change".into());
+            let mut hint = hint;
+            if let Some([w, t, l]) = p
+                .teams
+                .get(&w.left.turn)
+                .and_then(|b| combat::duos(b.each_ref(), cat, true))
+            {
+                hint += &format!(" · Team W {w}% / T {t}% / L {l}%")
+            }
+            row(format!("T{} · {}", w.left.turn, w.right.hero), hint, "")
+        })
+        .collect();
+    page("1v1 order · team estimates", rows)
+}
+
+pub fn run_pages(records: &[crate::history::Finish], cat: &Catalog) -> Vec<Page> {
+    let mut pages = vec![];
+    if records.is_empty() {
+        return pages;
+    }
+    let mut summary = vec![];
+    for mode in ["duos", "solo"] {
+        let games: Vec<_> = records.iter().filter(|r| r.mode == mode).collect();
+        let n = games.len();
+        if n == 0 {
+            continue;
+        }
+        let avg = games.iter().map(|r| r.place).sum::<i32>() as f64 / n as f64;
+        let wins = games.iter().filter(|r| r.place == 1).count();
+        summary.push(row(
+            format!("{mode} · {n} games"),
+            format!("{wins} wins · {avg:.2} avg placement"),
+            "",
+        ));
+        let mut groups = BTreeMap::new();
+        for g in games.iter().filter(|r| !r.build.is_empty()) {
+            let a = groups.entry(&g.build).or_insert((0, 0, 0));
+            a.0 += 1;
+            a.1 += g.place;
+            a.2 += i32::from(g.place == 1);
+        }
+        let mut common = groups
+            .into_iter()
+            .filter(|(_, v)| v.0 >= 2)
+            .collect::<Vec<_>>();
+        common.sort_by_key(|(_, v)| std::cmp::Reverse(v.0));
+        for (name, (count, sum, wins)) in common.into_iter().take(3) {
+            summary.push(row(
+                format!("Likely {name}"),
+                format!(
+                    "{count} games · {wins} wins · {:.2} avg",
+                    sum as f64 / count as f64
+                ),
+                "",
+            ))
+        }
+    }
+    pages.push(page(format!("Last {} matches", records.len()), summary));
+    for (i, chunk) in records.chunks(5).enumerate() {
+        let mut rows = vec![];
+        for r in chunk {
+            let id = cat
+                .cards
+                .values()
+                .find(|d| d.card_type == "HERO" && d.name == r.hero)
+                .map_or("", |d| &d.card_id);
+            let build = if r.build.is_empty() {
+                "Build unknown".into()
+            } else {
+                format!("T{} · likely {}", r.board_turn, r.build)
+            };
+            rows.push(row(
+                format!("#{}  {} · T{}", r.place, r.hero, r.turn),
+                format!("{} · {}\n{}", r.start, r.mode, build),
+                id,
+            ));
+        }
+        pages.push(page(format!("Match history · {}", i + 1), rows))
+    }
+    pages
+}
+
+fn dashboard(s: &State, cat: &Catalog, partner: &Partner) -> Page {
+    let mut rows = vec![];
+    let ranked = ranked_builds(&s.board, cat);
+    if let Some(&(b, _)) = ranked.first() {
+        let owned = |name: &String| s.board.iter().any(|c| &c.name == name);
+        let count = b.engines.iter().filter(|n| owned(n)).count();
+        let total = b.engines.len();
+        let mut lead = row(format!("{} · {count}/{total} core", b.name), &b.tactic, "");
+        lead.progress = Some((count, total));
+        rows.push(lead);
+        let mut goals: Vec<_> = b
+            .engines
+            .iter()
+            .chain(&b.support)
+            .filter(|n| !owned(n))
+            .filter_map(|name| {
+                let d = cat
+                    .cards
+                    .values()
+                    .find(|d| d.is_pool_minion && &d.name == name)?;
+                let held = s.hand.iter().find(|c| &c.name == name);
+                let shop = s.shop.iter().find(|c| &c.name == name);
+                let (rank, loc) = if let Some(c) = held {
+                    (0, format!("Hand {}", c.zone_position))
+                } else if let Some(c) = shop {
+                    (1, format!("Shop {} · {}g", c.zone_position, c.cost))
+                } else if d.tier > s.tavern_tier {
+                    (3, "Later".into())
+                } else {
+                    (2, "Watch for".into())
+                };
+                let role = if b.engines.contains(name) {
+                    "Core"
+                } else {
+                    "Support"
+                };
+                Some((
+                    (rank, role, d.tier),
+                    row(
+                        name,
+                        format!("{role} · Tier {} · {loc}", d.tier),
+                        &d.card_id,
+                    ),
+                ))
+            })
+            .collect();
+        goals.sort_by_key(|x| x.0);
+        rows.extend(goals.into_iter().take(3).map(|x| x.1));
+        if let Some((hits, chance)) = roll_odds(s, cat, b) {
+            let budget = crate::economy::Budget::new(s);
+            let cumulative = 100. * (1. - (1. - chance / 100.).powi(budget.rolls));
+            let odds = if budget.rolls > 1 {
+                format!(
+                    "~{chance:.1}% per roll · ~{cumulative:.1}% in {} rolls",
+                    budget.rolls
+                )
+            } else {
+                format!("~{chance:.1}% per roll")
+            };
+            rows.push(row(
+                format!(
+                    "Refresh · {}g · {hits} missing core targets",
+                    refresh_price(s)
+                ),
+                format!("{odds}. Equal catalog odds, ignoring lobby exclusions and depletion."),
+                "",
+            ));
+        }
+        for (alt, _) in ranked.iter().skip(1).take(2) {
+            let engines = s.board.iter().filter(|c| synergy(c, alt) == 5).count();
+            let tribe = s.board.iter().filter(|c| c.is(&alt.tribe)).count();
+            rows.push(row(
+                format!("Pivot · {}", alt.name),
+                format!("{tribe} tribe minions · {engines} core minions"),
+                "",
+            ))
+        }
+    } else {
+        rows.push(row(
+            "Open build",
+            format!(
+                "{} · Look for a core minion or a second matching tribe.",
+                composition(&s.board)
+            ),
+            "",
+        ))
+    }
+    let plan = crate::strategy::Strategy::new(s, cat, partner);
+    if let Some((id, b, name)) = &plan.pivot {
+        rows.insert(
+            1,
+            row(
+                format!("Consider {b}"),
+                format!("{name} fits at least two pieces already on board."),
+                s.get(*id).map_or("", |c| &c.card_id),
+            ),
+        );
+    }
+    if let Some(budget) = crate::strategy::budget(s) {
+        rows.push(row("Upgrade budget", budget, ""))
+    }
+    if !plan.strength_note.is_empty() {
+        rows.push(row(plan.focus(), &plan.strength_note, ""))
+    }
+    if let Some(b) = partner.build {
+        rows.push(row(
+            format!("Partner · {}", b.name),
+            format!("Core · {}", b.engines.join(", ")),
+            "",
+        ))
+    }
+    page("Your board · build options", rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn focus_prefers_danger_to_routine_forecasts() {
+        let mut v = View::default();
+        v.note("NEXT", "Play");
+        v.note("RISK", "~0% lethal");
+        assert!(v.focus_hint().is_none());
+        v.note("VS", "Shields");
+        v.note("CLEAVE", "Protect");
+        assert_eq!(v.focus_hint().unwrap().1, "Protect");
+        v.survival_warning = true;
+        v.notes
+            .insert(0, ("RISK".into(), "Check survival before leveling.".into()));
+        assert_eq!(v.focus_hint().unwrap().0, "RISK");
+    }
+    #[test]
+    fn outlook_separates_body_and_growth_and_preserves_duos_estimate() {
+        let mut s = crate::turn_stats::tests::state();
+        s.mode = "duos".into();
+        s.shop[0].divine_shield = true;
+        let mut cat = Catalog::default();
+        cat.cards.insert(
+            "B".into(),
+            Def {
+                text: "At the end of your turn, gain +1/+1.".into(),
+                ..Default::default()
+            },
+        );
+        let b = Build {
+            name: "Gems".into(),
+            tribe: "QUILBOAR".into(),
+            engines: vec!["A".into()],
+            support: vec![],
+            guide: String::new(),
+            tactic: "Grow".into(),
+        };
+        let mut v = View::default();
+        v.badge(0, 2, &s.shop[0], "BUY", "Duos +8pp".into());
+        shop_outlook(&mut v, &s, &cat, Some(&b));
+        assert_eq!(v.badges.len(), 2);
+        let info = v.badges[0].outlook.as_ref().unwrap();
+        assert_eq!(info.now, "3/3 S");
+        assert_eq!(info.later, "+1/+1");
+        assert_eq!(v.badges[0].note, "Duos +8pp");
+        assert_eq!(v.badges[1].outlook.as_ref().unwrap().later, "Ally core");
+        assert_eq!(outlook(&s.shop[1], &cat, None, None).later, "?");
+        assert_eq!(outlook(&s.shop[1], &cat, Some(&b), None).later, "Engine");
+    }
+    #[test]
+    fn outlook_ignores_choices_spells_and_combat() {
+        let mut s = crate::turn_stats::tests::state();
+        let cat = Catalog::default();
+        let mut v = View::default();
+        s.choices.push(s.shop[0].clone());
+        shop_outlook(&mut v, &s, &cat, None);
+        assert!(v.badges.is_empty());
+        s.choices.clear();
+        s.phase = "combat".into();
+        shop_outlook(&mut v, &s, &cat, None);
+        assert!(v.badges.is_empty());
+        s.phase = "recruit".into();
+        s.shop[0].card_type = "SPELL".into();
+        shop_outlook(&mut v, &s, &cat, None);
+        assert_eq!(v.badges.len(), 1);
+        assert_eq!(v.badges[0].slot, 2);
+    }
+    #[test]
+    fn grade_merges_by_shop_position_only() {
+        let mut cat = Catalog::default();
+        cat.turns = crate::turn_stats::tests::feed();
+        let mut s = crate::turn_stats::tests::state();
+        let mut v = View::default();
+        v.badge(1, 2, &s.shop[1], "PLAY", "".into());
+        v.badge(0, 2, &s.shop[1], "BUY", "Fit 4/5".into());
+        shop_grades(&mut v, &s, &cat);
+        assert_eq!(v.badges.len(), 2);
+        assert_eq!(v.badges[0].grade, None);
+        assert_eq!(v.badges[1].grade, Some('S'));
+        assert_eq!(v.badges[1].label, "BUY");
+        assert_eq!(v.badges[1].note, "Fit 4/5");
+        v.badges.clear();
+        shop_grades(&mut v, &s, &cat);
+        assert_eq!(v.badges.len(), 1);
+        assert_eq!(v.badges[0].slot, 2);
+        v.badges.clear();
+        s.mode = "duos".into();
+        shop_grades(&mut v, &s, &cat);
+        assert!(v.badges.is_empty());
+        s.mode = "solo".into();
+        s.turn = 3;
+        shop_grades(&mut v, &s, &cat);
+        assert!(v.badges.is_empty());
+    }
+    #[test]
+    fn build_targets_prioritize_visible_cards() {
+        let mut cat = Catalog::default();
+        cat.builds.push(Build {
+            name: "Engine".into(),
+            tribe: "BEAST".into(),
+            engines: vec!["A".into(), "B".into()],
+            support: vec!["C".into(), "D".into()],
+            guide: String::new(),
+            tactic: String::new(),
+        });
+        for name in ["A", "B", "C", "D"] {
+            cat.cards.insert(
+                name.into(),
+                Def {
+                    card_id: name.into(),
+                    name: name.into(),
+                    tier: 4,
+                    is_pool_minion: name != "D",
+                    ..Default::default()
+                },
+            );
+        }
+        let card = |name: &str| Card {
+            name: name.into(),
+            zone_position: 1,
+            cost: 3,
+            ..Default::default()
+        };
+        let s = State {
+            board: vec![card("A")],
+            shop: vec![card("C")],
+            tavern_tier: 2,
+            ..Default::default()
+        };
+        let page = dashboard(&s, &cat, &Partner::default());
+        assert_eq!(page.rows[0].progress, Some((1, 2)));
+        assert_eq!(page.rows.len(), 3);
+        assert_eq!(page.rows[1].art, "C");
+        assert!(page.rows[1].detail.contains("Shop 1 · 3g"));
+        assert!(page.rows[2].detail.contains("Later"));
+    }
+    #[test]
+    fn summary_separates_modes() {
+        let finish = |mode: &str, place| crate::history::Finish {
+            mode: mode.into(),
+            place,
+            ..Default::default()
+        };
+        let pages = run_pages(
+            &[finish("duos", 1), finish("solo", 8), finish("duos", 3)],
+            &Catalog::default(),
+        );
+        assert!(pages[0].rows[0].detail.contains("2.00 avg"));
+        assert!(pages[0].rows[1].detail.contains("8.00 avg"));
+        assert_eq!(pages[1].rows.len(), 3);
+    }
+    #[test]
+    fn unsupported_effect_hides_single_wave_odds() {
+        let mut v = View::default();
+        let enemy = Seen {
+            board: vec![Card {
+                name: "U'cha the Mighty".into(),
+                health: 2,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        v.fight(
+            &[Card {
+                attack: 9,
+                health: 9,
+                ..Default::default()
+            }],
+            (1, 1),
+            None,
+            &enemy,
+            &Catalog::default(),
+            "You",
+        );
+        assert!(v.odds.is_none());
+        assert!(v.notes.iter().any(|(_, msg)| msg.contains("U'cha")));
+    }
+}

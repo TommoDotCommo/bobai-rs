@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bobai.local/contracts/game-state.v1.schema.json",
+  "title": "BobAI game state v1",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "capturedAt",
+    "phase",
+    "turn",
+    "gold",
+    "health",
+    "armor",
+    "tavernTier",
+    "board",
+    "hand",
+    "shop"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "capturedAt": { "type": "string", "format": "date-time" },
+    "phase": { "enum": ["recruit", "combat", "unknown"] },
+    "turn": { "type": "integer", "minimum": 0 },
+    "gold": { "type": "integer", "minimum": 0 },
+    "health": { "type": "integer" },
+    "armor": { "type": "integer", "minimum": 0 },
+    "tavernTier": { "type": "integer", "minimum": 0, "maximum": 7 },
+    "tavernUpgradeCost": { "type": ["integer", "null"], "minimum": 0 },
+    "shopFrozen": { "type": "boolean" },
+    "freeRefreshes": { "type": "integer", "minimum": 0 },
+    "hero": { "type": ["string", "null"] },
+    "heroCardId": { "type": ["string", "null"] },
+    "heroPowerUsed": { "type": "boolean" },
+    "heroPower": { "anyOf": [{ "$ref": "#/$defs/card" }, { "type": "null" }] },
+    "placement": { "type": "integer", "minimum": 0, "maximum": 16 },
+    "mode": { "enum": ["solo", "duos"] },
+    "opponentHero": { "type": ["string", "null"] },
+    "opponentHeroCardId": { "type": ["string", "null"] },
+    "opponentHealth": { "type": "integer" },
+    "opponentArmor": { "type": "integer", "minimum": 0 },
+    "opponentTavernTier": { "type": "integer", "minimum": 0, "maximum": 7 },
+    "opponentBoard": { "$ref": "#/$defs/cardList" },
+    "quests": { "$ref": "#/$defs/cardList" },
+    "questRewards": { "$ref": "#/$defs/cardList" },
+    "trinkets": { "$ref": "#/$defs/cardList" },
+    "objectives": { "$ref": "#/$defs/cardList" },
+    "activeEffects": { "type": "array", "items": { "$ref": "#/$defs/activeEffect" } },
+    "opponentActiveEffects": { "type": "array", "items": { "$ref": "#/$defs/activeEffect" } },
+    "gameStartedAt": { "type": ["string", "null"], "format": "date-time" },
+    "board": { "$ref": "#/$defs/cardList" },
+    "hand": { "$ref": "#/$defs/cardList" },
+    "shop": { "$ref": "#/$defs/cardList" },
+    "availableTribes": {
+      "type": "array",
+      "items": { "type": "string" },
+      "uniqueItems": true
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "activeEffect": {
+      "type": "object",
+      "required": ["entityId", "effectTag", "effectTarget", "effectDuration", "controlledByPlayer"],
+      "properties": {
+        "entityId": { "type": "integer" },
+        "cardId": { "type": ["string", "null"] },
+        "effectTag": { "type": "string" },
+        "effectTarget": { "type": "string" },
+        "effectDuration": { "type": "string" },
+        "controlledByPlayer": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    },
+    "cardList": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/card" }
+    },
+    "card": {
+      "type": "object",
+      "required": [
+        "entityId",
+        "cardId",
+        "zonePosition",
+        "attack",
+        "health",
+        "cost",
+        "tier",
+        "golden",
+        "tribes"
+      ],
+      "properties": {
+        "entityId": { "type": "integer" },
+        "cardId": { "type": "string", "minLength": 1 },
+        "name": { "type": ["string", "null"] },
+        "zonePosition": { "type": "integer", "minimum": 0 },
+        "attack": { "type": "integer" },
+        "health": { "type": "integer" },
+        "cost": { "type": "integer", "minimum": 0 },
+        "tier": { "type": "integer", "minimum": 0, "maximum": 7 },
+        "golden": { "type": "boolean" },
+        "taunt": { "type": "boolean" },
+        "divineShield": { "type": "boolean" },
+        "reborn": { "type": "boolean" },
+        "windfury": { "type": "boolean" },
+        "poisonous": { "type": "boolean" },
+        "venomous": { "type": "boolean" },
+        "frozen": { "type": "boolean" },
+        "cardType": { "type": ["string", "null"] },
+        "tribes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

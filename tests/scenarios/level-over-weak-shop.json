@@ -1,0 +1,25 @@
+{
+  "name": "level over rolling a weak expensive shop",
+  "catalog": [
+    {"id": "BG_WEAK", "name": "Weak Recruit", "type": "MINION", "techLevel": 1, "attack": 1, "health": 1}
+  ],
+  "state": {
+    "schemaVersion": 1,
+    "capturedAt": "2026-08-11T00:00:00Z",
+    "phase": "recruit",
+    "turn": 5,
+    "gold": 4,
+    "health": 30,
+    "armor": 0,
+    "tavernTier": 2,
+    "tavernUpgradeCost": 4,
+    "heroPowerUsed": false,
+    "board": [],
+    "hand": [],
+    "shop": [
+      {"entityId": 1, "cardId": "BG_WEAK", "name": "Weak Recruit", "zonePosition": 1, "attack": 1, "health": 1, "cost": 5, "tier": 1, "golden": false, "tribes": []}
+    ],
+    "availableTribes": []
+  },
+  "expected": {"firstAction": "LEVEL"}
+}

@@ -1,0 +1,2007 @@
+//! Native Win32 overlay. Only the two narrow control strips receive clicks.
+//! GDI objects live on this thread. No hooks, input injection or game memory.
+#![allow(unsafe_op_in_unsafe_fn)]
+use super::*;
+#[path = "centre.rs"]
+pub mod centre;
+fn launch(mode: &str) -> std::io::Result<()> {
+    std::process::Command::new(env::current_exe()?.with_file_name("bobai-overlay.exe"))
+        .arg(mode)
+        .spawn()
+        .map(|_| ())
+}
+use image::{RgbaImage, imageops::FilterType};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    ptr::{null, null_mut},
+    sync::{Arc, mpsc},
+    thread,
+    time::Duration,
+};
+use windows_sys::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::{LibraryLoader::GetModuleHandleW, Threading::*},
+    UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+const BG: u32 = 0x231910;
+const BAR: u32 = 0x37291b;
+const LIGHT: u32 = 0xf4ede6;
+const DIM: u32 = 0xd9c7b5;
+const GOLD: u32 = 0x8fdaff;
+const MINT: u32 = 0xcee086;
+const RED: u32 = 0x9c91ff;
+const EDGE: u32 = 0x554332;
+struct Surface {
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    width: i32,
+}
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            DeleteObject(self.bmp);
+            DeleteDC(self.dc);
+        }
+    }
+}
+impl Surface {
+    unsafe fn new(w: i32, h: i32) -> Self {
+        let screen = GetDC(null_mut());
+        let dc = CreateCompatibleDC(screen);
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        ReleaseDC(null_mut(), screen);
+        let old = SelectObject(dc, bmp);
+        SetBkMode(dc, TRANSPARENT as i32);
+        let s = Self {
+            dc,
+            bmp,
+            old,
+            width: w,
+        };
+        s.fill(0, 0, w, h, BG);
+        s
+    }
+    unsafe fn fill(&self, x: i32, y: i32, w: i32, h: i32, color: u32) {
+        let brush = CreateSolidBrush(color);
+        FillRect(
+            self.dc,
+            &RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            },
+            brush,
+        );
+        DeleteObject(brush);
+    }
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn text(
+        &self,
+        x: i32,
+        y: i32,
+        width: i32,
+        size: i32,
+        color: u32,
+        bold: bool,
+        text: &str,
+    ) -> i32 {
+        if text.is_empty() {
+            return 0;
+        }
+        let f = CreateFontW(
+            -size,
+            0,
+            0,
+            0,
+            if bold { 650 } else { 400 },
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            4,
+            0,
+            wide("Segoe UI").as_ptr(),
+        );
+        let old = SelectObject(self.dc, f);
+        let mut r = RECT {
+            left: x,
+            top: y,
+            right: x + width,
+            bottom: y + 1000,
+        };
+        SetTextColor(self.dc, color);
+        let s = wide(text);
+        let flags = DT_WORDBREAK | DT_NOPREFIX;
+        DrawTextW(self.dc, s.as_ptr(), -1, &mut r, flags | DT_CALCRECT);
+        DrawTextW(self.dc, s.as_ptr(), -1, &mut r, flags);
+        SelectObject(self.dc, old);
+        DeleteObject(f);
+        r.bottom - y
+    }
+    unsafe fn art(
+        &self,
+        images: &mut Images,
+        key: &str,
+        x: i32,
+        y: i32,
+        size: i32,
+        height: i32,
+    ) -> bool {
+        let Some(im) = images.read(key, size, height) else {
+            return false;
+        };
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        let h = &mut info.bmiHeader;
+        h.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        h.biWidth = im.width() as i32;
+        h.biHeight = -(im.height() as i32);
+        h.biPlanes = 1;
+        h.biBitCount = 32;
+        StretchDIBits(
+            self.dc,
+            x + (size - h.biWidth) / 2,
+            y,
+            h.biWidth,
+            -h.biHeight,
+            0,
+            0,
+            h.biWidth,
+            -h.biHeight,
+            im.as_ptr().cast(),
+            &info,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+        true
+    }
+}
+struct Images {
+    folder: PathBuf,
+    files: HashMap<String, (String, String)>,
+    cache: HashMap<(String, i32, i32), Option<RgbaImage>>,
+    queue: mpsc::SyncSender<String>,
+    ready: mpsc::Receiver<(String, bool)>,
+    pending: std::collections::HashSet<String>,
+    retry: HashMap<String, Instant>,
+}
+impl Images {
+    fn new(root: &Path, cat: &Catalog) -> Self {
+        use std::hash::{Hash, Hasher};
+        let folder = root.join("full-cards");
+        let _ = fs::create_dir_all(&folder);
+        let mut files = HashMap::new();
+        // Never use arbitrary log text in a URL or file path. Invalidate old
+        // renders when the card definition changes, even within a patch.
+        for d in cat.cards.values() {
+            let id = &d.card_id;
+            if id.is_empty()
+                || id.len() > 110
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                continue;
+            }
+            let suffix = if d.normal_db.is_some() { "_triple" } else { "" };
+            let public = format!("{id}{suffix}.png");
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (
+                &public, &d.name, d.tier, d.attack, d.health, d.cost, &d.text, &d.tribes,
+            )
+                .hash(&mut h);
+            files.insert(
+                id.clone(),
+                (public, format!("{id}-{:016x}.png", h.finish())),
+            );
+        }
+        let (queue, jobs) = mpsc::sync_channel::<String>(128);
+        let (done, ready) = mpsc::channel();
+        let jobs = Arc::new(std::sync::Mutex::new(jobs));
+        let shared = Arc::new(files.clone());
+        for n in 0..3 {
+            let jobs = jobs.clone();
+            let files = shared.clone();
+            let dir = folder.clone();
+            let done = done.clone();
+            thread::spawn(move || {
+                let http = ureq::AgentBuilder::new()
+                    .timeout(Duration::from_secs(10))
+                    .build();
+                loop {
+                    let job = jobs.lock().unwrap().recv();
+                    let Ok(id) = job else { break };
+                    let (name, local) = &files[&id];
+                    let path = dir.join(local);
+                    let result = (|| -> Result<()> {
+                        use std::io::Read;
+                        if path.exists() {
+                            return Ok(());
+                        }
+                        let url = format!(
+                            "https://art.hearthstonejson.com/v1/bgs/latest/enUS/256x/{name}"
+                        );
+                        let mut buf = vec![];
+                        http.get(&url)
+                            .call()?
+                            .into_reader()
+                            .take(2000000)
+                            .read_to_end(&mut buf)?;
+                        let im =
+                            image::load_from_memory_with_format(&buf, image::ImageFormat::Png)?;
+                        ensure!(
+                            im.width() >= 128 && im.height() > im.width(),
+                            "Incomplete card"
+                        );
+                        let temp = path.with_extension(format!("{}-{n}.part", std::process::id()));
+                        fs::write(&temp, &buf)?;
+                        if let Err(e) = fs::rename(&temp, &path) {
+                            let _ = fs::remove_file(&temp);
+                            if !path.exists() {
+                                return Err(e.into());
+                            }
+                        }
+                        Ok(())
+                    })();
+                    if let Err(e) = &result
+                        && env::var_os("BOBAI_CENTRE_TEST").is_some()
+                    {
+                        eprintln!("Card {name}: {e}");
+                    }
+                    if done.send((id, result.is_ok())).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        Self {
+            folder,
+            files,
+            cache: HashMap::new(),
+            queue,
+            ready,
+            pending: Default::default(),
+            retry: Default::default(),
+        }
+    }
+    fn collect(&mut self) -> Vec<String> {
+        let mut loaded = vec![];
+        for (id, ok) in self.ready.try_iter() {
+            self.pending.remove(&id);
+            if ok {
+                loaded.push(id);
+            } else {
+                self.retry
+                    .insert(id, Instant::now() + Duration::from_secs(600));
+            }
+        }
+        self.retry.retain(|id, time| {
+            if Instant::now() >= *time {
+                loaded.push(id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if !loaded.is_empty() {
+            self.cache.retain(|(key, _, _), _| !loaded.contains(key));
+        }
+        loaded
+    }
+    fn read(&mut self, key: &str, size: i32, height: i32) -> Option<&RgbaImage> {
+        let (_, file) = self.files.get(key)?;
+        if self.cache.len() > 220 {
+            self.cache.clear();
+        }
+        self.cache
+            .entry((key.into(), size, height))
+            .or_insert_with(|| {
+                let path = self.folder.join(file);
+                if !path.exists() {
+                    if !self.pending.contains(key) && !self.retry.contains_key(key) {
+                        if self.queue.try_send(key.into()).is_ok() {
+                            self.pending.insert(key.to_owned());
+                        } else {
+                            self.retry
+                                .insert(key.to_owned(), Instant::now() + Duration::from_secs(3));
+                        }
+                    }
+                    return None;
+                }
+                let im = image::open(path).ok()?;
+                let mut buf = im
+                    .resize(size as u32, height as u32, FilterType::Triangle)
+                    .to_rgba8();
+                for pix in buf.pixels_mut() {
+                    let [r, g, b, a] = pix.0;
+                    let mix = |c: u8, bg: u8| {
+                        ((c as u32 * a as u32 + bg as u32 * (255 - a as u32)) / 255) as u8
+                    };
+                    pix.0 = [mix(b, 35), mix(g, 25), mix(r, 16), 255];
+                }
+                Some(buf)
+            })
+            .as_ref()
+    }
+}
+struct Window(HWND);
+impl Window {
+    unsafe fn new(title: &str, pass: bool) -> Self {
+        let ex = WS_EX_TOPMOST
+            | WS_EX_TOOLWINDOW
+            | WS_EX_NOACTIVATE
+            | WS_EX_LAYERED
+            | if pass { WS_EX_TRANSPARENT } else { 0 };
+        let hwnd = CreateWindowExW(
+            ex,
+            wide("BobAiRustUI").as_ptr(),
+            wide(title).as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        assert!(!hwnd.is_null(), "CreateWindow failed: {}", GetLastError());
+        Self(hwnd)
+    }
+    unsafe fn hide(&self) {
+        ShowWindow(self.0, SW_HIDE);
+    }
+    unsafe fn highlight(&self, x: i32, y: i32, w: i32, h: i32, target: Option<(i32, i32)>) {
+        let (tx, ty) = target.unwrap_or((x, y));
+        let left = (x - w / 2).min(tx - 24) - 4;
+        let top = (y - h / 2).min(ty - 24) - 4;
+        let width = (x + w / 2).max(tx + 24) - left + 5;
+        let height = (y + h / 2).max(ty + 24) - top + 5;
+        if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
+            self.hide();
+            return;
+        }
+        let surface = Surface::new(width, height);
+        let (cx, cy) = (x - left, y - top);
+        for dx in [-1, 1] {
+            for dy in [-1, 1] {
+                let x0 = cx + dx * w / 2;
+                let y0 = cy + dy * h / 2;
+                surface.fill(x0 - if dx == 1 { 18 } else { 0 }, y0, 20, 2, MINT);
+                surface.fill(x0, y0 - if dy == 1 { 18 } else { 0 }, 2, 20, MINT);
+            }
+        }
+        if target.is_some() {
+            let angle = ((ty - y) as f64).atan2((tx - x) as f64);
+            let point = |x: i32, y: i32, a: f64, r: f64| POINT {
+                x: x - left + (a.cos() * r) as i32,
+                y: y - top + (a.sin() * r) as i32,
+            };
+            let from = point(x, y, angle, 26.);
+            let to = point(tx, ty, angle, -25.);
+            let pen = CreatePen(PS_SOLID, 3, GOLD);
+            let prev = SelectObject(surface.dc, pen);
+            MoveToEx(surface.dc, from.x, from.y, null_mut());
+            LineTo(surface.dc, to.x, to.y);
+            for offset in [-0.55, 0.55] {
+                let end = point(to.x + left, to.y + top, angle + offset, -18.);
+                MoveToEx(surface.dc, to.x, to.y, null_mut());
+                LineTo(surface.dc, end.x, end.y);
+            }
+            SelectObject(surface.dc, prev);
+            DeleteObject(pen);
+        }
+        let pos = POINT { x: left, y: top };
+        let size = SIZE {
+            cx: width,
+            cy: height,
+        };
+        let origin = POINT { x: 0, y: 0 };
+        if UpdateLayeredWindow(
+            self.0,
+            null_mut(),
+            &pos,
+            &size,
+            surface.dc,
+            &origin,
+            BG,
+            null(),
+            ULW_COLORKEY,
+        ) != 0
+        {
+            ShowWindow(self.0, SW_SHOWNOACTIVATE);
+        } else {
+            self.hide()
+        }
+    }
+    unsafe fn show(&self, s: &Surface, x: i32, y: i32, h: i32) {
+        let pt = POINT { x, y };
+        let size = SIZE { cx: s.width, cy: h };
+        let src = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: 248,
+            AlphaFormat: 0,
+        };
+        let ok = UpdateLayeredWindow(
+            self.0,
+            null_mut(),
+            &pt,
+            &size,
+            s.dc,
+            &src,
+            0,
+            &blend,
+            ULW_ALPHA,
+        );
+        if ok == 0 {
+            eprintln!("Layered window error {}", GetLastError());
+            return;
+        }
+        if let Some(folder) = env::var_os("BOBAI_PREVIEW_DIR") {
+            let mut title = [0u16; 64];
+            let n = GetWindowTextW(self.0, title.as_mut_ptr(), 64);
+            let name = String::from_utf16_lossy(&title[..n as usize]);
+            if matches!(
+                name.as_str(),
+                "Advice"
+                    | "Panel"
+                    | "Counters"
+                    | "BobAI Rust"
+                    | "BobAI Tracker"
+                    | "Card marker"
+                    | "Preview"
+            ) {
+                let mut pixels = image::RgbaImage::new(s.width as u32, h as u32);
+                for (i, j, p) in pixels.enumerate_pixels_mut() {
+                    let c = GetPixel(s.dc, i as i32, j as i32);
+                    *p = image::Rgba([c as u8, (c >> 8) as u8, (c >> 16) as u8, 255]);
+                }
+                pixels
+                    .save(PathBuf::from(folder).join(format!("{name}.png")))
+                    .expect("write preview");
+            }
+        }
+        ShowWindow(self.0, SW_SHOWNOACTIVATE);
+    }
+}
+impl Drop for Window {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.0);
+        }
+    }
+}
+unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
+    match msg {
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
+        WM_CLOSE => {
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(h, msg, w, l),
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    advisor: [i32; 2],
+    tracker: [i32; 2],
+    focus: bool,
+    compact: bool,
+    folded: bool,
+    enabled: bool,
+    counters: bool,
+    images: bool,
+    previews: bool,
+    show: bool,
+    extras: bool,
+    metrics: bool,
+    grades: bool,
+    outlook: bool,
+    threats: bool,
+    picks: bool,
+    guides: bool,
+    rows: [[i32; 3]; 5],
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            advisor: [-1, -1],
+            tracker: [-1, -1],
+            focus: true,
+            compact: false,
+            folded: false,
+            enabled: true,
+            counters: true,
+            images: true,
+            previews: true,
+            show: true,
+            extras: true,
+            metrics: true,
+            grades: true,
+            outlook: true,
+            threats: true,
+            picks: true,
+            guides: true,
+            rows: [
+                [500, 302, 140],
+                [500, 686, 140],
+                [475, 895, 105],
+                [500, 320, 282],
+                [500, 302, 265],
+            ],
+        }
+    }
+}
+impl Settings {
+    fn load(path: &Path) -> Self {
+        if let Some(s) = fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+        {
+            return s;
+        }
+        let mut v: Value = fs::read(path.with_file_name("overlay.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        if let Some(o) = v["badges"].as_object().cloned() {
+            for (k, val) in o {
+                v[k] = val
+            }
+        }
+        serde_json::from_value(v).unwrap_or_default()
+    }
+    fn save(&self, path: &Path) {
+        if let Ok(v) = serde_json::to_vec(self) {
+            let _ = fs::write(path, v);
+        }
+    }
+}
+unsafe fn bounds(game: HWND) -> RECT {
+    let mut r: RECT = std::mem::zeroed();
+    let mut o = POINT { x: 0, y: 0 };
+    if !game.is_null() && GetClientRect(game, &mut r) != 0 && ClientToScreen(game, &mut o) != 0 {
+        r.left = o.x;
+        r.right += o.x;
+        r.top = o.y;
+        r.bottom += o.y;
+    } else {
+        r.right = GetSystemMetrics(SM_CXSCREEN);
+        r.bottom = GetSystemMetrics(SM_CYSCREEN)
+    }
+    r
+}
+#[derive(Default)]
+struct Scroll {
+    offset: i32,
+    limit: i32,
+    key: String,
+}
+impl Scroll {
+    unsafe fn display(
+        &mut self,
+        window: &Window,
+        surface: &Surface,
+        pos: [i32; 2],
+        height: i32,
+        available: i32,
+        key: String,
+    ) {
+        if key != self.key {
+            self.offset = 0;
+            self.key = key;
+        }
+        let visible = height.min(available.max(1));
+        self.limit = height - visible;
+        self.offset = self.offset.clamp(0, self.limit);
+        if self.limit == 0 {
+            window.show(surface, pos[0], pos[1], height);
+            return;
+        }
+        let w = surface.width;
+        let crop = Surface::new(w, visible);
+        BitBlt(
+            crop.dc,
+            0,
+            0,
+            w,
+            visible,
+            surface.dc,
+            0,
+            self.offset,
+            SRCCOPY,
+        );
+        let thumb = (visible * visible / height).max(8);
+        crop.fill(w - 4, 0, 4, visible, EDGE);
+        crop.fill(
+            w - 4,
+            self.offset * (visible - thumb) / self.limit,
+            4,
+            thumb,
+            MINT,
+        );
+        window.show(&crop, pos[0], pos[1], visible);
+    }
+}
+struct Ui {
+    advice_scroll: Scroll,
+    panel_scroll: Scroll,
+    right: Window,
+    left: Window,
+    advisor: Window,
+    tracker: Window,
+    counter: Window,
+    preview: Window,
+    guide: Window,
+    badges: Vec<Window>,
+    images: Images,
+    tab: usize,
+    index: usize,
+    previous_tab: usize,
+    settings: Settings,
+    hits: Vec<(RECT, String)>,
+    hover: String,
+    since: Instant,
+    align: Option<usize>,
+    manual: Option<usize>,
+}
+impl Ui {
+    unsafe fn new(settings: Settings, images: Images) -> Self {
+        Self {
+            right: Window::new("BobAI Rust", false),
+            left: Window::new("BobAI Tracker", false),
+            advisor: Window::new("Advice", true),
+            tracker: Window::new("Panel", true),
+            counter: Window::new("Counters", true),
+            guide: Window::new("Card guidance", true),
+            preview: Window::new("Preview", true),
+            badges: vec![],
+            images,
+            tab: 0,
+            advice_scroll: Scroll::default(),
+            panel_scroll: Scroll::default(),
+            index: 0,
+            previous_tab: 0,
+            settings,
+            hits: vec![],
+            hover: String::new(),
+            since: Instant::now(),
+            align: None,
+            manual: None,
+        }
+    }
+    unsafe fn hide(&self) {
+        for win in [
+            &self.right,
+            &self.left,
+            &self.advisor,
+            &self.tracker,
+            &self.counter,
+            &self.preview,
+            &self.guide,
+        ]
+        .into_iter()
+        .chain(&self.badges)
+        {
+            win.hide()
+        }
+    }
+    fn place(&mut self, r: &RECT) {
+        for (pos, w, left) in [
+            (&mut self.settings.advisor, 378, false),
+            (&mut self.settings.tracker, 316, true),
+        ] {
+            if pos[1] == -1
+                || pos[0] < r.left - 5
+                || pos[0] + w > r.right + 5
+                || pos[1] < r.top
+                || pos[1] > r.bottom - 70
+            {
+                *pos = [
+                    if left { r.left + 16 } else { r.right - w - 16 },
+                    r.top + (r.bottom - r.top) / 6,
+                ]
+            }
+        }
+    }
+
+    unsafe fn paint(&mut self, v: &View, r: &RECT, game: bool) {
+        self.hits.clear();
+        self.place(r);
+        let s = &self.settings;
+        let [x, y] = s.advisor;
+        let head = Surface::new(378, 34);
+        head.fill(0, 0, 378, 34, BAR);
+        if self.align.is_some() {
+            head.text(
+                12,
+                7,
+                285,
+                14,
+                GOLD,
+                true,
+                "Align · wheel to adjust · right-click to finish",
+            );
+        } else {
+            head.text(
+                14,
+                5,
+                190,
+                17,
+                MINT,
+                true,
+                if v.team_odds {
+                    "BobAI   /   Duos"
+                } else {
+                    "BobAI"
+                },
+            );
+            head.fill(205, 4, 89, 26, EDGE);
+            head.text(
+                223,
+                6,
+                70,
+                16,
+                LIGHT,
+                true,
+                if s.focus { "Details" } else { "Focus" },
+            );
+        }
+        head.text(
+            314,
+            4,
+            28,
+            20,
+            LIGHT,
+            true,
+            if s.compact { "+" } else { "−" },
+        );
+        head.text(350, 4, 22, 20, LIGHT, true, "×");
+        self.right.show(&head, x, y, 34);
+        let a = Surface::new(378, 2400);
+        let mut py = 10;
+        if !s.compact && (!s.focus || !s.counters || v.counters.is_empty()) {
+            py += a.text(14, py, 350, 15, MINT, true, &v.context) + 4
+        }
+        let top = py;
+        let pic = !s.compact && s.images && a.art(&mut self.images, &v.advice.art, 14, py, 60, 84);
+        let indent = if pic { 86 } else { 14 };
+        if pic && s.focus {
+            py += a.text(
+                indent,
+                py,
+                275,
+                14,
+                MINT,
+                true,
+                if v.picking { "CHOICE" } else { "NEXT MOVE" },
+            );
+        }
+        py += a.text(indent, py, 364 - indent, 24, GOLD, true, &v.advice.name) + 4;
+        if pic {
+            py = py.max(top + 84);
+        }
+        if !s.compact && s.images && !v.advice.art.is_empty() {
+            self.hits.push((
+                RECT {
+                    left: x,
+                    top: y + 34 + top,
+                    right: x + 378,
+                    bottom: y + 34 + py,
+                },
+                v.advice.art.clone(),
+            ))
+        }
+        if !s.compact {
+            if v.advice.name != "Combat" || v.odds.is_none() {
+                py += 6;
+                py += a.text(14, py, 350, 17, LIGHT, false, &v.advice.detail) + 6;
+            }
+            if s.focus {
+                for (i, action) in v.plan.iter().enumerate().take(3).skip(1) {
+                    py += 5;
+                    a.fill(14, py, 26, 24, BAR);
+                    a.text(22, py, 18, 16, MINT, true, &(i + 1).to_string());
+                    py += a.text(48, py, 316, 17, LIGHT, true, &action.text).max(24);
+                }
+                if let Some((label, msg)) = v.focus_hint() {
+                    py += 10;
+                    let color = if matches!(label.as_str(), "RISK" | "CLEAVE") {
+                        RED
+                    } else {
+                        MINT
+                    };
+                    let h = a.text(26, py, 338, 16, DIM, false, msg);
+                    a.fill(14, py, 3, h, color);
+                    py += h + 4;
+                }
+            } else {
+                if !v.strength.is_empty() {
+                    py += a.text(14, py, 350, 15, LIGHT, true, &v.strength) + 4;
+                    if let Some(pct) = v.share {
+                        let w = 350 * pct / 100;
+                        a.fill(14, py, 350, 4, GOLD);
+                        if w > 0 {
+                            a.fill(14, py, w, 4, MINT);
+                        }
+                        py += 5;
+                        py += a.text(
+                            14,
+                            py,
+                            350,
+                            12,
+                            DIM,
+                            false,
+                            "Attack + health    ·    You vs scouted opponent",
+                        ) + 4;
+                    }
+                }
+                for (name, detail) in &v.notes {
+                    a.fill(14, py, 350, 1, EDGE);
+                    py += 6;
+                    a.text(14, py, 60, 12, MINT, true, name);
+                    py += a.text(76, py, 288, 15, LIGHT, false, detail) + 7
+                }
+            }
+            if let Some([w, t, l]) = v.odds {
+                py += 10;
+                a.fill(0, py, 378, 200, BAR);
+                if v.stale_odds {
+                    py += a.text(
+                        14,
+                        py + 6,
+                        350,
+                        16,
+                        GOLD,
+                        true,
+                        "Older scouting · boards may have changed",
+                    ) + 12;
+                }
+                let mut start = 0;
+                for (i, (label, pct, color)) in
+                    [("Win", w, MINT), ("Tie", t, GOLD), ("Loss", l, RED)]
+                        .iter()
+                        .enumerate()
+                {
+                    let dx = 14 + i as i32 * 122;
+                    let end = if i == 2 {
+                        378
+                    } else {
+                        (start + 378 * pct / 100).min(378)
+                    };
+                    if end > start {
+                        a.fill(start, py, end - start, 5, *color);
+                    }
+                    start = end;
+                    a.text(dx, py + 12, 110, 15, LIGHT, true, label);
+                    a.text(dx, py + 29, 112, 25, *color, true, &format!("{pct}%"));
+                }
+                py += 64;
+                py += a.text(
+                    14,
+                    py,
+                    350,
+                    15,
+                    DIM,
+                    false,
+                    &format!(
+                        "Estimate · {}",
+                        v.matchup.strip_prefix("Duos · ").unwrap_or(&v.matchup)
+                    ),
+                );
+            }
+        }
+        self.advice_scroll.display(
+            &self.advisor,
+            &a,
+            [x, y + 34],
+            (py + 10).min(2400),
+            r.bottom - y - 34,
+            format!("{}{}{}", v.advice.name, s.focus, s.compact),
+        );
+        if let Some((hit, _)) = self.hits.first_mut() {
+            hit.top = (hit.top - self.advice_scroll.offset).max(y + 34);
+            hit.bottom = (hit.bottom - self.advice_scroll.offset).min(r.bottom);
+        }
+        let [x, y] = s.tracker;
+        if s.enabled {
+            let header = Surface::new(316, 64);
+            header.fill(0, 0, 316, 32, BAR);
+            header.text(6, 6, 20, 14, DIM, true, "⠿");
+            for (i, tab) in TABS.iter().enumerate() {
+                let left = 23 + i as i32 * 45;
+                if i == self.tab {
+                    header.fill(left - 2, 0, 45, 30, EDGE);
+                }
+                header.text(
+                    left,
+                    7,
+                    45,
+                    14,
+                    if i == self.tab { MINT } else { LIGHT },
+                    true,
+                    tab,
+                );
+                if i == self.tab {
+                    header.fill(left, 30, 39, 2, MINT)
+                }
+            }
+            header.text(
+                296,
+                5,
+                20,
+                16,
+                LIGHT,
+                true,
+                if s.folded { "+" } else { "−" },
+            );
+            let pages = &v.tabs[self.tab];
+            self.index = self.index.min(pages.len().saturating_sub(1));
+            let page = pages.get(self.index);
+            if pages.len() > 1 {
+                header.text(9, 32, 20, 21, MINT, true, "‹");
+                header.text(296, 32, 20, 21, MINT, true, "›");
+            }
+            header.text(
+                32,
+                39,
+                252,
+                14,
+                GOLD,
+                true,
+                page.map_or(TABS[self.tab], |p| &p.title),
+            );
+            self.left
+                .show(&header, x, y, if s.folded { 32 } else { 64 });
+            if !s.folded {
+                let panel = Surface::new(316, 3200);
+                let first_hit = self.hits.len();
+                let mut yy = 0;
+                if let Some(page) = page {
+                    for item in &page.rows {
+                        let top = yy;
+                        panel.fill(10, yy, 296, 1, EDGE);
+                        yy += 6;
+                        let pic =
+                            s.images && panel.art(&mut self.images, &item.art, 10, yy, 44, 63);
+                        let left = if pic { 64 } else { 12 };
+                        yy += panel.text(
+                            left,
+                            yy,
+                            305 - left,
+                            16,
+                            if item.name.contains("Next") {
+                                MINT
+                            } else {
+                                LIGHT
+                            },
+                            true,
+                            &item.name,
+                        );
+                        yy += panel.text(left, yy, 305 - left, 15, DIM, false, &item.detail) + 6;
+                        if let Some((n, total)) = item.progress
+                            && total > 0
+                        {
+                            let width = 290 / total as i32;
+                            for i in 0..total {
+                                panel.fill(
+                                    12 + width * i as i32,
+                                    yy,
+                                    width - 3,
+                                    5,
+                                    if i < n { MINT } else { EDGE },
+                                )
+                            }
+                            yy += 12;
+                        }
+                        if pic {
+                            yy = yy.max(top + 75);
+                        }
+                        if s.images && !item.art.is_empty() {
+                            self.hits.push((
+                                RECT {
+                                    left: x,
+                                    top: y + 64 + top,
+                                    right: x + 316,
+                                    bottom: y + 64 + yy,
+                                },
+                                item.art.clone(),
+                            ))
+                        }
+                    }
+                }
+                if yy == 0 {
+                    yy = panel.text(12, 12, 292, 14, DIM, false, "Waiting for match data") + 24
+                }
+                self.panel_scroll.display(
+                    &self.tracker,
+                    &panel,
+                    [x, y + 64],
+                    yy.min(3200),
+                    r.bottom - y - 64,
+                    format!("{}/{}", self.tab, self.index),
+                );
+                for (hit, _) in &mut self.hits[first_hit..] {
+                    hit.top = (hit.top - self.panel_scroll.offset).max(y + 64);
+                    hit.bottom = (hit.bottom - self.panel_scroll.offset).min(r.bottom);
+                }
+            } else {
+                self.tracker.hide()
+            }
+        } else {
+            self.left.hide();
+            self.tracker.hide()
+        }
+        if s.counters && !v.counters.is_empty() {
+            let cell = if r.right - r.left < 1600 { 70 } else { 82 };
+            let w = cell * v.counters.len() as i32;
+            let bar = Surface::new(w, 58);
+            for (i, (label, val)) in v.counters.iter().enumerate() {
+                let dx = i as i32 * cell;
+                let color = match *label {
+                    "GOLD" => GOLD,
+                    "HP" if val.parse::<i32>().unwrap_or(99) <= 15 => RED,
+                    "TURN" | "FREE" => MINT,
+                    _ => LIGHT,
+                };
+                bar.fill(dx, 0, cell - 1, 58, BAR);
+                bar.text(dx + 9, 4, cell - 10, 14, DIM, true, label);
+                bar.text(
+                    dx + 9,
+                    21,
+                    cell - 10,
+                    if val.len() > 4 { 16 } else { 23 },
+                    color,
+                    true,
+                    val,
+                );
+            }
+            self.counter
+                .show(&bar, (r.left + r.right - w) / 2, r.top + 18, 58);
+        } else {
+            self.counter.hide()
+        }
+        let mut source = None;
+        let mut target = None;
+        let mut used = 0;
+        let demo;
+        let badges = if let Some(z) = self.align {
+            let n = [7, 7, 5, 3, 4][z];
+            demo = (1..=n)
+                .map(|i| Badge {
+                    zone: z,
+                    count: n as usize,
+                    slot: i,
+                    grade: None,
+                    outlook: None,
+                    label: ["Shop", "Board", "Hand", "Offers", "Heroes"][z].into(),
+                    note: String::new(),
+                })
+                .collect::<Vec<_>>();
+            &demo[..]
+        } else if game && s.show {
+            &v.badges[..]
+        } else {
+            &[]
+        };
+        for badge in badges {
+            let enemy = badge.note == "enemy";
+            let z = badge.zone;
+            if self.align.is_none() && (enemy && !s.threats || z >= 3 && !s.picks) {
+                continue;
+            }
+            let mut label = badge.label.as_str();
+            if !s.extras {
+                if label.starts_with('#')
+                    || matches!(
+                        label,
+                        "PASS" | "TRIPLE" | "PAIR" | "CORE" | "ALLY PAIR" | "SUPPORT"
+                    )
+                {
+                    label = ""
+                } else if label == "BUY → PASS" {
+                    label = "BUY"
+                } else {
+                    label = label.split(" · ").next().unwrap_or("")
+                }
+            }
+            if s.focus && matches!(label, "CORE" | "SUPPORT") {
+                label = "";
+            }
+            let note = if s.metrics && !enemy && (!s.focus || badge.note.contains("pp")) {
+                badge.note.trim()
+            } else {
+                ""
+            };
+            let grade = badge.grade.filter(|_| s.grades);
+            let info = badge.outlook.as_ref().filter(|_| s.outlook && !s.focus);
+            if label.is_empty() && note.is_empty() && grade.is_none() && info.is_none() {
+                continue;
+            }
+            let [cx, cy, space] = s.rows[z];
+            let d = badge.slot as f64 - (badge.count as f64 + 1.) / 2.;
+            let step = if z == 2 {
+                (space as f64).min(610. / (badge.count as f64 - 1.).max(1.))
+            } else {
+                space as f64
+            };
+            let scale = (r.bottom - r.top).min((r.right - r.left) * 3 / 4) as f64 / 1000.;
+            let x = r.left + (r.right - r.left) * cx / 1000 + (d * step * scale).round() as i32;
+            let y = r.top
+                + (r.bottom - r.top) * cy / 1000
+                + if z == 2 {
+                    (d * d * 2. * scale) as i32
+                } else {
+                    0
+                };
+            if s.guides && self.align.is_none() && !enemy {
+                if label == "TARGET" {
+                    target = Some((x, y))
+                } else if v
+                    .plan
+                    .first()
+                    .is_some_and(|a| a.target_entity_id > 0 && label.starts_with(a.kind))
+                    && source.is_none()
+                {
+                    source = Some((
+                        x,
+                        y,
+                        (step * scale * 0.85).clamp(46., 152.) as i32,
+                        (150. * scale).clamp(64., 200.) as i32,
+                    ));
+                }
+            }
+            let color = if enemy || matches!(label, "SELL" | "DISCARD" | "SPLASH") {
+                RED
+            } else if label == "TARGET" || label == "FREEZE" {
+                0xffce85
+            } else if label.contains("PASS") || label.contains("ALLY") {
+                0xffaed1
+            } else if matches!(label, "PAIR" | "TRIPLE" | "CORE" | "") {
+                GOLD
+            } else {
+                MINT
+            };
+            let w = if label.is_empty() && note.is_empty() {
+                25
+            } else {
+                (38 + label.chars().count() as i32 * if s.focus { 10 } else { 8 })
+                    .max(36 + note.len() as i32 * 6)
+                    .min(175)
+            };
+            let w = if let Some(info) = info {
+                let needed =
+                    (info.now.chars().count() + 4).max(info.later.len() + 6) as i32 * 6 + 38;
+                w.max(needed).min((step * scale) as i32 - 3).clamp(98, 175)
+            } else {
+                w
+            };
+            let b = Surface::new(w, 104);
+            let mut hh = 5 + b.text(
+                31,
+                4,
+                w - 34,
+                if s.focus { 15 } else { 13 },
+                color,
+                true,
+                label,
+            );
+            if !note.is_empty() {
+                hh += b.text(31, hh, w - 34, 12, LIGHT, false, note)
+            }
+            if let Some(info) = info {
+                hh += b.text(
+                    31,
+                    hh,
+                    w - 34,
+                    12,
+                    LIGHT,
+                    false,
+                    &format!("Now {}", info.now),
+                );
+                let shade = if info.later.starts_with("Ally") {
+                    0xffaed1
+                } else if info.later == "?" {
+                    DIM
+                } else {
+                    MINT
+                };
+                hh += b.text(
+                    31,
+                    hh,
+                    w - 34,
+                    12,
+                    shade,
+                    true,
+                    &format!("Later {}", info.later),
+                );
+            }
+            hh = (hh + 5).clamp(26, 104);
+            b.fill(0, 0, 25, hh, color);
+            if let Some(g) = grade {
+                hh = hh.max(40);
+                let tint = match g {
+                    'S' => GOLD,
+                    'A' => MINT,
+                    'B' => 0xffd5a0,
+                    'C' => DIM,
+                    _ => RED,
+                };
+                b.fill(0, 0, 25, hh - 22, color);
+                b.text(
+                    8,
+                    (hh - 22) / 2 - 9,
+                    17,
+                    14,
+                    BG,
+                    true,
+                    &badge.slot.to_string(),
+                );
+                b.fill(0, hh - 22, 25, 1, BG);
+                b.fill(0, hh - 21, 25, 21, tint);
+                b.text(7, hh - 21, 18, 16, BG, true, &g.to_string());
+            } else {
+                b.text(6, hh / 2 - 9, 20, 14, BG, true, &badge.slot.to_string());
+            }
+            if used == self.badges.len() {
+                self.badges.push(Window::new("Card marker", true))
+            }
+            self.badges[used].show(&b, x - w / 2, y - hh / 2, hh);
+            used += 1
+        }
+        if let Some((x, y, w, h)) = source {
+            self.guide.highlight(x, y, w, h, target)
+        } else {
+            self.guide.hide()
+        }
+        for w in &self.badges[used..] {
+            w.hide()
+        }
+    }
+    unsafe fn tooltip(&mut self, r: &RECT, pt: POINT, cat: &Catalog) {
+        let key = if self.settings.previews && self.settings.images {
+            self.hits
+                .iter()
+                .find(|(b, _)| PtInRect(b, pt) != 0)
+                .map(|x| x.1.as_str())
+                .unwrap_or("")
+        } else {
+            ""
+        };
+        if self.hover != key {
+            self.hover = key.into();
+            self.since = Instant::now();
+            self.preview.hide()
+        }
+        if !key.is_empty()
+            && self.since.elapsed().as_millis() > 220
+            && IsWindowVisible(self.preview.0) == 0
+        {
+            let cards = cat.previews(key);
+            if cards.is_empty() {
+                return;
+            }
+            let room = (pt.x - r.left).max(r.right - pt.x) - 28;
+            let cols = cards.len().min(4).min((room / 160).max(1) as usize);
+            let rows = cards.len().div_ceil(cols) as i32;
+            let cell = (room / cols as i32).clamp(100, 236);
+            let w = cell * cols as i32;
+            let max_h = (r.bottom - r.top).max(1);
+            let canvas = Surface::new(w, max_h);
+            let mut h = 0;
+            for group in cards.chunks(cols) {
+                let mut bottom = h;
+                for (i, p) in group.iter().enumerate() {
+                    let d = p.card;
+                    let x = cell * i as i32 + 8;
+                    let width = cell - 16;
+                    let color = if p.label.starts_with("Golden") {
+                        GOLD
+                    } else {
+                        MINT
+                    };
+                    canvas.fill(x, h, width, 3, color);
+                    let mut y = h + 7;
+                    y += canvas.text(x, y, width, 14, color, true, p.label) + 3;
+                    y += canvas.text(x, y, width, 17, LIGHT, true, &d.name) + 3;
+                    // Reserve the actual wrapped text height before fitting a full card.
+                    let stats = p.stats();
+                    let notes = canvas.text(w + 1, 0, width, 14, color, true, &stats)
+                        + canvas.text(w + 1, 0, width, 15, LIGHT, false, &d.text);
+                    let ih = (max_h / rows - (y - h) - notes - 17).clamp(0, 310);
+                    if ih > 60
+                        && let Some(im) = self.images.read(&d.card_id, width, ih)
+                    {
+                        let actual = im.height() as i32;
+                        canvas.art(&mut self.images, &d.card_id, x, y, width, ih);
+                        y += actual + 4;
+                    }
+                    y += canvas.text(x, y, width, 14, color, true, &stats) + 4;
+                    y += canvas.text(x, y, width, 15, LIGHT, false, &d.text) + 9;
+                    bottom = bottom.max(y);
+                }
+                h = bottom;
+            }
+            let h = h.min(max_h);
+            let x = if pt.x < (r.right + r.left) / 2 {
+                pt.x + 20
+            } else {
+                pt.x - w - 20
+            };
+            self.preview.show(
+                &canvas,
+                x.max(r.left).min((r.right - w).max(r.left)),
+                (pt.y - h / 2).min(r.bottom - h).max(r.top),
+                h,
+            )
+        }
+    }
+}
+unsafe fn menu(win: HWND, pt: POINT, items: &[String]) -> usize {
+    let m = CreatePopupMenu();
+    for (i, name) in items.iter().enumerate() {
+        AppendMenuW(
+            m,
+            MF_STRING
+                | if i > 0 && i % 25 == 0 {
+                    MF_MENUBARBREAK
+                } else {
+                    0
+                },
+            i + 1,
+            wide(name).as_ptr(),
+        );
+    }
+    let choice = TrackPopupMenu(
+        m,
+        TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+        pt.x,
+        pt.y,
+        0,
+        win,
+        null(),
+    ) as usize;
+    DestroyMenu(m);
+    choice
+}
+impl Ui {
+    unsafe fn options(&mut self, win: HWND, pt: POINT, cat: &Catalog) {
+        let s = &mut self.settings;
+        let mut flags = [
+            ("Focus view", &mut s.focus),
+            ("Tracker", &mut s.enabled),
+            ("Turn and resources", &mut s.counters),
+            ("Artwork", &mut s.images),
+            ("Card previews", &mut s.previews),
+            ("Card badges", &mut s.show),
+            ("Pairs and passes", &mut s.extras),
+            ("Fit and win changes", &mut s.metrics),
+            ("Enemy threats", &mut s.threats),
+            ("Choice ranks", &mut s.picks),
+            ("Solo shop grades", &mut s.grades),
+            ("Now and later", &mut s.outlook),
+        ];
+        let mut items: Vec<_> = flags
+            .iter()
+            .map(|(name, on)| format!("{}  {name}", if **on { "✓" } else { "  " }))
+            .collect();
+        items.extend(
+            [
+                if self.align.is_some() {
+                    "Done aligning"
+                } else {
+                    "Align badges…"
+                },
+                "Partner build…",
+                "Reset layout",
+                "Exit BobAI",
+                "Control centre",
+            ]
+            .map(String::from),
+        );
+        let choice = menu(win, pt, &items);
+        let extra = choice.saturating_sub(flags.len());
+        match choice {
+            n if (1..=flags.len()).contains(&n) => {
+                let v = &mut flags[n - 1].1;
+                **v = !**v
+            }
+            _ if extra == 1 && self.align.is_some() => self.align = None,
+            _ if extra == 1 => {
+                let i = menu(
+                    win,
+                    pt,
+                    &["Shop", "Board", "Hand", "Offers", "Heroes"].map(String::from),
+                );
+                self.align = i.checked_sub(1)
+            }
+            _ if extra == 2 => {
+                let mut names = vec!["Automatic".to_string()];
+                names.extend(cat.builds.iter().map(|b| b.name.clone()));
+                let n = menu(win, pt, &names);
+                if n > 0 {
+                    self.manual = n.checked_sub(2)
+                }
+            }
+            _ if extra == 3 => {
+                *s = Settings::default();
+                self.align = None
+            }
+            _ if extra == 4 => PostQuitMessage(0),
+            _ if extra == 5 => {
+                let _ = launch("centre");
+            }
+            _ => {}
+        }
+    }
+}
+pub fn recover(cat: Arc<Catalog>, root: &Path, logs: &Path) {
+    if env::var_os("BOBAI_CENTRE_TEST").is_some() || env::var_os("BOBAI_PREVIEW_DIR").is_some() {
+        return;
+    }
+    let root = root.to_owned();
+    let logs = logs.to_owned();
+    thread::spawn(move || {
+        loop {
+            let result =
+                bobai::history::History::open(&root).and_then(|mut db| db.catch_up(&logs, &cat));
+            if let Err(err) = result {
+                let _ = fs::write(root.join("recovery-error.txt"), err.to_string());
+            } else if root.join("recovery-error.txt").exists() {
+                let _ = fs::write(root.join("recovery-error.txt"), "");
+            }
+            thread::sleep(Duration::from_secs(120))
+        }
+    });
+}
+pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let name = if env::var_os("BOBAI_PREVIEW_DIR").is_some() {
+            "Local\\BobAI.Preview"
+        } else {
+            "Local\\BobAI.Rust"
+        };
+        let lock = CreateMutexW(null(), 0, wide(name).as_ptr());
+        if lock.is_null() {
+            anyhow::bail!("Could not create instance lock")
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(lock);
+            return Ok(());
+        }
+        let class = wide("BobAiRustUI");
+        let mut wc: WNDCLASSW = std::mem::zeroed();
+        wc.lpfnWndProc = Some(proc);
+        wc.lpszClassName = class.as_ptr();
+        wc.hInstance = GetModuleHandleW(null());
+        wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
+        ensure!(RegisterClassW(&wc) != 0, "Cannot register overlay window");
+        let cfg = root.with_file_name("overlay-rust.json");
+        let mut ui = Ui::new(Settings::load(&cfg), Images::new(root, &cat));
+        let cat = Arc::new(cat);
+        let library = library(&cat);
+        if let Some(folder) = env::var_os("BOBAI_PREVIEW_DIR") {
+            return preview(&mut ui, &cat, &logs, Path::new(&folder), root);
+        }
+        recover(cat.clone(), root, &logs);
+        let mut tray: NOTIFYICONDATAW = std::mem::zeroed();
+        tray.cbSize = std::mem::size_of_val(&tray) as u32;
+        tray.hWnd = ui.right.0;
+        tray.uID = 1;
+        tray.uCallbackMessage = WM_APP + 42;
+        tray.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        tray.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+        let tip = wide("BobAI Rust · Control centre");
+        tray.szTip[..tip.len()].copy_from_slice(&tip);
+        Shell_NotifyIconW(NIM_ADD, &tray);
+        let mut paused = false;
+        let wait_game = env::args().nth(1).as_deref() == Some("wait-game");
+        let (tx, rx) = mpsc::channel();
+        let (send, commands) = mpsc::channel::<Option<usize>>();
+        let worker = cat.clone();
+        let cache = root.to_owned();
+        thread::spawn(move || {
+            let mut db = bobai::history::History::open(&cache);
+            let mut profile = bobai::endgame::Profile::default();
+            let mut saved = vec![];
+            let mut synced = None;
+            let mut tail = Tail::default();
+            tail.parser.recording = true;
+            let mut manual = None;
+            let mut reviews_page = Page::default();
+            let mut history = (0, 0, 0);
+            let mut force = true;
+            loop {
+                if let Ok(m) = commands.try_recv() {
+                    manual = m;
+                    force = true
+                }
+                match tail.poll(&logs, &worker) {
+                    Ok(changed) if changed || force => {
+                        let p = &tail.parser;
+                        let mut v = view(p, &worker, tail.idle, manual);
+                        let key = (
+                            tail.path().to_owned(),
+                            p.completed.len(),
+                            p.completed.last().map(|r| r.start.clone()),
+                        );
+                        if synced.as_ref() != Some(&key) {
+                            let result = db.as_mut().map_err(|e| e.to_string()).and_then(|db| {
+                                db.save(tail.path(), &p.completed)
+                                    .and_then(|_| db.recent())
+                                    .map_err(|e| e.to_string())
+                            });
+                            match result {
+                                Ok(games) => {
+                                    if let Ok(db) = db.as_ref()
+                                        && let Ok(records) = db.recordings()
+                                    {
+                                        profile = bobai::endgame::Profile::learn(&records);
+                                    }
+                                    saved = run_pages(&games, &worker);
+                                    if let Some(r) =
+                                        p.completed.last().filter(|r| !r.tape.steps.is_empty())
+                                    {
+                                        saved.insert(
+                                            0,
+                                            Page {
+                                                title: "Last game · alternatives".into(),
+                                                rows: r
+                                                    .tape
+                                                    .position_reviews(&worker)
+                                                    .into_iter()
+                                                    .map(|v| v.label)
+                                                    .chain(r.tape.report())
+                                                    .map(|line| Row {
+                                                        name: line,
+                                                        ..Default::default()
+                                                    })
+                                                    .collect(),
+                                            },
+                                        );
+                                    }
+                                    synced = Some(key)
+                                }
+                                Err(e) => v.tabs[5].insert(
+                                    0,
+                                    Page {
+                                        title: "History unavailable".into(),
+                                        rows: vec![Row {
+                                            name: "Local database".into(),
+                                            detail: e,
+                                            ..Default::default()
+                                        }],
+                                    },
+                                ),
+                            }
+                        }
+                        if !tail.idle
+                            && let Some(s) = p.snapshot(&worker)
+                        {
+                            profile.apply(&mut v, &s, p);
+                        }
+                        if !saved.is_empty() {
+                            v.tabs[5].splice(0..0, saved.iter().cloned());
+                        }
+                        if history != (p.games, p.history.len(), p.teams.len()) {
+                            history = (p.games, p.history.len(), p.teams.len());
+                            reviews_page = reviews(p, &worker)
+                        }
+                        if !reviews_page.rows.is_empty() {
+                            v.tabs[5].push(reviews_page.clone())
+                        }
+                        if tx.send((p.games, v)).is_err() {
+                            break;
+                        }
+                        force = false;
+                    }
+                    Err(_) if !force => {
+                        let mut v = View::default();
+                        v.advice.name = "Reconnecting to the game log".into();
+                        let _ = tx.send((0, v));
+                        force = true
+                    }
+                    _ => {}
+                }
+                thread::sleep(Duration::from_millis(175))
+            }
+        });
+        let mut v = View::default();
+        v.advice.name = "Reading the game log…".into();
+        let mut dirty = true;
+        let mut visible = false;
+        let mut drag = None;
+        let mut old_rect = [0; 4];
+        let mut game_no = 0;
+        let mut settings_time = fs::metadata(&cfg).and_then(|m| m.modified()).ok();
+        let mut last_check = Instant::now();
+        let mut last_art = Instant::now();
+        'app: loop {
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_QUIT {
+                    break 'app;
+                }
+                if msg.message == tray.uCallbackMessage {
+                    match msg.lParam as u32 {
+                        WM_LBUTTONUP => {
+                            let _ = launch("centre");
+                        }
+                        WM_RBUTTONUP => {
+                            let mut pt = POINT { x: 0, y: 0 };
+                            GetCursorPos(&mut pt);
+                            SetForegroundWindow(ui.right.0);
+                            match menu(
+                                ui.right.0,
+                                pt,
+                                &[
+                                    "Control centre",
+                                    if paused {
+                                        "Resume overlay"
+                                    } else {
+                                        "Pause overlay"
+                                    },
+                                    "Exit BobAI",
+                                ]
+                                .map(String::from),
+                            ) {
+                                1 => {
+                                    let _ = launch("centre");
+                                }
+                                2 => paused = !paused,
+                                3 => break 'app,
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                let left = msg.hwnd == ui.left.0;
+                let x = (msg.lParam as i16) as i32;
+                let y = ((msg.lParam >> 16) as i16) as i32;
+                let n = v.tabs[ui.tab].len().max(1);
+                if left || msg.hwnd == ui.right.0 {
+                    match msg.message {
+                        WM_LBUTTONDOWN => {
+                            if left && y >= 32 {
+                                if x < 30 {
+                                    ui.index = (ui.index + n - 1) % n
+                                } else if x > 285 {
+                                    ui.index = (ui.index + 1) % n
+                                } else if n > 1 {
+                                    let titles: Vec<_> =
+                                        v.tabs[ui.tab].iter().map(|p| p.title.clone()).collect();
+                                    let choice = menu(msg.hwnd, msg.pt, &titles);
+                                    if choice > 0 {
+                                        ui.index = choice - 1
+                                    }
+                                }
+                            } else if left && x >= 292 {
+                                ui.settings.folded = !ui.settings.folded
+                            } else if left && x >= 22 {
+                                ui.tab = (((x - 22) / 45) as usize).min(5);
+                                ui.index = 0;
+                                ui.settings.folded = false
+                            } else if !left && x >= 340 {
+                                break 'app;
+                            } else if !left && x >= 300 {
+                                ui.settings.compact = !ui.settings.compact
+                            } else if !left && x >= 205 && ui.align.is_none() {
+                                ui.settings.focus = !ui.settings.focus;
+                                ui.settings.compact = false;
+                            } else {
+                                SetCapture(msg.hwnd);
+                                drag = Some((left, x, y))
+                            }
+                            ui.settings.save(&cfg);
+                            dirty = true
+                        }
+                        WM_MOUSEMOVE => {
+                            if let Some((isleft, dx, dy)) = drag {
+                                let pos = [msg.pt.x - dx, msg.pt.y - dy];
+                                if isleft {
+                                    ui.settings.tracker = pos
+                                } else {
+                                    ui.settings.advisor = pos
+                                }
+                                dirty = true
+                            }
+                        }
+                        WM_LBUTTONUP => {
+                            ReleaseCapture();
+                            drag = None;
+                            ui.settings.save(&cfg)
+                        }
+                        WM_RBUTTONUP => {
+                            let was = ui.manual;
+                            ui.options(msg.hwnd, msg.pt, &cat);
+                            if was != ui.manual {
+                                let _ = send.send(ui.manual);
+                            }
+                            ui.settings.save(&cfg);
+                            dirty = true
+                        }
+                        WM_MOUSEWHEEL => {
+                            let delta = if (msg.wParam >> 16) as i16 > 0 { -1 } else { 1 };
+                            if let Some(i) = ui.align {
+                                let k = if msg.wParam & 4 != 0 {
+                                    2
+                                } else if msg.wParam & 8 != 0 {
+                                    0
+                                } else {
+                                    1
+                                };
+                                let t = &mut ui.settings.rows[i][k];
+                                *t = (*t + delta * 4).clamp(40, 960);
+                                ui.settings.save(&cfg)
+                            } else if !left {
+                                ui.advice_scroll.offset += delta * 90;
+                            } else if ui.panel_scroll.limit > 0 && !ui.settings.folded {
+                                ui.panel_scroll.offset += delta * 90;
+                            } else {
+                                ui.index = (ui.index as i32 + delta).rem_euclid(n as i32) as usize
+                            }
+                            dirty = true
+                        }
+                        _ => {}
+                    }
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if !ui.images.collect().is_empty() {
+                dirty = true;
+                ui.preview.hide();
+            }
+            if last_art.elapsed() > Duration::from_secs(90) {
+                last_art = Instant::now();
+                ui.images.cache.clear();
+                dirty = true;
+            }
+            if last_check.elapsed() > Duration::from_millis(750) && drag.is_none() {
+                last_check = Instant::now();
+                let stamp = fs::metadata(&cfg).and_then(|m| m.modified()).ok();
+                if stamp != settings_time
+                    && stamp.is_some()
+                    && let Ok(bytes) = fs::read(&cfg)
+                    && let Ok(next) = serde_json::from_slice(&bytes)
+                {
+                    settings_time = stamp;
+                    ui.settings = next;
+                    dirty = true;
+                }
+            }
+            for (game, mut next) in rx.try_iter() {
+                if game_no != game {
+                    game_no = game;
+                    if ui.manual.take().is_some() {
+                        let _ = send.send(None);
+                    }
+                }
+                for (i, tab) in library.iter().enumerate() {
+                    if !tab.is_empty() {
+                        next.tabs[i].extend_from_slice(tab)
+                    }
+                }
+                if next.picking && !v.picking {
+                    ui.previous_tab = ui.tab;
+                    ui.tab = 1;
+                    ui.index = 0
+                }
+                if v.picking && !next.picking && ui.tab == 1 {
+                    ui.tab = ui.previous_tab;
+                    ui.index = 0
+                }
+                if next.context.is_empty() && ui.tab == 0 {
+                    ui.tab = 5;
+                    ui.index = 0
+                }
+                if !next.context.is_empty() && v.context.is_empty() && ui.tab == 5 {
+                    ui.tab = 0;
+                    ui.index = 0
+                }
+                v = next;
+                dirty = true;
+            }
+            let game = FindWindowW(null(), wide("Hearthstone").as_ptr());
+            let mut pid = 0;
+            let active = GetForegroundWindow();
+            GetWindowThreadProcessId(active, &mut pid);
+            let show = !paused
+                && (!wait_game || !game.is_null())
+                && (game.is_null()
+                    || (IsIconic(game) == 0 && (active == game || pid == GetCurrentProcessId())));
+            if visible != show {
+                visible = show;
+                if !show {
+                    ui.hide()
+                }
+                dirty = true
+            }
+            if show {
+                let rect = bounds(game);
+                let r = [rect.left, rect.top, rect.right, rect.bottom];
+                if r != old_rect {
+                    dirty = true;
+                    old_rect = r
+                }
+                if dirty {
+                    ui.paint(&v, &rect, !game.is_null());
+                    dirty = false
+                }
+                let mut pt = POINT { x: 0, y: 0 };
+                GetCursorPos(&mut pt);
+                ui.tooltip(&rect, pt, &cat);
+            }
+            thread::sleep(Duration::from_millis(if drag.is_some() { 12 } else { 40 }));
+        }
+        Shell_NotifyIconW(NIM_DELETE, &tray);
+        CloseHandle(lock);
+        Ok(())
+    }
+}
+
+/// Draw a real decision off the virtual desktop for a local integration check.
+unsafe fn preview(
+    ui: &mut Ui,
+    cat: &Catalog,
+    path: &Path,
+    folder: &Path,
+    cache: &Path,
+) -> Result<()> {
+    fs::create_dir_all(folder)?;
+    let mut p = Parser::default();
+    let pass_preview = env::var_os("BOBAI_PREVIEW_PASS").is_some();
+    for line in BufReader::new(File::open(path)?).split(10) {
+        let line = line?;
+        let l = String::from_utf8_lossy(&line);
+        if l.contains("GameState.SendOption()")
+            && p.snapshot(cat).is_some_and(|s| {
+                s.phase == "recruit" && (pass_preview || s.turn >= 7 && s.shop.len() >= 5)
+            })
+        {
+            let mut v = view(&p, cat, false, None);
+            if (pass_preview && v.passes.is_empty()) || (!pass_preview && v.advice.art.is_empty()) {
+                continue;
+            }
+            let x =
+                GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 100;
+            let width = env::var("BOBAI_PREVIEW_WIDTH")
+                .ok()
+                .and_then(|s| s.parse::<i32>().ok())
+                .unwrap_or(1920)
+                .clamp(1280, 3840);
+            let rect = RECT {
+                left: x,
+                top: 0,
+                right: x + width,
+                bottom: width * 9 / 16,
+            };
+            ui.settings = Settings::default();
+            let saved = run_pages(&bobai::history::History::open(cache)?.recent()?, cat);
+            if saved.len() >= 2 {
+                v.tabs[5] = saved;
+                ui.tab = 5;
+                ui.index = 1;
+                ui.paint(&v, &rect, true);
+                fs::copy(folder.join("Panel.png"), folder.join("History.png"))?;
+                ui.index = 0;
+            }
+            ui.tab = 3;
+            ui.paint(&v, &rect, true);
+            fs::copy(folder.join("Panel.png"), folder.join("Builds.png"))?;
+            ui.tab = 1;
+            if pass_preview {
+                ui.index = v.tabs[1]
+                    .iter()
+                    .position(|p| p.title.starts_with("Keep or pass"))
+                    .context("Missing keep-or-pass page")?;
+            }
+            ui.paint(&v, &rect, true);
+            if pass_preview {
+                fs::copy(folder.join("Panel.png"), folder.join("KeepOrPass.png"))?;
+            }
+            ui.guide
+                .highlight(x + 480, 680, 96, 134, Some((x + 610, 390)));
+            for win in [&ui.advisor, &ui.tracker, &ui.counter, &ui.guide]
+                .into_iter()
+                .chain(ui.badges.iter())
+            {
+                let style = GetWindowLongW(win.0, GWL_EXSTYLE) as u32;
+                ensure!(
+                    style & WS_EX_TRANSPARENT != 0
+                        && style & WS_EX_NOACTIVATE != 0
+                        && IsWindowVisible(win.0) != 0,
+                    "Missing click-through window"
+                )
+            }
+            ensure!(
+                GetWindowLongW(ui.left.0, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT == 0,
+                "Header must be interactive"
+            );
+            println!(
+                "Rendered {} click-through badges, {} artwork items",
+                ui.badges.len(),
+                ui.images.cache.values().filter(|x| x.is_some()).count()
+            );
+            for (header, body, out) in [
+                ("BobAI Rust", "Advice", "Focus"),
+                ("BobAI Tracker", "Panel", "Tracker"),
+            ] {
+                let a = image::open(folder.join(format!("{header}.png")))?;
+                let b = image::open(folder.join(format!("{body}.png")))?;
+                let mut preview = image::RgbaImage::new(a.width(), a.height() + b.height());
+                image::imageops::replace(&mut preview, &a, 0, 0);
+                image::imageops::replace(&mut preview, &b, 0, a.height().into());
+                preview.save(folder.join(format!("{out}.png")))?;
+            }
+            ui.settings.focus = false;
+            if let Ok(id) = env::var("BOBAI_PREVIEW_CARD") {
+                ui.hits = vec![(rect, id.clone())];
+                ui.hover = id;
+                ui.since = Instant::now() - Duration::from_secs(1);
+                ui.tooltip(&rect, POINT { x: x + 54, y: 350 }, cat);
+            }
+            // Synthetic examples keep the grade renderer testable with Duos-only logs.
+            for (file, label, note) in [("Grade", "BUY · PAIR", "Fit 4/5"), ("GradeOnly", "", "")]
+            {
+                v.badges = vec![Badge {
+                    zone: 0,
+                    slot: 2,
+                    count: 3,
+                    label: label.into(),
+                    note: note.into(),
+                    grade: Some('S'),
+                    outlook: None,
+                }];
+                ui.paint(&v, &rect, true);
+                fs::copy(
+                    folder.join("Card marker.png"),
+                    folder.join(format!("{file}.png")),
+                )?;
+            }
+            v.badges[0].grade = None;
+            v.badges[0].label = "BUY → PASS".into();
+            v.badges[0].note = "Duos +8pp".into();
+            v.badges[0].outlook = Some(bobai::view::Outlook {
+                now: "4/6 S".into(),
+                later: "Ally core".into(),
+                reason: String::new(),
+            });
+            ui.paint(&v, &rect, true);
+            fs::copy(folder.join("Card marker.png"), folder.join("Outlook.png"))?;
+            ui.settings.outlook = false;
+            v.badges[0].label.clear();
+            v.badges[0].note.clear();
+            v.badges[0].grade = Some('S');
+            ui.settings.grades = false;
+            ui.paint(&v, &rect, true);
+            ensure!(
+                IsWindowVisible(ui.badges[0].0) == 0,
+                "Grade toggle left a marker behind"
+            );
+            ui.hide();
+            return Ok(());
+        }
+        p.feed(&l, cat)
+    }
+    anyhow::bail!("No suitable shop decision in replay")
+}

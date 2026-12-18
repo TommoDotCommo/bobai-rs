@@ -1,0 +1,195 @@
+[
+  {
+    "archetype": "murloc poison",
+    "core": {
+      "mechanics": [
+        "VENOMOUS"
+      ],
+      "text": "[Pp]oison|[Vv]enom"
+    },
+    "addons": {
+      "mechanics": [
+        "DIVINE_SHIELD",
+        "TAUNT"
+      ],
+      "text": "[Bb]uff|\\+\\d+/\\+\\d+|[Aa]ttack"
+    },
+    "wants_tribes": [
+      "MURLOC"
+    ]
+  },
+  {
+    "archetype": "mech magnetic",
+    "core": {
+      "mechanics": [
+        "MAGNETIC"
+      ],
+      "text": "[Mm]agnetic"
+    },
+    "addons": {
+      "mechanics": [
+        "DIVINE_SHIELD",
+        "DEATHRATTLE",
+        "REBORN"
+      ],
+      "text": "[Dd]ivine [Ss]hield|[Ss]ummon"
+    },
+    "wants_tribes": [
+      "MECHANICAL"
+    ]
+  },
+  {
+    "archetype": "beast summons",
+    "core": {
+      "mechanics": [],
+      "text": "[Ss]ummon"
+    },
+    "addons": {
+      "mechanics": [
+        "DEATHRATTLE"
+      ],
+      "text": "[Bb]east|\\+\\d+/\\+\\d+|[Ww]henever"
+    },
+    "wants_tribes": [
+      "BEAST"
+    ]
+  },
+  {
+    "archetype": "undead deathrattle",
+    "core": {
+      "mechanics": [
+        "REBORN"
+      ],
+      "text": "[Rr]eborn|dies"
+    },
+    "addons": {
+      "mechanics": [
+        "DEATHRATTLE",
+        "TAUNT"
+      ],
+      "text": "[Uu]ndead|\\+\\d+/\\+\\d+|[Aa]ttack"
+    },
+    "wants_tribes": [
+      "UNDEAD"
+    ]
+  },
+  {
+    "archetype": "elemental scaling",
+    "core": {
+      "mechanics": [],
+      "text": "[Tt]avern|[Rr]efresh|this turn"
+    },
+    "addons": {
+      "mechanics": [
+        "TAUNT",
+        "DIVINE_SHIELD"
+      ],
+      "text": "[Ee]lemental|\\+\\d+/\\+\\d+"
+    },
+    "wants_tribes": [
+      "ELEMENTAL"
+    ]
+  },
+  {
+    "archetype": "dragon attack",
+    "core": {
+      "mechanics": [
+        "START_OF_COMBAT"
+      ],
+      "text": "[Ss]tart of [Cc]ombat"
+    },
+    "addons": {
+      "mechanics": [
+        "DIVINE_SHIELD",
+        "WINDFURY"
+      ],
+      "text": "[Dd]ragon|[Aa]ttack|\\+\\d+/\\+\\d+"
+    },
+    "wants_tribes": [
+      "DRAGON"
+    ]
+  },
+  {
+    "archetype": "naga spellcraft",
+    "core": {
+      "mechanics": [
+        "BACON_SPELLCRAFT_ID"
+      ],
+      "text": "[Ss]pellcraft"
+    },
+    "addons": {
+      "mechanics": [
+        "TAUNT"
+      ],
+      "text": "[Ss]pell|[Nn]aga|\\+\\d+/\\+\\d+"
+    },
+    "wants_tribes": [
+      "NAGA"
+    ]
+  },
+  {
+    "archetype": "quilboar blood gems",
+    "core": {
+      "mechanics": [],
+      "text": "[Bb]lood [Gg]em"
+    },
+    "addons": {
+      "mechanics": [
+        "TAUNT",
+        "DIVINE_SHIELD"
+      ],
+      "text": "[Qq]uilboar|\\+\\d+/\\+\\d+"
+    },
+    "wants_tribes": [
+      "QUILBOAR"
+    ]
+  },
+  {
+    "archetype": "pirate economy",
+    "core": {
+      "mechanics": [],
+      "text": "[Gg]old|[Cc]oin|buy|sell"
+    },
+    "addons": {
+      "mechanics": [
+        "WINDFURY",
+        "DIVINE_SHIELD"
+      ],
+      "text": "[Pp]irate|\\+\\d+/\\+\\d+"
+    },
+    "wants_tribes": [
+      "PIRATE"
+    ]
+  },
+  {
+    "archetype": "demon consume",
+    "core": {
+      "mechanics": [],
+      "text": "[Hh]ealth|[Cc]onsume|your hero"
+    },
+    "addons": {
+      "mechanics": [
+        "TAUNT"
+      ],
+      "text": "[Dd]emon|\\+\\d+/\\+\\d+|[Aa]ttack"
+    },
+    "wants_tribes": [
+      "DEMON"
+    ]
+  },
+  {
+    "archetype": "menagerie",
+    "core": {
+      "mechanics": [],
+      "text": "minion type|of each type|different"
+    },
+    "addons": {
+      "mechanics": [
+        "TAUNT",
+        "DIVINE_SHIELD"
+      ],
+      "text": "\\+\\d+/\\+\\d+|[Aa]ll"
+    },
+    "wants_tribes": []
+  }
+]

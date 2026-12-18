@@ -1,0 +1,1036 @@
+{
+  "BG20_GEM": [
+    {
+      "kind": "TARGET_BUFF",
+      "amount": 0,
+      "attack": 1,
+      "health": 1,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "blood_gem",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG27_Anomaly_101t": [
+    {
+      "kind": "REPLAN",
+      "amount": 18,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_168": [
+    {
+      "kind": "BOARD_BUFF",
+      "amount": 0,
+      "attack": 1,
+      "health": 1,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_169": [
+    {
+      "kind": "BOARD_BUFF",
+      "amount": 0,
+      "attack": 4,
+      "health": 4,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_500": [
+    {
+      "kind": "SET_ARMOR",
+      "amount": 5,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_503": [
+    {
+      "kind": "TARGET_BUFF",
+      "amount": 0,
+      "attack": 0,
+      "health": 3,
+      "persistent": false,
+      "taunt": true,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG28_504": [
+    {
+      "kind": "REPLAN",
+      "amount": 7,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_507": [
+    {
+      "kind": "TARGET_DIVINE_SHIELD",
+      "amount": 0,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG28_512": [
+    {
+      "kind": "REPLAN",
+      "amount": 7,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_518": [
+    {
+      "kind": "REPLAN",
+      "amount": 7,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": "chefs_choice",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG28_520": [
+    {
+      "kind": "CUSTOM",
+      "amount": 0,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "tricky_trousers",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG28_521": [
+    {
+      "kind": "REPLAN",
+      "amount": 9,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_601": [
+    {
+      "kind": "REPLAN",
+      "amount": 10,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_606": [
+    {
+      "kind": "REPLAN",
+      "amount": 10,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_607": [
+    {
+      "kind": "REPLAN",
+      "amount": 10,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": "corrupted_cupcakes",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG28_698": [
+    {
+      "kind": "REPLAN",
+      "amount": 9,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": "gem_confiscation",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG28_800": [
+    {
+      "kind": "CUSTOM",
+      "amount": 2,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "investment",
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_805": [
+    {
+      "kind": "CUSTOM",
+      "amount": 6,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "strike_oil",
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_810": [
+    {
+      "kind": "GAIN_GOLD",
+      "amount": 1,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_825": [
+    {
+      "kind": "TARGET_BUFF",
+      "amount": 0,
+      "attack": 7,
+      "health": 7,
+      "persistent": false,
+      "taunt": true,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG28_827": [
+    {
+      "kind": "FREE_REFRESHES",
+      "amount": 2,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_830": [
+    {
+      "kind": "REPLAN",
+      "amount": 11,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_838": [
+    {
+      "kind": "TARGET_SET_STATS",
+      "amount": 0,
+      "attack": 20,
+      "health": 20,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG28_845": [
+    {
+      "kind": "CUSTOM",
+      "amount": 0,
+      "attack": 2,
+      "health": 2,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "natural_blessing",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG28_849": [
+    {
+      "kind": "REPLAN",
+      "amount": 11,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_882": [
+    {
+      "kind": "REPLAN",
+      "amount": 11,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_884": [
+    {
+      "kind": "CUSTOM",
+      "amount": 1,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "overconfidence",
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_886": [
+    {
+      "kind": "SHOP_BUFF",
+      "amount": 0,
+      "attack": 2,
+      "health": 2,
+      "persistent": true,
+      "taunt": false,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_897": [
+    {
+      "kind": "TARGET_BUFF",
+      "amount": 0,
+      "attack": 2,
+      "health": 2,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG28_966": [
+    {
+      "kind": "SHOP_BUFF",
+      "amount": 0,
+      "attack": 1,
+      "health": 2,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG28_GIL_836": [
+    {
+      "kind": "REPLAN",
+      "amount": 11,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG30_804": [
+    {
+      "kind": "REPLAN",
+      "amount": 8,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": "robust_evolution",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG31_242": [
+    {
+      "kind": "REPLAN",
+      "amount": 11,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG31_819": [
+    {
+      "kind": "REPLAN",
+      "amount": 10,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG31_881": [
+    {
+      "kind": "BOARD_BUFF",
+      "amount": 0,
+      "attack": 2,
+      "health": 2,
+      "persistent": false,
+      "taunt": false,
+      "choice": "buff now",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG31_886": [
+    {
+      "kind": "TARGET_BUFF",
+      "amount": 0,
+      "attack": 12,
+      "health": 12,
+      "persistent": false,
+      "taunt": false,
+      "choice": "one minion +12/+12",
+      "code": null,
+      "keyword": null,
+      "target": true
+    },
+    {
+      "kind": "BOARD_BUFF",
+      "amount": 0,
+      "attack": 2,
+      "health": 2,
+      "persistent": false,
+      "taunt": false,
+      "choice": "all minions +2/+2",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG31_896": [
+    {
+      "kind": "REPLAN",
+      "amount": 13,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG32_815": [
+    {
+      "kind": "CUSTOM",
+      "amount": 0,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "shifting_tide",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG33_101": [
+    {
+      "kind": "REPLAN",
+      "amount": 7,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG33_811": [
+    {
+      "kind": "CUSTOM",
+      "amount": 0,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "healthy_bounty",
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG33_812": [
+    {
+      "kind": "CUSTOM",
+      "amount": 0,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "hostile_bounty",
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG33_813": [
+    {
+      "kind": "CUSTOM",
+      "amount": 0,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "selfish_bounty",
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG33_814": [
+    {
+      "kind": "REPLAN",
+      "amount": 9,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG33_815": [
+    {
+      "kind": "GAIN_GOLD",
+      "amount": 2,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG33_817": [
+    {
+      "kind": "CUSTOM",
+      "amount": 0,
+      "attack": 4,
+      "health": 2,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "sanctify",
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG34_272": [
+    {
+      "kind": "CUSTOM",
+      "amount": 0,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "menagerie_tableware",
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG34_330": [
+    {
+      "kind": "REPLAN",
+      "amount": 8,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG34_444": [
+    {
+      "kind": "CUSTOM",
+      "amount": 3,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "winds",
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG34_888": [
+    {
+      "kind": "REPLAN",
+      "amount": 10,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG34_990": [
+    {
+      "kind": "CUSTOM",
+      "amount": 0,
+      "attack": 3,
+      "health": 3,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "wave_of_gold",
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG35_149": [
+    {
+      "kind": "CUSTOM",
+      "amount": 0,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "deepwater_clan",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG35_911": [
+    {
+      "kind": "REPLAN",
+      "amount": 9,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": "arcane_absorption",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG35_912": [
+    {
+      "kind": "CUSTOM",
+      "amount": 0,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "eonar_favor",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG35_922": [
+    {
+      "kind": "CUSTOM",
+      "amount": 0,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "queens_command",
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG35_951": [
+    {
+      "kind": "CUSTOM",
+      "amount": 0,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "might_stormwind",
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG36_303": [
+    {
+      "kind": "GAIN_GOLD",
+      "amount": 2,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG36_624": [
+    {
+      "kind": "TARGET_BUFF",
+      "amount": 0,
+      "attack": 4,
+      "health": 8,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG36_880": [
+    {
+      "kind": "REPLAN",
+      "amount": 9,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": "methodical_madness",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG36_883": [
+    {
+      "kind": "CUSTOM",
+      "amount": 0,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "winners_bread",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "BG36_884": [
+    {
+      "kind": "REPLAN",
+      "amount": 10,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG37_320": [
+    {
+      "kind": "CUSTOM",
+      "amount": 0,
+      "attack": 2,
+      "health": 2,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "goldrinn_blessing",
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG37_890": [
+    {
+      "kind": "TARGET_BUFF",
+      "amount": 0,
+      "attack": 6,
+      "health": 6,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "invocation",
+      "keyword": "divine_shield",
+      "target": true
+    }
+  ],
+  "BG37_891": [
+    {
+      "kind": "TARGET_BUFF",
+      "amount": 0,
+      "attack": 3,
+      "health": 3,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "invocation",
+      "keyword": "taunt",
+      "target": true
+    }
+  ],
+  "BG37_892": [
+    {
+      "kind": "TARGET_BUFF",
+      "amount": 0,
+      "attack": 4,
+      "health": 4,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "invocation",
+      "keyword": "reborn",
+      "target": true
+    }
+  ],
+  "BG37_893": [
+    {
+      "kind": "TARGET_BUFF",
+      "amount": 0,
+      "attack": 5,
+      "health": 5,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": "invocation",
+      "keyword": "windfury",
+      "target": true
+    }
+  ],
+  "BG37_894": [
+    {
+      "kind": "REPLAN",
+      "amount": 11,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "BG37_901": [
+    {
+      "kind": "REPLAN",
+      "amount": 9,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": "tumultuous_growth",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "EBG_Spell_014": [
+    {
+      "kind": "TARGET_BUFF",
+      "amount": 0,
+      "attack": 4,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": null,
+      "code": null,
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "EBG_Spell_017": [
+    {
+      "kind": "REPLAN",
+      "amount": 11,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": "eyes_earth_mother",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "EBG_Spell_032": [
+    {
+      "kind": "REPLAN",
+      "amount": 10,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": "channel_devourer",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "EBG_Spell_037": [
+    {
+      "kind": "REPLAN",
+      "amount": 11,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ],
+  "EBG_Spell_038": [
+    {
+      "kind": "REPLAN",
+      "amount": 11,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": "lost_staff_hamuul",
+      "keyword": null,
+      "target": true
+    }
+  ],
+  "TB_BaconShop_Triples_01": [
+    {
+      "kind": "REPLAN",
+      "amount": 18,
+      "attack": 0,
+      "health": 0,
+      "persistent": false,
+      "taunt": false,
+      "choice": "resolve and re-plan",
+      "code": null,
+      "keyword": null,
+      "target": false
+    }
+  ]
+}

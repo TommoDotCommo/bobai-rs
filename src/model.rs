@@ -1,0 +1,236 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Card {
+    pub entity_id: i32,
+    pub card_id: String,
+    pub name: String,
+    pub card_type: String,
+    pub zone_position: i32,
+    pub attack: i32,
+    pub health: i32,
+    pub cost: i32,
+    pub tier: i32,
+    pub tribes: Vec<String>,
+    pub golden: bool,
+    pub script_stats: Option<(i32, i32)>,
+    pub after_opening: bool,
+    pub automaton_count: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rituals: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undead_bonus: Option<i32>,
+    pub deathrattle: bool,
+    pub taunt: bool,
+    pub divine_shield: bool,
+    pub reborn: bool,
+    pub windfury: bool,
+    pub venomous: bool,
+    pub poisonous: bool,
+    pub frozen: bool,
+    pub passable: bool,
+    pub pair: bool,
+    pub ally_pair: bool,
+    pub ally_triple: bool,
+    pub active: bool,
+    pub targets: Vec<i32>,
+}
+impl Card {
+    pub fn minion(&self) -> bool {
+        self.card_type == "MINION"
+    }
+    pub fn is(&self, tribe: &str) -> bool {
+        self.tribes.iter().any(|t| t == tribe || t == "ALL")
+    }
+    pub fn stats(&self) -> String {
+        format!(
+            "{}/{}{}{}{}{}{}{}",
+            self.attack,
+            self.health,
+            if self.golden { " ★" } else { "" },
+            if self.taunt { " T" } else { "" },
+            if self.divine_shield { " S" } else { "" },
+            if self.reborn { " R" } else { "" },
+            if self.venomous || self.poisonous {
+                " V"
+            } else {
+                ""
+            },
+            if self.windfury { " W" } else { "" }
+        )
+    }
+}
+pub type Gems = (i32, i32);
+fn base() -> Gems {
+    (1, 1)
+}
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct State {
+    pub phase: String,
+    pub mode: String,
+    pub turn: i32,
+    pub gold: i32,
+    pub health: i32,
+    pub armor: i32,
+    pub tavern_tier: i32,
+    pub tavern_upgrade_cost: Option<i32>,
+    pub free_refreshes: i32,
+    pub refresh_cost: Option<i32>,
+    pub hero: Option<String>,
+    pub hero_card_id: Option<String>,
+    pub hero_power: Option<Card>,
+    pub hero_power_used: bool,
+    pub last_tavern_spell: Option<String>,
+    pub income_bonus: [i32; 2],
+    pub board: Vec<Card>,
+    pub hand: Vec<Card>,
+    pub shop: Vec<Card>,
+    pub opponent_board: Vec<Card>,
+    pub choices: Vec<Card>,
+    pub slots: usize,
+    pub alternate: bool,
+    pub next: i32,
+    pub next_partner: i32,
+    pub damage_cap: i32,
+    pub partner: i32,
+    #[serde(default = "base")]
+    pub gems: Gems,
+    #[serde(default = "base")]
+    pub enemy_gems: Gems,
+}
+impl State {
+    pub fn hp(&self) -> i32 {
+        self.health + self.armor
+    }
+    pub fn owned(&self) -> impl Iterator<Item = &Card> {
+        self.board.iter().chain(&self.hand)
+    }
+    pub fn copies(&self, c: &Card) -> usize {
+        if !c.minion() || c.golden {
+            return 0;
+        }
+        self.owned()
+            .filter(|x| x.entity_id != c.entity_id && !x.golden && x.name == c.name)
+            .count()
+    }
+    pub fn get(&self, id: i32) -> Option<&Card> {
+        self.owned()
+            .chain(&self.shop)
+            .chain(&self.choices)
+            .chain(&self.hero_power)
+            .find(|x| x.entity_id == id)
+    }
+    pub fn valid(&self) -> bool {
+        self.board.len() <= 7
+            && self.shop.len() <= 7
+            && self.hand.len() <= 10
+            && [&self.board, &self.shop, &self.hand].iter().all(|r| {
+                r.iter()
+                    .enumerate()
+                    .all(|(n, c)| c.zone_position == n as i32 + 1)
+            })
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Def {
+    #[serde(alias = "id")]
+    pub card_id: String,
+    #[serde(alias = "type")]
+    pub card_type: String,
+    pub name: String,
+    #[serde(alias = "techLevel")]
+    pub tier: i32,
+    pub cost: i32,
+    pub attack: i32,
+    pub health: i32,
+    #[serde(alias = "races")]
+    pub tribes: Vec<String>,
+    pub mechanics: Vec<String>,
+    pub text: String,
+    #[serde(alias = "dbfId")]
+    pub dbf_id: Option<i32>,
+    #[serde(alias = "heroPowerDbfId")]
+    pub hero_power_dbf_id: Option<i32>,
+    #[serde(rename = "battlegroundsNormalDbfId")]
+    pub normal_db: Option<i32>,
+    #[serde(rename = "battlegroundsPremiumDbfId")]
+    pub golden_db: Option<i32>,
+    #[serde(rename = "battlegroundsRelatedCard")]
+    pub related_db: Option<i32>,
+    #[serde(alias = "isBattlegroundsPoolMinion")]
+    pub is_pool_minion: bool,
+    #[serde(alias = "isBattlegroundsPoolSpell")]
+    pub is_pool_spell: bool,
+}
+impl Def {
+    pub fn has(&self, m: &str) -> bool {
+        self.mechanics.iter().any(|x| x == m)
+    }
+    pub fn enrich(&self, c: &mut Card) {
+        if c.name.is_empty() {
+            c.name = self.name.clone()
+        }
+        if c.card_type.is_empty() {
+            c.card_type = self.card_type.clone()
+        }
+        if c.tribes.is_empty() {
+            c.tribes = self.tribes.clone()
+        }
+        if c.tier == 0 {
+            c.tier = self.tier
+        }
+    }
+}
+#[derive(Debug, Deserialize)]
+pub struct Build {
+    pub name: String,
+    pub tribe: String,
+    pub engines: Vec<String>,
+    pub support: Vec<String>,
+    pub tactic: String,
+    pub guide: String,
+}
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct Effect {
+    pub kind: String,
+    pub amount: i32,
+    pub attack: i32,
+    pub health: i32,
+    pub taunt: bool,
+    pub choice: Option<String>,
+    pub code: Option<String>,
+    pub keyword: Option<String>,
+    pub target: bool,
+}
+#[derive(Default)]
+pub struct Catalog {
+    pub turns: crate::turn_stats::Feed,
+    pub winners: Vec<Vec<String>>,
+    pub finishes: HashMap<String, (f64, i32)>,
+    pub sample_patch: String,
+    pub cards: HashMap<String, Def>,
+    pub by_db: HashMap<i32, String>,
+    pub builds: Vec<Build>,
+    pub effects: HashMap<String, Vec<Effect>>,
+    pub heroes: HashMap<(String, String), (f64, i32)>,
+    pub tribes: Vec<(String, f64, i32)>,
+    pub guides: HashMap<String, (String, Vec<String>)>,
+    pub warps: HashMap<String, f64>,
+    pub roles: HashMap<String, Vec<String>>,
+}
+pub fn num(v: &Value) -> i32 {
+    v.as_i64().unwrap_or(0) as i32
+}
+pub fn txt(v: &Value) -> &str {
+    v.as_str().unwrap_or("")
+}
+pub fn list(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
