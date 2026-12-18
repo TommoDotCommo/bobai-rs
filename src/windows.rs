@@ -541,7 +541,7 @@ impl Default for Settings {
             picks: true,
             guides: true,
             rows: [
-                [500, 302, 140],
+                [500, 367, 127],
                 [500, 686, 140],
                 [475, 895, 105],
                 [500, 320, 282],
@@ -552,10 +552,14 @@ impl Default for Settings {
 }
 impl Settings {
     fn load(path: &Path) -> Self {
-        if let Some(s) = fs::read(path)
+        if let Some(mut s) = fs::read(path)
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .and_then(|b| serde_json::from_slice::<Self>(&b).ok())
         {
+            // Migrate only the former default. Respect hand-aligned rows.
+            if s.rows[0] == [500, 302, 140] {
+                s.rows[0] = Self::default().rows[0];
+            }
             return s;
         }
         let mut v: Value = fs::read(path.with_file_name("overlay.json"))
@@ -809,6 +813,16 @@ impl Ui {
                 },
                 v.advice.art.clone(),
             ))
+        }
+        if s.compact && v.advice.name == "Combat" {
+            let text = match v.odds {
+                Some([w, t, l]) => format!(
+                    "{} · {w}% win · {t}% tie · {l}% loss",
+                    if v.team_odds { "Team" } else { "1v1" }
+                ),
+                None => v.advice.detail.clone(),
+            };
+            py += a.text(14, py, 350, 16, MINT, true, &text) + 4;
         }
         if !s.compact {
             if let Some(plan) = v.plan.first().filter(|a| !a.comparison.choices.is_empty()) {
@@ -1150,7 +1164,12 @@ impl Ui {
             if label.is_empty() && note.is_empty() && grade.is_none() && info.is_none() {
                 continue;
             }
-            let [cx, cy, space] = s.rows[z];
+            let shop = z == 0 && !enemy;
+            let [cx, cy, space] = if enemy && s.rows[0] == [500, 367, 127] {
+                [500, 302, 140]
+            } else {
+                s.rows[z]
+            };
             let d = badge.slot as f64 - (badge.count as f64 + 1.) / 2.;
             let step = if z == 2 {
                 (space as f64).min(610. / (badge.count as f64 - 1.).max(1.))
@@ -1178,8 +1197,8 @@ impl Ui {
                     source = Some((
                         x,
                         y,
-                        (step * scale * 0.85).clamp(46., 152.) as i32,
-                        (150. * scale).clamp(64., 200.) as i32,
+                        (step * scale * if shop { 0.94 } else { 0.85 }).clamp(46., 290.) as i32,
+                        (if shop { 166. } else { 150. } * scale).clamp(64., 390.) as i32,
                     ));
                 }
             }
@@ -1278,7 +1297,13 @@ impl Ui {
             if used == self.badges.len() {
                 self.badges.push(Window::new("Card marker", true))
             }
-            self.badges[used].show(&b, x - w / 2, y - hh / 2, hh);
+            // Shop labels sit above the tier gem. The brackets frame the card.
+            let top = if shop {
+                y - (93. * scale).round() as i32 - hh - 3
+            } else {
+                y - hh / 2
+            };
+            self.badges[used].show(&b, x - w / 2, top, hh);
             used += 1
         }
         if let Some((x, y, w, h)) = source {
@@ -1611,7 +1636,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                             }
                         }
                         if !tail.idle
-                            && let Some(s) = p.snapshot(&worker)
+                            && let Some(s) = p.displayed_state(&worker)
                         {
                             profile.apply(&mut v, &s, p);
                         }
@@ -1894,12 +1919,14 @@ unsafe fn preview(
     fs::create_dir_all(folder)?;
     let mut p = Parser::default();
     let pass_preview = env::var_os("BOBAI_PREVIEW_PASS").is_some();
+    let opening = env::var_os("BOBAI_PREVIEW_OPENING").is_some();
     for line in BufReader::new(File::open(path)?).split(10) {
         let line = line?;
         let l = String::from_utf8_lossy(&line);
         if l.contains("GameState.SendOption()")
             && p.snapshot(cat).is_some_and(|s| {
-                s.phase == "recruit" && (pass_preview || s.turn >= 7 && s.shop.len() >= 5)
+                s.phase == "recruit"
+                    && (opening && s.turn == 1 || pass_preview || s.turn >= 7 && s.shop.len() >= 5)
             })
         {
             let mut v = view(&p, cat, false, None);

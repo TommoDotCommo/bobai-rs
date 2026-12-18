@@ -339,3 +339,31 @@ fn spell_income_expires_on_the_correct_turn() {
     p.feed("GameState.DebugPrintOptions() - id=2", &cat);
     assert_eq!(p.snapshot(&cat).unwrap().income_bonus, [1, 1]);
 }
+
+#[test]
+fn playback_suppresses_next_shop_without_delaying_the_recorder() {
+    let cat = Catalog::default();
+    let mut p = Parser::default();
+    for l in stream().lines() {
+        p.feed_live(l, &cat);
+    }
+    for msg in [
+        "GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=BACON_IN_COMBAT_PHASE value=1",
+        "PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=BACON_IN_COMBAT_PHASE value=1",
+        "GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=BACON_IN_COMBAT_PHASE value=0",
+        "GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=TURN value=7",
+        "GameState.DebugPrintOptions() - id=2",
+    ] {
+        p.feed_live(msg, &cat);
+    }
+    assert_eq!(p.snapshot(&cat).unwrap().turn, 4);
+    assert_eq!(p.displayed_state(&cat).unwrap().turn, 3);
+    let v = view::view(&p, &cat, false, None);
+    assert_eq!(v.advice.name, "Combat");
+    assert!(v.plan.is_empty());
+    assert!(p.displayed_state(&cat).unwrap().shop.is_empty());
+    let n = p.changes;
+    p.feed_live("PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=BACON_IN_COMBAT_PHASE value=0 ",&cat);
+    assert!(p.changes > n);
+    assert_eq!(p.displayed_state(&cat).unwrap().phase, "recruit");
+}

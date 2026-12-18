@@ -380,7 +380,7 @@ pub fn live_view(
         ))
     }
     v.tabs[5].push(page("This session", runs));
-    let Some(s) = p.snapshot(cat).filter(|_| !idle) else {
+    let Some(s) = p.displayed_state(cat).filter(|_| !idle) else {
         v.advice = row(
             "Ready for Battlegrounds",
             "Waiting for a live Solo or Duos game.",
@@ -575,7 +575,7 @@ pub fn live_view(
         }
         v.tabs[1].push(page("Offers · advisor order", rows));
     } else if s.phase == "combat" {
-        if let Some(w) = p.wave.as_ref().filter(|x| x.left.turn == s.turn) {
+        if let Some(w) = p.displayed_wave().filter(|x| x.left.turn == s.turn) {
             v.fight(
                 &w.left.board,
                 w.left.gems,
@@ -587,6 +587,16 @@ pub fn live_view(
         }
         if let Some(team) = p.teams.get(&s.turn) {
             v.team(team.each_ref(), cat, true, &s)
+        }
+        if v.odds.is_none() {
+            v.advice.detail = v
+                .notes
+                .iter()
+                .find(|(k, _)| matches!(k.as_str(), "ODDS" | "TEAM"))
+                .map(|(_, msg)| msg.clone())
+                .unwrap_or_else(|| "Waiting for the opening boards".into());
+        } else if s.mode == "duos" && !v.team_odds {
+            v.matchup = format!("Opening 1v1 · {}", v.matchup);
         }
         let mut threats: Vec<_> = s
             .opponent_board
@@ -1149,6 +1159,7 @@ fn recruit(
         }
         v.passes = passes;
     }
+    let reserved = shredder_targets(s);
     for (zone, cards) in [&s.shop, &s.board, &s.hand].into_iter().enumerate() {
         for (idx, c) in cards.iter().enumerate() {
             let mut mark = if zone == 0 && pass_id > 0 && c.entity_id == pass_id {
@@ -1179,6 +1190,20 @@ fn recruit(
                     .find(|(_, a)| a.target_entity_id == c.entity_id && c.entity_id > 0)
             {
                 mark = format!("#{} {}", n + 1, a.kind);
+            }
+            if zone == 2
+                && c.minion()
+                && mark.is_empty()
+                && !v.plan.iter().any(|a| a.target_entity_id == c.entity_id)
+                && (reserved
+                    .iter()
+                    .any(|(v, w)| v.entity_id == c.entity_id && *w == 1.)
+                    || (reserved.iter().any(|(v, _)| v.entity_id == c.entity_id)
+                        && first.kind == "PLAY"
+                        && s.get(first.target_entity_id)
+                            .is_some_and(|a| a.name == c.name)))
+            {
+                mark = "HOLD".into();
             }
             if zone == 1 && mark.is_empty() && exposed.contains(&idx) {
                 mark = "SPLASH".into();

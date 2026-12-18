@@ -48,6 +48,14 @@ Launch bobai-overlay.exe centre or choose Control centre from the overlay header
 
 The Windows app checks for data updates at launch once per day by default. You can disable checks in Data & learning. Only public data requests go to external services. The candidate catalog is checked for missing pool data and sampled against up to five recent recordings for target and cost errors. The check covers legality. It cannot predict whether a suggestion would win. The local pool-changes.json lists added or removed cards, new mechanic tags and guides with missing engines. Restart the app after updates to use the refreshed data. Full card images load on demand from HearthstoneJSON’s Battlegrounds renderer. The request contains the public card ID and version, not match logs or player names. BobAI stores the images under cache/full-cards and uses a new cache key when the card definition changes.
 
+## Opening shops and combat playback
+
+Enchanted Lasso evaluates the remaining shop minions, counting each slot once. On turn one, Recruit a Trainee uses eligible Tier 1 bodies and A New Sprout estimates a choice among three draws. Spare gold receives less credit if it cannot fund another purchase or a one-gold hero power. Recheck after the actual reveal.
+
+Sneed’s New Shredder gives the highest-Health minion in hand extra value for a shielded summon. Golden Shredder considers two. Equal Health splits the planning credit. HOLD applies to the hand slot, and the simulator samples ties when the hand is known. BobAI withholds estimates for unknown Shredder hands.
+
+The live overlay and Control Centre follow PowerTaskList combat markers while the recorder continues reading GameState. During playback BobAI keeps the opening combat estimate visible. Duos uses all four observed opening boards when available. An opening 1v1 estimate covers only the indicated matchup. Missing boards or unsupported effects can leave odds unavailable.
+
 ## Discover and positioning reviews
 
 The Offers panel explains rankings using pairs, triples, partner triple flags, build roles, immediate board space and modeled spell effects. Paid offers use their visible cost. Free Discover choices do not spend the printed shop price. Replay can recalculate the ranking with the current engine while preserving the original suggestion. Unknown effects still rely on general card valuation.

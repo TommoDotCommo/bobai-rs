@@ -95,6 +95,7 @@ impl<'a> Unit<'a> {
 #[derive(Clone)]
 struct Side<'a> {
     units: Vec<Unit<'a>>,
+    shredder: Vec<Unit<'a>>,
     g: Gems,
     automata: i32,
     cursor: usize,
@@ -108,6 +109,14 @@ struct Side<'a> {
 impl<'a> Side<'a> {
     fn new(board: &'a [Card], cat: &Catalog, g: Gems) -> Self {
         Self {
+            shredder: board
+                .iter()
+                .find_map(|c| c.shredder_hand.as_ref())
+                .into_iter()
+                .flatten()
+                .filter(|v| v.health > 0 && v.minion())
+                .map(|v| Unit::from(v, cat))
+                .collect(),
             units: board
                 .iter()
                 .filter(|c| c.health > 0)
@@ -422,6 +431,20 @@ impl<'a> Side<'a> {
                     },
                     1,
                 ),
+                "Sneed's New Shredder" => {
+                    let mut pool = self.shredder.clone();
+                    for _ in 0..m {
+                        let Some(high) = pool.iter().map(|v| v.h).max() else {
+                            break;
+                        };
+                        let mut tied = pool.iter().enumerate().filter(|(_, v)| v.h == high);
+                        let n = tied.clone().count();
+                        let chosen = tied.nth(rng.gen_range(0..n)).unwrap().0;
+                        let mut body = pool.swap_remove(chosen);
+                        body.shield = true;
+                        self.summon(rng, &mut i, body, 1);
+                    }
+                }
                 "Manasaber" => self.summon(
                     rng,
                     &mut i,
@@ -761,6 +784,7 @@ fn scripted_death(name: &str) -> bool {
             | "Auto Assembler"
             | "Sewer Lord"
             | "Sewer Rat"
+            | "Sneed's New Shredder"
             | "Manasaber"
             | "Handless Forsaken"
             | "Harmless Bonehead"
@@ -778,6 +802,9 @@ fn scripted_death(name: &str) -> bool {
             | "Scarlet Skull"
             | "Mummifier"
     )
+}
+fn unsupported_hand(hand: &[Card]) -> bool {
+    unsupported(hand).next().is_some()
 }
 pub fn unsupported(cards: &[Card]) -> impl Iterator<Item = &str> {
     // A casualty can expose a different neighbor. Restrict the whole board
@@ -800,6 +827,10 @@ pub fn unsupported(cards: &[Card]) -> impl Iterator<Item = &str> {
     cards
         .iter()
         .filter(move |c| match c.name.as_str() {
+            _ if c.shredder() => c
+                .shredder_hand
+                .as_ref()
+                .is_none_or(|hand| hand.iter().any(Card::shredder) || unsupported_hand(hand)),
             _ if c.rituals.is_some_and(|n| n > 100) => true,
             "Fire-forged Evoker" => !c.after_opening && c.script_stats.is_none(),
             "U'cha the Mighty" | "Hammer Hero" => c.script_stats.is_none(),
@@ -1231,6 +1262,50 @@ pub fn compare_slots(
 #[cfg(test)]
 mod trigger_tests {
     use super::*;
+    #[test]
+    fn shredder_summons_shielded_highest_health_without_consuming_hand() {
+        let cat = Catalog::default();
+        let hand = vec![
+            Card {
+                name: "Manasaber".into(),
+                card_type: "MINION".into(),
+                attack: 4,
+                health: 1,
+                ..Default::default()
+            },
+            Card {
+                name: "Tank".into(),
+                card_type: "MINION".into(),
+                attack: 2,
+                health: 6,
+                ..Default::default()
+            },
+        ];
+        let mut cards = [Card {
+            name: "Sneed's New Shredder".into(),
+            attack: 2,
+            health: 1,
+            ..Default::default()
+        }];
+        assert!(unsupported(&cards).next().is_some());
+        cards[0].shredder_hand = Some(hand);
+        let mut rng = StdRng::seed_from_u64(7);
+        for golden in [false, true] {
+            cards[0].golden = golden;
+            let mut side = Side::new(&cards, &cat, (1, 1));
+            let body = side.units.remove(0);
+            side.death(0, body, &mut rng);
+            assert_eq!(side.units.len(), if golden { 2 } else { 1 });
+            assert_eq!(side.units[0].name, "Tank");
+            assert!(side.units.iter().all(|x| x.shield));
+            assert_eq!(side.shredder.len(), 2);
+            if golden {
+                let saber = side.units.remove(1);
+                side.death(1, saber, &mut rng);
+                assert_eq!(side.units.iter().filter(|x| x.name == "Cubling").count(), 2);
+            }
+        }
+    }
     #[test]
     fn wildfire_only_spills_excess_on_a_kill() {
         let cat = Catalog::default();

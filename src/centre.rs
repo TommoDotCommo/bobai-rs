@@ -487,7 +487,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
                 let state = if tail.idle {
                     None
                 } else {
-                    tail.parser.snapshot(&worker)
+                    tail.parser.displayed_state(&worker)
                 };
                 let mut v = bobai::view::live_view(
                     &tail.parser,

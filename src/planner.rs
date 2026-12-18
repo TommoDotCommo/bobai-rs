@@ -256,7 +256,7 @@ pub fn ranked_offers<'a>(s: &'a State, cat: &Catalog) -> Vec<Offer<'a>> {
             for e in effects(c, cat) {
                 let targets = if e.target { s.board.len() } else { 1 };
                 for i in 0..targets {
-                    if let Some(mut line) = spell(&base, c, &e, e.target.then_some(i)) {
+                    if let Some(mut line) = spell(cat, &base, c, &e, e.target.then_some(i)) {
                         line.evaluate(cat);
                         let gain = line.score - base.score;
                         if best.as_ref().is_none_or(|(x, _)| gain > *x) {
@@ -366,6 +366,7 @@ impl Line {
         x
     }
     fn evaluate(&mut self, cat: &Catalog) {
+        self.state.sync_shredder();
         let s = &self.state;
         let b = &s.board;
         let mut score = b.iter().map(|c| value(c, b, cat)).sum::<f64>();
@@ -385,6 +386,14 @@ impl Line {
             if s.copies(c) > 0 {
                 score += 1.4
             }
+        }
+        // Replace the generic hand credit with expected shielded combat value.
+        for (c, weight) in shredder_targets(s) {
+            let mut shielded = c.clone();
+            shielded.divine_shield = true;
+            let battlecry = cat.description(c).is_some_and(|d| d.has("BATTLECRY"));
+            let summoned = value(&shielded, b, cat) - if battlecry { 2. } else { 0. };
+            score += weight * (summoned - value(c, b, cat) * 0.36);
         }
         let low = s.hp() <= 15;
         score += s.tavern_tier as f64 * if low { 2.0 } else { 5.2 }
@@ -530,7 +539,138 @@ pub fn projected_routes(s: &State, plan: &[Action], cat: &Catalog) -> Vec<(Strin
         .collect()
 }
 
-fn spell(line: &Line, c: &Card, e: &Effect, index: Option<usize>) -> Option<Line> {
+/// Split credit among equal-health candidates instead of assuming a particular tie break.
+pub fn shredder_targets(s: &State) -> Vec<(&Card, f64)> {
+    let slots = s
+        .board
+        .iter()
+        .filter(|c| c.shredder())
+        .map(|c| if c.golden { 2 } else { 1 })
+        .max()
+        .unwrap_or(0);
+    if slots == 0 {
+        return vec![];
+    }
+    let mut hand = s.hand.iter().filter(|c| c.minion()).collect::<Vec<_>>();
+    hand.sort_by_key(|c| std::cmp::Reverse(c.health));
+    let mut out = vec![];
+    let mut left = slots;
+    for tied in hand.chunk_by(|a, b| a.health == b.health) {
+        let n = left.min(tied.len());
+        out.extend(tied.iter().map(|c| (*c, n as f64 / tied.len() as f64)));
+        left -= n;
+        if left == 0 {
+            break;
+        }
+    }
+    out
+}
+fn hold_hint(s: &State) -> Option<String> {
+    let targets = shredder_targets(s);
+    if targets.is_empty() {
+        return None;
+    }
+    if targets.iter().any(|(_, w)| *w < 1.) {
+        return Some("Shredder · tied Health, summon uncertain".into());
+    }
+    let names = targets
+        .iter()
+        .map(|(c, _)| c.name.as_str())
+        .collect::<Vec<_>>()
+        .join(" and ");
+    Some(format!(
+        "Hold {names} for Shredder · Divine Shield on summon"
+    ))
+}
+
+// Compare a random recruit with buying a known body on the same scale.
+// Stop at the reveal. Never pick an outcome in the recorded action sequence.
+fn recruit_reveal(s: &State, id: &str, cat: &Catalog) -> Option<(f64, String)> {
+    let outcome = |c: &Card| {
+        let v = value(c, &s.board, cat);
+        let mut worth = if s.board.len() < 7 { v } else { v * 0.36 };
+        if s.board.iter().any(Card::shredder) && s.hand.iter().all(|v| !v.minion()) {
+            let mut shielded = c.clone();
+            shielded.divine_shield = true;
+            let penalty = if cat.description(c).is_some_and(|d| d.has("BATTLECRY")) {
+                2.
+            } else {
+                0.
+            };
+            worth = worth.max(value(&shielded, &s.board, cat) - penalty);
+        }
+        worth
+    };
+    let lasso = id == "BG28_512";
+    let mut values = if lasso {
+        s.shop
+            .iter()
+            .filter(|c| c.minion())
+            .map(outcome)
+            .collect::<Vec<_>>()
+    } else {
+        cat.cards
+            .values()
+            .filter(|d| {
+                d.is_pool_minion
+                    && d.tier == 1
+                    && (s.available_tribes.is_empty()
+                        || d.tribes.is_empty()
+                        || d.tribes
+                            .iter()
+                            .any(|t| t == "ALL" || s.available_tribes.contains(t)))
+            })
+            .map(|d| {
+                outcome(&Card {
+                    card_id: d.card_id.clone(),
+                    name: d.name.clone(),
+                    tier: 1,
+                    card_type: "MINION".into(),
+                    attack: d.attack,
+                    health: d.health,
+                    tribes: d.tribes.clone(),
+                    divine_shield: d.has("DIVINE_SHIELD"),
+                    reborn: d.has("REBORN"),
+                    windfury: d.has("WINDFURY"),
+                    ..Default::default()
+                })
+            })
+            .collect()
+    };
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    let n = values.len() as f64;
+    let mut expected = values.iter().sum::<f64>() / n;
+    let mut detail = if lasso {
+        format!("Random pick from {} shop minions", values.len())
+    } else {
+        "Random Tier 1 minion".into()
+    };
+    if id == "BG33_101" {
+        // Best of three equally likely independent offers.
+        expected = values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v * (((i + 1) as f64 / n).powi(3) - (i as f64 / n).powi(3)))
+            .sum();
+        detail = "Estimated Tier 1 Discover".into();
+    }
+    if s.turn == 1
+        && s.gold == 1
+        && !s.shop.iter().any(|c| c.cost == 1)
+        && !s
+            .hero_power
+            .as_ref()
+            .is_some_and(|p| !s.hero_power_used && p.cost == 1)
+    {
+        expected -= 1.05;
+        detail += " · 1g left without a purchase";
+    }
+    Some((expected, detail))
+}
+fn spell(cat: &Catalog, line: &Line, c: &Card, e: &Effect, index: Option<usize>) -> Option<Line> {
     let mut a = action("PLAY", c, 0);
     if let Some(i) = index {
         target(&mut a, &line.state.board[i])
@@ -594,7 +734,25 @@ fn spell(line: &Line, c: &Card, e: &Effect, index: Option<usize>) -> Option<Line
             s.armor = e.amount
         }
         "REPLAN" => {
-            x.bonus += e.amount.max(5) as f64;
+            if c.card_id == "BG28_512"
+                || (s.turn == 1 && matches!(c.card_id.as_str(), "BG28_504" | "BG33_101"))
+            {
+                let (expected, detail) = recruit_reveal(s, &c.card_id, cat)?;
+                x.bonus += expected;
+                for a in x
+                    .actions
+                    .iter_mut()
+                    .filter(|a| a.target_entity_id == c.entity_id)
+                {
+                    a.detail = if a.kind == "BUY" {
+                        format!("Shop {} · {}g · {detail}", c.zone_position, a.cost)
+                    } else {
+                        format!("{detail} · recheck after reveal")
+                    };
+                }
+            } else {
+                x.bonus += e.amount.max(5) as f64;
+            }
             x.stop = true
         }
         "SHOP_BUFF" => {
@@ -890,7 +1048,9 @@ impl<'a> Partner<'a> {
     }
 }
 pub fn sale_guard(s: &State, c: &Card, build: Option<&Build>) -> Option<&'static str> {
-    if c.golden {
+    if c.shredder() {
+        Some("Hand summon")
+    } else if c.golden {
         Some("Golden")
     } else if build.is_some_and(|b| b.engines.contains(&c.name)) {
         Some("Build engine")
@@ -993,11 +1153,11 @@ fn expand(
             for e in effects(c, cat) {
                 if e.target {
                     for i in 0..s.board.len() {
-                        if let Some(x) = spell(line, c, &e, Some(i)) {
+                        if let Some(x) = spell(cat, line, c, &e, Some(i)) {
                             out.push(x)
                         }
                     }
-                } else if let Some(x) = spell(line, c, &e, None) {
+                } else if let Some(x) = spell(cat, line, c, &e, None) {
                     out.push(x)
                 }
             }
@@ -1377,9 +1537,30 @@ fn search(
         lines.sort_by(|a, b| b.score.total_cmp(&a.score));
     }
     let mut winner = lines.remove(0);
+    let triple_reveal = winner.actions.last().is_some_and(|a| {
+        a.kind == "BUY"
+            && winner
+                .state
+                .get(a.target_entity_id)
+                .is_some_and(|c| winner.state.copies(c) >= 2)
+    });
+    if !triple_reveal
+        && let Some(hint) = hold_hint(&winner.state)
+        && let Some(first) = winner.actions.first_mut()
+    {
+        if first.kind == "PLAY"
+            && let Some(card) = s.get(first.target_entity_id)
+            && winner.state.hand.iter().any(|c| c.name == card.name)
+        {
+            first.detail += &format!(" · Keep the other {} in hand for Shredder", card.name);
+        } else {
+            first.detail += &format!(" · {hint}");
+        }
+    }
+    let mut distinct = HashSet::new();
     let ranked = std::iter::once(&winner)
         .chain(lines.iter())
-        .filter(|x| !x.actions.is_empty())
+        .filter(|x| !x.actions.is_empty() && distinct.insert(x.actions[0].text.as_str()))
         .take(4)
         .map(|line| {
             let a = &line.actions[0];
@@ -1405,7 +1586,11 @@ fn search(
         .collect::<Vec<_>>();
     let passing = winner.actions.iter().any(|a| a.kind == "PASS");
     if let Some(a) = winner.actions.first_mut() {
+        let reveal = s
+            .get(a.target_entity_id)
+            .is_some_and(|c| matches!(c.card_id.as_str(), "BG28_512" | "BG28_504" | "BG33_101"));
         let confidence = match ranked.get(1) {
+            _ if reveal => "Random outcome",
             None => "Only scored line",
             Some(alt) if alt.points > -1. => "Close call",
             Some(_) if matches!(a.kind, "ROLL" | "FREEZE" | "PASS") || passing => "Conditional",
@@ -1700,6 +1885,17 @@ pub fn advise_with_model(
     }
     if let Some((a, _)) = power {
         return vec![a];
+    }
+    if let Some(hint) = hold_hint(s)
+        && s.gold < crate::economy::Budget::new(s).reserve
+        && s.free_refreshes == 0
+    {
+        return vec![Action {
+            kind: "END_TURN",
+            text: "Keep in hand".into(),
+            detail: hint,
+            ..Default::default()
+        }];
     }
     if refresh_price(s) <= s.gold
         && !s

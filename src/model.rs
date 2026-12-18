@@ -23,6 +23,8 @@ pub struct Card {
     pub rituals: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub undead_bonus: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shredder_hand: Option<Vec<Card>>,
     pub deathrattle: bool,
     pub taunt: bool,
     pub divine_shield: bool,
@@ -39,6 +41,10 @@ pub struct Card {
     pub targets: Vec<i32>,
 }
 impl Card {
+    pub fn shredder(&self) -> bool {
+        self.card_id.trim_end_matches("_G") == "BG21_HERO_030t"
+            || self.name == "Sneed's New Shredder"
+    }
     pub fn minion(&self) -> bool {
         self.card_type == "MINION"
     }
@@ -111,6 +117,11 @@ pub struct State {
     pub enemy_gems: Gems,
 }
 impl State {
+    pub fn sync_shredder(&mut self) {
+        for c in self.board.iter_mut().filter(|c| c.shredder()) {
+            c.shredder_hand = Some(self.hand.iter().filter(|v| v.minion()).cloned().collect());
+        }
+    }
     pub fn hp(&self) -> i32 {
         self.health + self.armor
     }

@@ -177,3 +177,109 @@ fn personal_feedback_excludes_free_missing_and_cross_turn_outcomes() {
     other.mode = "duos".into();
     assert!(h.hint(&other).is_none());
 }
+
+fn shredder() -> Card {
+    Card {
+        card_id: "BG21_HERO_030t".into(),
+        deathrattle: true,
+        health: 1,
+        ..unit(71, "Sneed's New Shredder", 2)
+    }
+}
+fn saber() -> Card {
+    Card {
+        card_id: "BG26_800".into(),
+        deathrattle: true,
+        health: 1,
+        ..unit(72, "Manasaber", 4)
+    }
+}
+#[test]
+fn sneed_holds_the_only_manasaber() {
+    let mut s = state();
+    s.turn = 2;
+    s.tavern_tier = 1;
+    s.tavern_upgrade_cost = Some(4);
+    s.board = vec![shredder()];
+    s.hand = vec![saber()];
+    let cat = Catalog::default();
+    let p = planner::plan(&s, &cat, None);
+    assert_eq!(p[0].kind, "LEVEL");
+    assert!(p[0].detail.contains("Hold Manasaber"));
+    assert!(!p.iter().any(|a| a.kind == "PLAY"));
+    s.gold = 0;
+    assert_eq!(planner::plan(&s, &cat, None)[0].text, "Keep in hand");
+    s.board.clear();
+    assert_eq!(planner::plan(&s, &cat, None)[0].kind, "PLAY");
+}
+
+#[test]
+fn shredder_prioritizes_health_splits_ties_and_handles_gold() {
+    let mut s = state();
+    s.board = vec![shredder()];
+    s.hand = vec![saber(), unit(3, "Big", 4), unit(4, "Same", 4)];
+    let t = planner::shredder_targets(&s);
+    assert_eq!(t.len(), 2);
+    assert!(t.iter().all(|(c, p)| c.health == 4 && *p == 0.5));
+    s.board[0].golden = true;
+    assert!(
+        planner::shredder_targets(&s)
+            .iter()
+            .all(|(c, p)| c.health == 4 && *p == 1.)
+    );
+}
+#[test]
+fn turn_one_values_actual_random_recruits() {
+    let cat=Catalog::parse(serde_json::json!([
+        {"id":"BG26_800","name":"Manasaber","techLevel":1,"attack":4,"health":1,"isBattlegroundsPoolMinion":true,"text":"Deathrattle: Summon two 0/1 Cublings with Taunt."},
+        {"id":"BG20_100","name":"Razorfen Geomancer","techLevel":1,"attack":2,"health":1,"isBattlegroundsPoolMinion":true,"mechanics":["BATTLECRY"],"text":"Battlecry: Get 2 Blood Gems."}
+    ])).unwrap();
+    let mut s = state();
+    s.turn = 1;
+    s.gold = 3;
+    s.tavern_tier = 1;
+    s.board = vec![shredder()];
+    s.shop = vec![
+        Card {
+            card_id: "BG20_100".into(),
+            health: 1,
+            ..unit(5, "Razorfen Geomancer", 2)
+        },
+        Card {
+            zone_position: 2,
+            ..saber()
+        },
+        Card {
+            entity_id: 73,
+            zone_position: 3,
+            ..saber()
+        },
+        Card {
+            entity_id: 74,
+            zone_position: 4,
+            card_id: "BG28_512".into(),
+            card_type: "BATTLEGROUND_SPELL".into(),
+            name: "Enchanted Lasso".into(),
+            cost: 2,
+            ..Default::default()
+        },
+    ];
+    let plan = planner::plan(&s, &cat, None);
+    assert_eq!(plan[0].text, "Buy Manasaber");
+    assert!(plan[0].detail.contains("Hold Manasaber"));
+    assert!(
+        plan[0]
+            .comparison
+            .choices
+            .iter()
+            .any(|c| c.text == "Buy Enchanted Lasso")
+    );
+    s.shop[3].card_id = "BG28_504".into();
+    s.shop[3].name = "Recruit a Trainee".into();
+    assert_eq!(planner::plan(&s, &cat, None)[0].text, "Buy Manasaber");
+    s.gold = 2;
+    assert_eq!(
+        planner::plan(&s, &cat, None)[0].text,
+        "Buy Recruit a Trainee"
+    );
+}

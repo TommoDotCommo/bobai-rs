@@ -87,6 +87,10 @@ pub struct Parser {
     pub prior: HashMap<i32, Seen>,
     pub ally: Option<Seen>,
     pub wave: Option<Wave>,
+    // Server state can be a whole combat ahead of the on-screen animation.
+    playback: Option<State>,
+    animating: bool,
+    opening: Option<Wave>,
     wave_key: (i32, i32, i32),
     pub history: Vec<Wave>,
     pub teams: BTreeMap<i32, [Seen; 4]>,
@@ -108,6 +112,58 @@ pub struct Parser {
     pub games: u32,
 }
 impl Parser {
+    pub fn displayed_state(&self, cat: &Catalog) -> Option<State> {
+        if self.animating
+            && let Some(state) = &self.playback
+        {
+            return Some(state.clone());
+        }
+        self.snapshot(cat)
+    }
+    pub fn displayed_wave(&self) -> Option<&Wave> {
+        if self.animating {
+            self.opening.as_ref()
+        } else {
+            self.wave.as_ref()
+        }
+    }
+    /// Only the live tail consumes playback markers. Never apply a second
+    /// copy of GameState entity mutations or change recording boundaries.
+    pub fn feed_live(&mut self, line: &str, cat: &Catalog) {
+        const PHASE: &str = "TAG_CHANGE Entity=GameEntity tag=BACON_IN_COMBAT_PHASE value=";
+        if let Some((_, msg)) = line.split_once("PowerTaskList.DebugPrintPower() - ") {
+            if let Some(val) = msg.trim().strip_prefix(PHASE) {
+                self.animating = val.trim() == "1";
+                if !self.animating {
+                    self.playback = None;
+                    self.opening = None;
+                }
+                self.changes += 1;
+            }
+            return;
+        }
+        self.feed(line, cat);
+        if line.contains("GameState.SendOption()") {
+            self.animating = false;
+            self.playback = None;
+            self.opening = None;
+        } else if line.contains("GameState.DebugPrintPower()") {
+            if line.contains(PHASE) && line.trim_end().ends_with("value=1") {
+                self.playback = self.snapshot(cat).filter(|s| s.phase == "combat");
+                self.opening = None;
+            } else if self.opening.is_none()
+                && line.contains("BLOCK_START BlockType=ATTACK")
+                && let Some(w) = self.wave.as_ref()
+                && let Some(state) = self.playback.as_mut().filter(|s| s.turn == w.left.turn)
+            {
+                state.board = w.left.board.clone();
+                state.opponent_board = w.right.board.clone();
+                state.gems = w.left.gems;
+                state.enemy_gems = w.right.gems;
+                self.opening = Some(w.clone());
+            }
+        }
+    }
     pub fn decision_count(&self) -> usize {
         self.tape.steps.len()
     }
@@ -921,6 +977,9 @@ impl Parser {
                 }
             }
         }
+        if s.phase == "recruit" || hero.n("PLAYER_ID") == local {
+            s.sync_shredder();
+        }
         Some(s)
     }
     fn whelp(&self, hero: &Entity) -> Option<i32> {
@@ -1119,7 +1178,7 @@ impl Tail {
                 break;
             }
             self.offset += line.len() as u64;
-            self.parser.feed(&String::from_utf8_lossy(&line), cat);
+            self.parser.feed_live(&String::from_utf8_lossy(&line), cat);
             line.clear()
         }
         Ok(changed || before != self.parser.changes || finishes != self.parser.completed.len())
