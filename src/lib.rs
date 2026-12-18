@@ -3,6 +3,7 @@ pub mod coach;
 pub mod combat;
 pub mod compat;
 pub mod data;
+pub mod decision;
 pub mod economy;
 pub mod endgame;
 pub mod history;

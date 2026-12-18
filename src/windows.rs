@@ -809,6 +809,21 @@ impl Ui {
             ))
         }
         if !s.compact {
+            if let Some(plan) = v.plan.first().filter(|a| !a.comparison.choices.is_empty()) {
+                py += a.text(
+                    14,
+                    py,
+                    350,
+                    16,
+                    if plan.comparison.confidence == "Close call" {
+                        GOLD
+                    } else {
+                        MINT
+                    },
+                    true,
+                    &plan.comparison.headline(),
+                ) + 3;
+            }
             if v.advice.name != "Combat" || v.odds.is_none() {
                 py += 6;
                 py += a.text(14, py, 350, 17, LIGHT, false, &v.advice.detail) + 6;
@@ -859,20 +874,19 @@ impl Ui {
                     py += a.text(76, py, 288, 15, LIGHT, false, detail) + 7
                 }
             }
-            if let Some([w, t, l]) = v.odds {
+            if v.stale_odds && v.odds.is_some() {
+                py += a.text(
+                    14,
+                    py + 6,
+                    350,
+                    16,
+                    GOLD,
+                    true,
+                    "Odds hidden · scouting is over two turns old",
+                ) + 12;
+            } else if let Some([w, t, l]) = v.odds {
                 py += 10;
                 a.fill(0, py, 378, 200, BAR);
-                if v.stale_odds {
-                    py += a.text(
-                        14,
-                        py + 6,
-                        350,
-                        16,
-                        GOLD,
-                        true,
-                        "Older scouting · boards may have changed",
-                    ) + 12;
-                }
                 let mut start = 0;
                 for (i, (label, pct, color)) in
                     [("Win", w, MINT), ("Tie", t, GOLD), ("Loss", l, RED)]
@@ -1536,7 +1550,8 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                 match tail.poll(&logs, &worker) {
                     Ok(changed) if changed || force => {
                         let p = &tail.parser;
-                        let mut v = view(p, &worker, tail.idle, manual);
+                        let mut v =
+                            bobai::view::live_view(p, &worker, tail.idle, manual, Some(&profile));
                         let key = (
                             tail.path().to_owned(),
                             p.completed.len(),

@@ -23,6 +23,9 @@ pub struct Report {
     pub pass_trials: usize,
     pub pass_decisions: usize,
     pub calibration: Calibration,
+    pub recruit: BTreeMap<String, Calibration>,
+    pub projected: BTreeMap<String, Calibration>,
+    pub paired: BTreeMap<String, Calibration>,
     pub version: String,
     pub baseline_version: String,
     pub baseline_estimated: usize,
@@ -54,6 +57,8 @@ pub struct Report {
 }
 #[derive(Default, Serialize, Deserialize)]
 pub struct Calibration {
+    #[serde(default)]
+    pub bins: [(usize, usize); 5],
     pub rounds: usize,
     pub wins: usize,
     pub expected: f64,
@@ -67,6 +72,9 @@ impl Calibration {
         }
         let p = w as f64 / (w + l) as f64;
         let y = usize::from(result == "Win");
+        let bin = &mut self.bins[((p * 5.) as usize).min(4)];
+        bin.0 += y;
+        bin.1 += 1;
         self.rounds += 1;
         self.wins += y;
         self.expected += p;
@@ -81,12 +89,13 @@ impl Calibration {
     }
     pub fn summary(&self) -> String {
         if self.rounds == 0 {
-            return "No matched decisive Duos results".into();
+            return "No matched decisive results".into();
         }
         let n = self.rounds as f64;
         format!(
-            "{} decisive rounds · {:.1}% predicted wins · {:.1}% observed · Brier {:.3}",
+            "{} decisive {} · {:.1}% predicted wins · {:.1}% observed · Brier {:.3}",
             self.rounds,
+            if self.rounds == 1 { "round" } else { "rounds" },
             100. * self.expected / n,
             100. * self.wins as f64 / n,
             self.squared_error / n
@@ -230,12 +239,26 @@ pub fn check_plan(initial: &State, cat: &Catalog, plan: &[Action]) -> Result<Vec
                 if core.is_some_and(|b| b.engines.contains(&card.name)) || card.golden {
                     flags.push(format!("Review sale of {} · core or golden", card.name))
                 }
-                if !plan.get(n + 1).is_some_and(|a| {
-                    a.kind == "PLAY"
-                        && s.hand
-                            .iter()
-                            .any(|c| c.minion() && c.entity_id == a.target_entity_id)
-                }) {
+                let funded = plan
+                    .get(n + 1)
+                    .zip(plan.get(n + 2))
+                    .is_some_and(|(buy, play)| {
+                        buy.kind == "BUY"
+                            && buy.cost == s.gold
+                            && play.kind == "PLAY"
+                            && play.target_entity_id == buy.target_entity_id
+                            && s.shop
+                                .iter()
+                                .any(|c| c.entity_id == buy.target_entity_id && c.minion())
+                    });
+                if !funded
+                    && !plan.get(n + 1).is_some_and(|a| {
+                        a.kind == "PLAY"
+                            && s.hand
+                                .iter()
+                                .any(|c| c.minion() && c.entity_id == a.target_entity_id)
+                    })
+                {
                     flags.push("Sale without a replacement minion".into())
                 }
             }
@@ -294,6 +317,7 @@ fn scan(path: &Path, cat: &Catalog, r: &mut Report, times: &mut Vec<u128>) -> Re
     let mut local = BTreeSet::new();
     let mut full = BTreeSet::new();
     let mut forecasts = BTreeMap::new();
+    let mut recruit = BTreeMap::new();
     let mut games = BTreeSet::new();
     let dir = path
         .parent()
@@ -318,6 +342,7 @@ fn scan(path: &Path, cat: &Catalog, r: &mut Report, times: &mut Vec<u128>) -> Re
             idx = 0;
             mode.clear();
             forecasts.clear();
+            recruit.clear();
         }
         if l.contains("GameState.SendOption()")
             || l.contains("GameState.DebugPrintEntitiesChosen() - id=")
@@ -329,6 +354,14 @@ fn scan(path: &Path, cat: &Catalog, r: &mut Report, times: &mut Vec<u128>) -> Re
                 let start = Instant::now();
                 let v = view::view(&p, cat, false, None);
                 let elapsed = start.elapsed().as_micros();
+                if s.phase == "recruit" && s.choices.is_empty() && !s.alternate {
+                    recruit.remove(&s.turn);
+                    if (s.mode == "solo" || v.team_odds)
+                        && let Some(odds) = v.odds
+                    {
+                        recruit.insert(s.turn, (odds, v.stress_odds, v.stale_odds));
+                    }
+                }
                 if !v.passes.is_empty() {
                     r.pass_decisions += 1;
                     r.pass_trials += v.passes.len();
@@ -422,6 +455,32 @@ fn scan(path: &Path, cat: &Catalog, r: &mut Report, times: &mut Vec<u128>) -> Re
             }
         }
         for game in p.completed.drain(..) {
+            for (&turn, result) in &game.tape.fights {
+                if let Some((odds, stress, stale)) = recruit.remove(&turn) {
+                    let group = if stale {
+                        format!("{} · older scouts (hidden)", game.mode)
+                    } else {
+                        game.mode.clone()
+                    };
+                    r.recruit
+                        .entry(group)
+                        .or_default()
+                        .observe(&key, turn, odds, result);
+                    if let Some(alt) = stress
+                        && alt[0] + alt[2] > 0
+                        && odds[0] + odds[2] > 0
+                    {
+                        r.projected
+                            .entry(game.mode.clone())
+                            .or_default()
+                            .observe(&key, turn, alt, result);
+                        r.paired
+                            .entry(game.mode.clone())
+                            .or_default()
+                            .observe(&key, turn, odds, result);
+                    }
+                }
+            }
             if game.mode == "duos" {
                 for (turn, result) in game.tape.fights {
                     if let Some(odds) = forecasts.remove(&turn) {
@@ -430,6 +489,7 @@ fn scan(path: &Path, cat: &Catalog, r: &mut Report, times: &mut Vec<u128>) -> Re
                 }
             }
             forecasts.clear();
+            recruit.clear();
         }
     }
     for (game, turn) in local.difference(&full) {
@@ -512,6 +572,8 @@ mod calibration_tests {
         c.observe("test", 3, [45, 50, 5], "Loss");
         c.observe("test", 4, [50, 0, 50], "Win");
         assert_eq!((c.rounds, c.wins, c.surprises.len()), (2, 1, 1));
+        assert_eq!(c.bins[4], (0, 1));
+        assert_eq!(c.bins[2], (1, 1));
         assert!((c.expected - 1.4).abs() < 1e-9);
         assert!(c.summary().contains("0.530"));
     }

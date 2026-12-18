@@ -78,6 +78,14 @@ pub struct State {
     pub armor: i32,
     pub tavern_tier: i32,
     pub tavern_upgrade_cost: Option<i32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub available_tribes: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub observed_tribes: Vec<String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub stat_growth: std::collections::BTreeMap<i32, i64>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub scouted_copies: std::collections::BTreeMap<String, i32>,
     pub free_refreshes: i32,
     pub refresh_cost: Option<i32>,
     pub hero: Option<String>,

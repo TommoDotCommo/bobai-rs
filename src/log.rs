@@ -81,6 +81,8 @@ pub struct Parser {
     blocked: HashSet<i32>,
     source: i32,
     targets: HashMap<i32, Vec<i32>>,
+    shop_tribes: std::collections::BTreeSet<String>,
+    recruit_boards: BTreeMap<i32, Vec<Card>>,
     pub scouted: HashMap<i32, Seen>,
     pub prior: HashMap<i32, Seen>,
     pub ally: Option<Seen>,
@@ -184,33 +186,39 @@ impl Parser {
             }
             "DebugPrintOptions" => self.option(msg),
             "SendOption" => {
-                if self.recording
-                    && let Some(s) = self.snapshot(cat).filter(|s| s.phase == "recruit")
-                {
-                    let n = int(field(msg, "selectedOption="));
-                    let t = int(field(msg, "selectedTarget="));
-                    let (id, key) = self.options.get(&n).cloned().unwrap_or_default();
-                    let (kind, played, target) = match key.as_str() {
-                        k if k.contains("DragBuy") => ("BUY", t, 0),
-                        k if k.contains("DragSell") && s.board.iter().any(|c| c.entity_id == t) => {
-                            ("SELL", t, 0)
-                        }
-                        k if k.contains("DragSell") => ("UNKNOWN", t, 0),
-                        k if k.contains("Reroll_Button") => ("ROLL", 0, 0),
-                        k if k.contains("TechUp") => ("LEVEL", 0, 0),
-                        k if k.contains("LockAll_Button") => ("FREEZE", 0, 0),
-                        _ if s.hand.iter().any(|c| c.entity_id == id) => ("PLAY", id, t),
-                        _ if s.shop.iter().any(|c| c.entity_id == id) => ("BUY", id, 0),
-                        _ if s.hero_power.as_ref().is_some_and(|c| c.entity_id == id) => {
-                            ("POWER", id, t)
-                        }
-                        _ if s.board.iter().any(|c| c.entity_id == id) => ("BOARD", id, t),
-                        _ => ("UNKNOWN", id, t),
-                    };
-                    let mut step = crate::coach::Step::new(s, self, cat, kind, played, target);
-                    step.time = timestamp();
-                    step.position = int(field(msg, "selectedPosition="));
-                    self.tape.steps.push(step);
+                if let Some(s) = self.snapshot(cat).filter(|s| s.phase == "recruit") {
+                    self.shop_tribes.extend(s.observed_tribes.iter().cloned());
+                    self.recruit_boards
+                        .entry(s.turn)
+                        .or_insert_with(|| s.board.clone());
+                    if self.recording {
+                        let n = int(field(msg, "selectedOption="));
+                        let t = int(field(msg, "selectedTarget="));
+                        let (id, key) = self.options.get(&n).cloned().unwrap_or_default();
+                        let (kind, played, target) = match key.as_str() {
+                            k if k.contains("DragBuy") => ("BUY", t, 0),
+                            k if k.contains("DragSell")
+                                && s.board.iter().any(|c| c.entity_id == t) =>
+                            {
+                                ("SELL", t, 0)
+                            }
+                            k if k.contains("DragSell") => ("UNKNOWN", t, 0),
+                            k if k.contains("Reroll_Button") => ("ROLL", 0, 0),
+                            k if k.contains("TechUp") => ("LEVEL", 0, 0),
+                            k if k.contains("LockAll_Button") => ("FREEZE", 0, 0),
+                            _ if s.hand.iter().any(|c| c.entity_id == id) => ("PLAY", id, t),
+                            _ if s.shop.iter().any(|c| c.entity_id == id) => ("BUY", id, 0),
+                            _ if s.hero_power.as_ref().is_some_and(|c| c.entity_id == id) => {
+                                ("POWER", id, t)
+                            }
+                            _ if s.board.iter().any(|c| c.entity_id == id) => ("BOARD", id, t),
+                            _ => ("UNKNOWN", id, t),
+                        };
+                        let mut step = crate::coach::Step::new(s, self, cat, kind, played, target);
+                        step.time = timestamp();
+                        step.position = int(field(msg, "selectedPosition="));
+                        self.tape.steps.push(step);
+                    }
                 }
                 self.ready = false;
             }
@@ -865,6 +873,53 @@ impl Parser {
         if s.phase == "recruit" && !s.valid() {
             s.phase = "unknown".into();
             s.shop.clear()
+        }
+        if s.phase == "recruit" {
+            let mut tribes = self.shop_tribes.clone();
+            for c in s.shop.iter().filter(|c| c.minion()) {
+                if let Some(d) = cat
+                    .description(c)
+                    .filter(|d| d.is_pool_minion && d.tribes.len() == 1 && d.tribes[0] != "ALL")
+                {
+                    tribes.insert(d.tribes[0].clone());
+                }
+            }
+            s.observed_tribes = tribes.into_iter().collect();
+            if let Some(past) = self.recruit_boards.get(&(s.turn - 1)) {
+                let current = self.recruit_boards.get(&s.turn).unwrap_or(&s.board);
+                for c in current {
+                    if let Some(old) = past.iter().find(|o| {
+                        o.entity_id == c.entity_id && o.card_id == c.card_id && o.golden == c.golden
+                    }) {
+                        let gain = i64::from(c.attack) + i64::from(c.health)
+                            - i64::from(old.attack)
+                            - i64::from(old.health);
+                        if gain > 0 {
+                            s.stat_growth.insert(c.entity_id, gain);
+                        }
+                    }
+                }
+            }
+            let dead: HashSet<_> = self
+                .lobby(cat)
+                .into_iter()
+                .filter(|x| x.4 == 0)
+                .map(|x| x.1)
+                .collect();
+            for (id, seen) in self
+                .scouted
+                .iter()
+                .map(|(&id, b)| (id, b))
+                .chain(self.ally.as_ref().map(|b| (s.partner, b)))
+            {
+                if dead.contains(&id) || !(1..=2).contains(&(s.turn - seen.turn)) {
+                    continue;
+                }
+                for c in &seen.board {
+                    *s.scouted_copies.entry(c.name.clone()).or_default() +=
+                        if c.golden { 3 } else { 1 };
+                }
+            }
         }
         Some(s)
     }

@@ -116,7 +116,7 @@ fn run_app() -> Result<()> {
     );
     if matches!(cmd, "--help" | "help" | "-h") {
         println!(
-            "bobai check | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
+            "bobai check | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
         );
         return Ok(());
     }
@@ -152,6 +152,29 @@ fn run_app() -> Result<()> {
         "centre" => windows::centre::open(cat, &root, logs)?,
         #[cfg(windows)]
         "wait-game" => windows::run(cat, logs, &root)?,
+        "recheck" => {
+            let games = bobai::history::History::open(&root)?.recordings()?;
+            let mut counts = std::collections::BTreeMap::new();
+            let mut checked = 0;
+            let mut skipped = 0;
+            let mut flags = 0;
+            for (_, tape) in &games {
+                for step in &tape.steps {
+                    let plan = step.reconsider(&cat);
+                    if let Some(a) = plan.first() {
+                        *counts.entry(a.kind).or_insert(0usize) += 1;
+                        flags += bobai::validation::check_plan(&step.state, &cat, &plan)?.len();
+                        checked += 1;
+                    } else {
+                        skipped += 1;
+                    }
+                }
+            }
+            println!(
+                "{} saved games · {checked} plans · {skipped} skipped · {flags} flags · {counts:?}",
+                games.len()
+            );
+        }
         "coach" => {
             let games = bobai::history::History::open(&root)?.recordings()?;
             for (i, (name, tape)) in games.iter().enumerate() {
@@ -230,6 +253,9 @@ fn run_app() -> Result<()> {
                 let report = bobai::validation::run(&root, &paths, &cat, cmd == "baseline")?;
                 println!("{}", report.summary());
                 println!("{}", report.calibration.summary());
+                for (mode, c) in &report.recruit {
+                    println!("Recruit {mode} · {}", c.summary());
+                }
                 ensure!(
                     report.errors.is_empty(),
                     "Plan validation failed. See validation.json"

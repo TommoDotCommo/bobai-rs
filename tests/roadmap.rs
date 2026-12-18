@@ -93,7 +93,10 @@ fn roll_catalog_filters_tiers() {
     };
     let mut s = recruit();
     s.shop = vec![creature("extra", 1, 2); 2];
-    assert_eq!(planner::roll_odds(&s, &cat, &b), Some((1, 75.)));
+    // 16 tier-one copies vs 12 tier-three copies. Two slots drawn without replacement.
+    let (targets, p) = planner::roll_odds(&s, &cat, &b).unwrap();
+    assert_eq!(targets, 1);
+    assert!((p - 100. * (1. - 12. / 28. * 11. / 27.)).abs() < 1e-8);
     s.hand.push(creature("engine", 1, 1));
     assert_eq!(planner::roll_odds(&s, &cat, &b), None);
     s.hand.clear();

@@ -29,6 +29,7 @@ pub struct Step {
     pub action: String,
     pub played: i32,
     pub target: i32,
+    pub comparison: crate::decision::Comparison,
     pub suggested: String,
     pub detail: String,
     pub recommended: i32,
@@ -65,6 +66,7 @@ impl Step {
             action: action.into(),
             played,
             target,
+            comparison: suggestion.comparison,
             suggested: suggestion.text,
             detail: suggestion.detail,
             recommended: suggestion.target_entity_id,
@@ -72,6 +74,15 @@ impl Step {
             aim: suggestion.effect_target_entity_id,
             ally: partner.seen.map(|x| x.board.clone()).unwrap_or_default(),
         }
+    }
+    pub fn reconsider(&self, cat: &Catalog) -> Vec<crate::planner::Action> {
+        let ally = self.ally_turn.map(|turn| crate::log::Seen {
+            turn,
+            board: self.ally.clone(),
+            ..Default::default()
+        });
+        let partner = Partner::new(&self.state, cat, ally.as_ref(), None);
+        planner::advise(&self.state, cat, None, &partner, &mut vec![])
     }
     pub fn matched_refresh(&self) -> bool {
         self.action == "ROLL" && self.agrees() == Some(true)
@@ -197,7 +208,7 @@ fn train(rows: &[Row]) -> [f64; N] {
     }
     w
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Model {
     pub n: usize,
     pub tested: usize,

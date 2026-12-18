@@ -20,6 +20,9 @@ fn behind(ours: i64, rivals: i64) -> bool {
 
 #[derive(Default, Clone, Serialize)]
 pub struct Profile {
+    #[serde(skip)]
+    pub models: [crate::coach::Model; 2],
+    pub habits: crate::decision::Habits,
     pub games: usize,
     pub losses: usize,
     pub wins: usize,
@@ -28,8 +31,12 @@ pub struct Profile {
 }
 impl Profile {
     pub fn learn(records: &[(String, Tape)]) -> Self {
-        let mut profile = Self::default();
+        let mut profile = Self {
+            models: ["duos", "solo"].map(|m| crate::coach::Model::fit(records, m)),
+            ..Default::default()
+        };
         for (game, (_, t)) in records.iter().enumerate() {
+            profile.habits.learn(t);
             let mut found = false;
             for (&turn, b) in t.teams.range(9..).rev() {
                 if b.iter().any(|v| v.board.is_empty() || v.turn != turn) {
@@ -131,6 +138,11 @@ impl Profile {
         Some(line)
     }
     pub fn apply(&self, v: &mut View, s: &State, p: &crate::log::Parser) {
+        if v.plan.first().is_some_and(|a| a.kind == "ROLL")
+            && let Some(msg) = self.habits.hint(s)
+        {
+            v.advice.detail += &format!(" · {msg}");
+        }
         if let (Some(ally), Some(a), Some(b)) = (
             &p.ally,
             p.scouted.get(&s.next),

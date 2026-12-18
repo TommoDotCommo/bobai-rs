@@ -5,7 +5,7 @@ mod tavern;
 #[path = "centre_ui.rs"]
 mod widgets;
 use bobai::{
-    coach::{Model, Tape},
+    coach::Tape,
     history::{Finish, History},
 };
 use eframe::egui::{self, Color32 as Color, RichText as Text, Ui as Panel, vec2};
@@ -400,7 +400,6 @@ struct Desk {
     art: Art,
     games: Vec<Finish>,
     records: Vec<(String, Tape)>,
-    models: [Model; 2],
     page: usize,
     game: usize,
     step: usize,
@@ -428,7 +427,6 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
     let db = History::open(root)?;
     let games = db.recent()?;
     let records = db.recordings()?;
-    let models = ["duos", "solo"].map(|mode| Model::fit(&records, mode));
     let profile = bobai::endgame::Profile::learn(&records);
     let mut live_profile = profile.clone();
     let (tx, live) = mpsc::sync_channel(1);
@@ -491,7 +489,13 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
                 } else {
                     tail.parser.snapshot(&worker)
                 };
-                let mut v = view(&tail.parser, &worker, tail.idle, None);
+                let mut v = bobai::view::live_view(
+                    &tail.parser,
+                    &worker,
+                    tail.idle,
+                    None,
+                    Some(&live_profile),
+                );
                 if let Some(s) = &state {
                     live_profile.apply(&mut v, s, &tail.parser);
                 }
@@ -517,7 +521,6 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
         root: root.into(),
         games,
         records,
-        models,
         live,
         art,
         page: 0,
@@ -603,6 +606,28 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
     )
     .map_err(|e| anyhow::anyhow!(e.to_string()))
 }
+fn comparison(ui: &mut Panel, c: &bobai::decision::Comparison) {
+    if c.choices.is_empty() {
+        return;
+    }
+    ui.colored_label(
+        if c.confidence == "Close call" {
+            HONEY
+        } else {
+            AQUA
+        },
+        c.headline(),
+    );
+    ui.collapsing("Compare plans",|ui|{
+        ui.small("Points relative to the leading plan. Stats are the modeled change in attack + health before combat. Unknown effects and future shops can change the result.");
+        for x in &c.choices {
+            styled(ui,&x.text,18.,HONEY);
+            rich(ui,format!("{:+.1} pts   ·   {}g left   ·   {:+} stats",x.points,x.gold_left,x.board_delta));
+            if x.sequence.len()>1 {rich(ui,format!("Then {}",x.sequence[1..].join(" / ")));}
+            rich(ui,&x.reason);
+        }
+    });
+}
 impl Desk {
     fn reload(&mut self) -> Result<()> {
         let db = History::open(&self.root)?;
@@ -612,7 +637,6 @@ impl Desk {
         self.show_move = false;
         self.profile = bobai::endgame::Profile::learn(&self.records);
         self.lab = Lab::default();
-        self.models = ["duos", "solo"].map(|m| Model::fit(&self.records, m));
         self.step = 0;
         self.game = 0;
         self.art.textures.clear();
@@ -904,6 +928,18 @@ impl Desk {
                 row("ADVICE", &step.suggested, HONEY, false);
             }
             rich(ui, &step.detail);
+            comparison(ui, &step.comparison);
+            if step.comparison.choices.is_empty() && s.phase == "recruit" {
+                ui.collapsing("Re-evaluate with current planner",|ui|{
+                    ui.small("Uses the saved state and partner board. Historical opponent scouting and personal adjustments are unavailable.");
+                    let id=ui.id().with((&self.records[self.game].0,self.step));
+                    let line=ui.data_mut(|d| d.get_temp::<Vec<bobai::planner::Action>>(id)).unwrap_or_else(||{
+                        let plan=step.reconsider(&self.cat);
+                        ui.data_mut(|d|d.insert_temp(id,plan.clone())); plan
+                    });
+                    if let Some(a)=line.first(){styled(ui,&a.text,18.,HONEY);rich(ui,&a.detail);comparison(ui,&a.comparison);}
+                });
+            }
             if step.action == "ROLL" {
                 let budget = bobai::economy::Budget::new(s);
                 let hint = budget.hint();
@@ -1507,6 +1543,36 @@ impl Desk {
             }
         });
         box_ui(ui, |ui| {
+            tag(ui, "BEFORE COMBAT");
+            ui.small("Reconstructed at the last recruit decision. Older scouts are tracked separately. Ties excluded. Smaller Brier error is better.");
+            if r.recruit.is_empty() {
+                ui.label("No qualifying pre-combat forecasts yet.");
+            }
+            for (mode, c) in &r.recruit {
+                rich(ui, format!("{mode} · {}", c.summary()));
+                if c.rounds < 50 {
+                    ui.small("Small sample · treat these results as preliminary.");
+                }
+                for (i, (wins, n)) in c.bins.iter().enumerate().filter(|(_, x)| x.1 > 0) {
+                    ui.label(format!(
+                        "{}–{}% forecast   ·   {wins}/{n} wins",
+                        i * 20,
+                        i * 20 + 20
+                    ));
+                }
+                if let Some((a, b)) = r.projected.get(mode).zip(r.paired.get(mode))
+                    && a.rounds > 0
+                {
+                    ui.label(format!(
+                        "Same {} fights · projected growth {:.3} vs unchanged scout {:.3}",
+                        a.rounds,
+                        a.squared_error / a.rounds as f64,
+                        b.squared_error / b.rounds as f64
+                    ));
+                }
+            }
+        });
+        box_ui(ui, |ui| {
             tag(ui, "DUOS COMBAT COVERAGE");
             if r.duos > 0 {
                 heading(
@@ -1737,9 +1803,25 @@ impl Desk {
             styled(ui, info, 15., HONEY);
         }
         ui.separator();
+        tag(ui, "PERSONAL REFRESH HISTORY");
+        ui.small("Next recorded shop action after a paid refresh, before leveling, freezing or refreshing again. Unobserved follow-ups excluded.");
+        for (mode, groups) in ["Duos", "Solo"]
+            .into_iter()
+            .zip(self.profile.habits.samples)
+        {
+            for (label, (buys, n)) in ["Other refreshes", "Dropped below buy price"]
+                .into_iter()
+                .zip(groups)
+            {
+                if n > 0 {
+                    rich(ui, format!("{mode} · {label} · bought next {buys}/{n}"));
+                }
+            }
+        }
+        ui.separator();
         tag(ui, "PERSONAL WIN MODEL");
         ui.label("Trained locally on the last recorded recruit decision of each resolved turn. Each test game uses only earlier games. Lower prediction error is better.");
-        for (mode, m) in ["Duos", "Solo"].into_iter().zip(&self.models) {
+        for (mode, m) in ["Duos", "Solo"].into_iter().zip(&self.profile.models) {
             box_ui(ui, |ui| {
                 tag(ui, mode.to_uppercase());
                 metrics(
@@ -1763,7 +1845,7 @@ impl Desk {
                 } else if m.error >= m.baseline {
                     "Hidden · did not beat baseline"
                 } else {
-                    "Available in Live game"
+                    "Active · breaks close calls by up to 0.45 planner points"
                 });
             });
         }
@@ -1911,14 +1993,16 @@ impl eframe::App for Desk {
                                     resources(ui,s);
                                     styled(ui,&v.advice.name,23.,HONEY);
                                     rich(ui,&v.advice.detail);
+                                    if let Some(a)=v.plan.first(){comparison(ui,&a.comparison);}
                                     for (i,a) in v.plan.iter().enumerate().take(3).skip(1){
                                         styled(ui,format!("{}    {}",i+1,a.text),18.,AQUA);
                                     }
                                     if let Some((_,hint))=v.focus_hint(){styled(ui,hint,16.,HONEY);}
                                 });
-                                if let Some(odds)=v.odds{
+                                if v.stale_odds && v.odds.is_some(){
+                                    ui.colored_label(HONEY,"Odds hidden · scouting is over two turns old");
+                                }else if let Some(odds)=v.odds{
                                     box_ui(ui,|ui|{
-                                        if v.stale_odds{ui.colored_label(HONEY,"Older scouting · boards may have changed");}
                                         rich(ui,format!("Estimate · {}",v.matchup));
                                         metrics(ui,&[("Win",format!("{}%",odds[0])),("Tie",format!("{}%",odds[1])),("Loss",format!("{}%",odds[2]))]);
                                     });
@@ -1937,7 +2021,7 @@ impl eframe::App for Desk {
                                     rich(ui,pace).on_hover_text("Compared with the last logged recruit decision in each prior game. Raw stats exclude effects and partner boards.");
                                 }
                                 if let Some(p) =
-                                    self.models[usize::from(s.mode != "duos")].estimate(s)
+                                    self.profile.models[usize::from(s.mode != "duos")].estimate(s)
                                 {
                                     rich(ui,format!(
                                         "Historical board model · {:.0}% win estimate",

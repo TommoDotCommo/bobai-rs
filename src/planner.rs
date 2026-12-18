@@ -6,6 +6,8 @@ use std::collections::HashSet;
 #[serde(rename_all = "camelCase")]
 pub struct Action {
     #[serde(rename = "type")]
+    #[serde(skip)]
+    pub comparison: crate::decision::Comparison,
     pub kind: &'static str,
     #[serde(skip)]
     pub income: [i32; 2],
@@ -395,7 +397,8 @@ impl Line {
             .into_iter()
             .map(|v| v.1)
             .fold(0., f64::max);
-        self.score = score + self.bonus + future - self.actions.len() as f64 * 0.05;
+        self.score = score + self.bonus + future + crate::decision::scaling(s, cat).1
+            - self.actions.len() as f64 * 0.05;
     }
 }
 pub fn forecast(s: &State) -> (String, f64) {
@@ -475,6 +478,9 @@ fn routes(s: &State, actions: &[Action], render: bool) -> Vec<(String, f64, i32)
 }
 /// Use the actual planned minion plays and sales, leaving unknown reveals unresolved.
 pub fn planned_routes(s: &State, plan: &[Action]) -> Vec<(String, String)> {
+    projected_routes(s, plan, &Catalog::default())
+}
+pub fn projected_routes(s: &State, plan: &[Action], cat: &Catalog) -> Vec<(String, String)> {
     let mut next = s.clone();
     for a in plan {
         for (bonus, gain) in next.income_bonus.iter_mut().zip(a.income) {
@@ -494,6 +500,7 @@ pub fn planned_routes(s: &State, plan: &[Action]) -> Vec<(String, String)> {
             _ => {}
         }
     }
+    let (cores, growth) = crate::decision::scaling(&next, cat);
     let mut choices = routes(&next, plan, true);
     choices.sort_by(|a, b| b.1.total_cmp(&a.1));
     choices
@@ -503,6 +510,20 @@ pub fn planned_routes(s: &State, plan: &[Action]) -> Vec<(String, String)> {
                 format!("Stay at Tier {}", next.tavern_tier)
             } else {
                 format!("Level on T{}", next.turn + level)
+            };
+            let detail = if growth > 0. {
+                format!("{detail} · {cores} engines · +{growth:.1} scaling points over two turns")
+            } else {
+                detail
+            };
+            let gain = crate::decision::retained_gain(&next);
+            let detail = if gain > 0 {
+                format!(
+                    "{detail} · if retained buffs repeat +{gain} stats next turn, +{} over two",
+                    2 * gain
+                )
+            } else {
+                detail
             };
             (label, detail)
         })
@@ -1017,6 +1038,45 @@ fn expand(
         x.state.tavern_upgrade_cost = None;
         out.push(x)
     }
+    // A sale may fund a specific immediate upgrade. Keep all three actions
+    // atomic so a beam cutoff can never recommend an unpaired sale.
+    if s.hand.len() < 10 && !line.actions.iter().any(|a| a.kind == "SELL") {
+        let build = fit(&s.board, cat).map(|x| x.0);
+        let cheapest = s
+            .board
+            .iter()
+            .filter(|c| {
+                sale_guard(s, c, build).is_none()
+                    && !line
+                        .actions
+                        .iter()
+                        .any(|a| a.target_entity_id == c.entity_id)
+            })
+            .min_by(|a, b| value(a, &s.board, cat).total_cmp(&value(b, &s.board, cat)));
+        if let Some(old) = cheapest {
+            for card in s.shop.iter().filter(|c| {
+                c.minion()
+                    && c.cost == s.gold + 1
+                    && c.cost < 100
+                    && s.copies(c) < 2
+                    && value(c, &s.board, cat) > value(old, &s.board, cat) + 2.
+            }) {
+                let mut sell = action("SELL", old, -1);
+                sell.detail = format!("+1g to buy and play {} for {}g", card.name, card.cost);
+                let mut x = line.next(sell);
+                x.state.board.retain(|c| c.entity_id != old.entity_id);
+                x.state.shop.retain(|c| c.entity_id != card.entity_id);
+                x.state.gold -= card.cost;
+                x.state.board.push(card.clone());
+                x.actions.push(action("BUY", card, card.cost));
+                let mut play = action("PLAY", card, 0);
+                play.detail = "Fill the open slot".into();
+                x.actions.push(play);
+                x.stop = true;
+                out.push(x)
+            }
+        }
+    }
     if s.board.len() == 7
         && s.hand.iter().any(Card::minion)
         && !line.actions.iter().any(|a| a.kind == "SELL")
@@ -1047,6 +1107,7 @@ fn expand(
 }
 fn search(
     s: &State,
+    personal: Option<&crate::coach::Model>,
     cat: &Catalog,
     seen: Option<&crate::log::Seen>,
     partner: &Partner,
@@ -1117,6 +1178,85 @@ fn search(
         beam = next;
     }
     let mut lines: Vec<_> = best.into_values().collect();
+    let initial = base.score;
+    let build = fit(&s.board, cat).map(|x| x.0);
+    let pool = crate::decision::Pool::estimate(s, cat, build, true);
+    for line in &mut lines {
+        if let Some(level) = line.actions.iter().position(|a| a.kind == "LEVEL") {
+            let access = pool.newly_unlocked;
+            if let Some(ally) = partner.seen.filter(|a| s.turn - a.turn == 1 && a.tier > 0) {
+                if ally.tier >= s.tavern_tier && ally.board.len() < 5 && line.state.gold < 3 {
+                    line.score -= 1.5;
+                    line.actions[level].detail += " · partner still filling board";
+                } else if ally.board.len() >= 6 && ally.tier >= s.tavern_tier && !strategy.urgent {
+                    line.score += 0.75;
+                    line.actions[level].detail += " · partner has board coverage";
+                }
+            }
+            if access > 0 {
+                line.score += access.min(3) as f64 * if strategy.urgent { 0.25 } else { 1.5 };
+                line.actions[level].detail += &format!(" · unlocks {access} missing core targets");
+            }
+            if !strategy.urgent && s.board.len() >= 5 {
+                line.score += 1.5;
+            }
+        }
+    }
+    let price = refresh_price(s);
+    let budget = crate::economy::Budget::new(s);
+    let triple = s.shop.iter().any(|c| s.copies(c) >= 2);
+    let protected = s
+        .shop
+        .iter()
+        .any(|c| c.minion() && (c.ally_triple || build.is_some_and(|b| synergy(c, b) == 5)));
+    if !triple
+        && !protected
+        && price <= s.gold
+        && !s.shop.is_empty()
+        && !s.shop.iter().any(|c| c.frozen)
+        && s.hand.len() < 10
+        && (budget.remaining >= budget.reserve || price == 0)
+    {
+        let mut a = refresh(s);
+        let chance = pool.chance();
+        if pool.names > 0 {
+            a.detail += &format!(" · ~{:.0}% for a core or triple", chance * 100.);
+        }
+        let mut x = base.next(a);
+        // Terminal expected value. Do not search through an unknown shop.
+        let option = if budget.remaining >= budget.reserve {
+            1.25 + 7. * chance + 2.25 * pool.probability(pool.upgrades)
+        } else {
+            0.4
+        };
+        x.score = initial + option - price as f64 * 1.05;
+        lines.push(x);
+    }
+    if let Some(c) = s
+        .shop
+        .iter()
+        .filter(|c| {
+            !c.frozen
+                && c.minion()
+                && c.cost > s.gold
+                && c.cost < 100
+                && (s.copies(c) >= 2 || c.ally_triple || build.is_some_and(|b| synergy(c, b) == 5))
+        })
+        .max_by_key(|c| (s.copies(c) >= 2, c.ally_triple))
+    {
+        let mut a = action("FREEZE", c, 0);
+        let (reason, bonus) = if s.copies(c) >= 2 {
+            ("triple", 7.)
+        } else if c.ally_triple {
+            ("partner triple", 3.)
+        } else {
+            ("build engine", 2.5)
+        };
+        a.detail = format!("Hold shop for {reason} · {}g next purchase", c.cost);
+        let mut x = base.next(a);
+        x.score = initial + bonus;
+        lines.push(x);
+    }
     lines.push(base);
     lines.sort_by(|a, b| {
         b.score.total_cmp(&a.score).then_with(|| {
@@ -1214,7 +1354,69 @@ fn search(
         }
         lines.sort_by(|a, b| b.score.total_cmp(&a.score));
     }
+    // Local board strength only breaks close calls after out-of-sample validation.
+    if let Some(model) = personal
+        && let Some(before) = model.estimate(s)
+    {
+        let best = lines[0].score;
+        for line in &mut lines {
+            if best - line.score > 1.
+                || line.actions.is_empty()
+                || line.actions.iter().any(|a| a.kind == "PASS")
+            {
+                continue;
+            }
+            if let Some(after) = model.estimate(&line.state) {
+                let bonus = ((after - before) * 3.).clamp(-0.45, 0.45);
+                line.score += bonus;
+                if bonus.abs() >= 0.05 {
+                    line.actions[0].detail += &format!(" · local board model {bonus:+.2} pts");
+                }
+            }
+        }
+        lines.sort_by(|a, b| b.score.total_cmp(&a.score));
+    }
     let mut winner = lines.remove(0);
+    let ranked = std::iter::once(&winner)
+        .chain(lines.iter())
+        .filter(|x| !x.actions.is_empty())
+        .take(4)
+        .map(|line| {
+            let a = &line.actions[0];
+            crate::decision::OptionScore {
+                text: a.text.clone(),
+                reason: std::iter::once(a)
+                    .chain(
+                        line.actions
+                            .iter()
+                            .skip(1)
+                            .filter(|other| matches!(other.kind, "LEVEL" | "PASS")),
+                    )
+                    .map(|x| x.detail.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+                sequence: line.actions.iter().map(|a| a.text.clone()).collect(),
+                points: line.score - winner.score,
+                gold_left: line.state.gold,
+                board_delta: crate::decision::stats(&line.state.board)
+                    - crate::decision::stats(&s.board),
+            }
+        })
+        .collect::<Vec<_>>();
+    let passing = winner.actions.iter().any(|a| a.kind == "PASS");
+    if let Some(a) = winner.actions.first_mut() {
+        let confidence = match ranked.get(1) {
+            None => "Only scored line",
+            Some(alt) if alt.points > -1. => "Close call",
+            Some(_) if matches!(a.kind, "ROLL" | "FREEZE" | "PASS") || passing => "Conditional",
+            Some(alt) if alt.points <= -4. => "Clear lead",
+            _ => "Moderate lead",
+        };
+        a.comparison = crate::decision::Comparison {
+            confidence: confidence.into(),
+            choices: ranked,
+        };
+    }
     if let Some(first) = winner.actions.first()
         && first.kind == "PLAY"
         && s.get(first.target_entity_id).is_some_and(Card::minion)
@@ -1232,7 +1434,7 @@ fn search(
         alternatives.extend(
             lines
                 .into_iter()
-                .take_while(|x| !x.actions.is_empty())
+                .filter(|x| !x.actions.is_empty())
                 .take(2)
                 .map(|x| x.actions[0].clone()),
         );
@@ -1405,6 +1607,16 @@ pub fn advise(
     partner: &Partner,
     alternatives: &mut Vec<Action>,
 ) -> Vec<Action> {
+    advise_with_model(s, cat, seen, partner, alternatives, None)
+}
+pub fn advise_with_model(
+    s: &State,
+    cat: &Catalog,
+    seen: Option<&crate::log::Seen>,
+    partner: &Partner,
+    alternatives: &mut Vec<Action>,
+    personal: Option<&crate::coach::Model>,
+) -> Vec<Action> {
     alternatives.clear();
     if !s.choices.is_empty() {
         if let Some(offer) = ranked_offers(s, cat).first() {
@@ -1428,7 +1640,7 @@ pub fn advise(
     if s.phase != "recruit" || !s.valid() || s.hp() <= 0 || s.alternate || s.tavern_tier < 1 {
         return vec![];
     }
-    let moves = search(s, cat, seen, partner, alternatives);
+    let moves = search(s, personal, cat, seen, partner, alternatives);
     let power = power_option(s, cat, seen);
     if !moves.is_empty() {
         if let Some((a, priority)) = &power
@@ -1489,37 +1701,36 @@ pub fn advise(
     if let Some((a, _)) = power {
         return vec![a];
     }
-    let build = fit(&s.board, cat);
-    if let Some(c) = s
-        .shop
-        .iter()
-        .filter(|c| !c.frozen && c.cost > s.gold && c.cost < 100 && c.minion())
-        .max_by_key(|c| s.copies(c) * 10 + build.map_or(0, |(b, _)| synergy(c, b) as usize))
-        && (s.copies(c) >= 2 || build.is_some_and(|(b, _)| synergy(c, b) == 5))
+    if refresh_price(s) <= s.gold
+        && !s
+            .shop
+            .iter()
+            .any(|c| s.copies(c) >= 2 || c.ally_triple || c.frozen)
     {
-        return vec![action("FREEZE", c, c.cost)];
+        return vec![refresh(s)];
     }
-    let price = refresh_price(s);
-    let roll = price <= s.gold;
     vec![Action {
-        kind: if roll { "ROLL" } else { "END_TURN" },
-        text: if roll { "Refresh" } else { "Ready for combat" }.into(),
-        detail: if roll {
-            let budget = crate::economy::Budget::new(s);
-            let cost = if price == 0 {
-                "Free refresh".to_owned()
-            } else {
-                format!("{price}g refresh")
-            };
-            format!("{cost} · {}", budget.hint())
-        } else {
-            "Check positioning before combat".into()
-        },
-        cost: if roll { price } else { 0 },
+        kind: "END_TURN",
+        text: "Ready for combat".into(),
+        detail: "Check positioning before combat".into(),
         ..Default::default()
     }]
 }
-
+fn refresh(s: &State) -> Action {
+    let price = refresh_price(s);
+    let cost = if price == 0 {
+        "Free refresh".into()
+    } else {
+        format!("{price}g refresh")
+    };
+    Action {
+        kind: "ROLL",
+        text: "Refresh".into(),
+        detail: format!("{cost} · {}", crate::economy::Budget::new(s).hint()),
+        cost: price,
+        ..Default::default()
+    }
+}
 pub fn refresh_price(s: &State) -> i32 {
     if s.free_refreshes > 0 {
         return 0;
@@ -1555,26 +1766,8 @@ pub fn hero_tip(s: &State) -> Option<&'static str> {
         _ => None,
     }
 }
-/// Illustrative uniform catalog odds. The hidden shared pool is unavailable.
+/// Approximate weighted odds. The hidden shared pool is unavailable.
 pub fn roll_odds(s: &State, cat: &Catalog, b: &Build) -> Option<(usize, f64)> {
-    let mut pool = 0;
-    let mut hits = 0;
-    for d in cat
-        .cards
-        .values()
-        .filter(|d| d.is_pool_minion && (1..=s.tavern_tier).contains(&d.tier))
-    {
-        pool += 1;
-        if b.engines.contains(&d.name) && !s.owned().any(|c| c.name == d.name) {
-            hits += 1;
-        }
-    }
-    let slots = s.shop.iter().filter(|c| c.minion()).count();
-    if hits == 0 || slots == 0 {
-        return None;
-    }
-    Some((
-        hits,
-        100. * (1. - (1. - hits as f64 / pool as f64).powi(slots as i32)),
-    ))
+    let pool = crate::decision::Pool::estimate(s, cat, Some(b), false);
+    (pool.names > 0 && pool.slots > 0).then(|| (pool.names, pool.chance() * 100.))
 }

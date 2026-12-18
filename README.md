@@ -2,6 +2,22 @@
 
 A standalone Battlegrounds advisor for Solo and Duos. It reads Hearthstone Power.log and displays suggestions. It never sends game input. The Rust engine runs on Linux and Windows. The overlay runs on Windows so it can follow the game window directly.
 
+## Windows preview
+
+Download a Windows x64 ZIP from [Releases](https://github.com/TommoDotCommo/bobai-rs/releases). Extract both executables to the same folder and read START-HERE.md. Close both the tray process and Control Centre before replacing binaries between games.
+
+## Comparing decisions in v0.32
+
+**Overlay and Live game.** The ranked recruit search compares visible purchase, play, pass, sale and upgrade sequences. A sale can also fund a specific immediate buy and play when one gold short. Refresh and Freeze are terminal choices because the next shop is unknown. A targeted refresh needs a standard buy reserve or a free refresh. The planner can still spend spare gold on a fallback refresh. Freeze protects unaffordable triples and build engines. The advisor checks hero powers separately.
+
+**Compare plans.** The score gaps describe the best sequence found for each opening move. Gold and attack plus health changes cover the modeled sequence. The search stops at unknown reveals. Close calls are under one point apart. A clear lead needs at least four points. Conditional recommendations rely on a refresh, freeze or partner pass. Labels are relative to the searched moves. A single scored line provides no confidence comparison.
+
+**Two-turn outlook.** Builds compares upgrade routes and values engines with supporting pieces. The growth scenario tracks positive attack plus health changes between the first observed recruit decisions of consecutive turns for matching entity and card IDs. It drops sold pieces. Repeating buffs may overestimate one-off effects. Duos suggestions include the portal cost and use recent partner boards. Confirm partner intent, hand space and portal availability before passing.
+
+**Before combat.** Validation reconstructs the last eligible recruit forecast separately from replay simulations that know the opening boards. Live odds require scouts at most two turns old. Older estimates appear in their own validation group. Repeat scouting can produce a stress scenario when at least two thirds of the lineup remains. It spreads observed growth evenly across existing bodies, capped at one third of current total stats. The paired Brier scores compare both scenarios on the same decisive fights. Small samples cannot establish accuracy.
+
+**Local review.** New recordings retain up to four ranked opening lines. Re-evaluate older decisions with the current catalogue and saved partner board. Run `bobai.exe recheck` to check saved plans without needing the original logs. Missing scouting and manual settings can change the reconstruction. Data & learning counts the next observed buy, refresh, freeze or upgrade after a paid refresh within a turn. The personal hint requires eight observations in its mode and budget group.
+
 ## Launch from Ubuntu on WSL
 
 Close the previous BobAI overlay before starting. Enable Power logging in Hearthstone and use windowed or borderless mode.
@@ -104,7 +120,7 @@ Live game and Replay show a personal comparison after at least three earlier gam
 
 ## Refresh planning and review
 
-In Shop, open Gold budget to compare a refresh with leveling. The refresh count keeps enough gold for one standard minion (3g, or 2g for Millhouse). It includes known free refreshes and assumes the paid price stays fixed. Discounts, sales, hand space and triggered rewards may change what you can buy. Builds estimates the chance of finding a missing core card across that many refreshes using independent, uniform catalog draws. This ignores tribe exclusions and shared pool depletion.
+In Shop, open Gold budget to compare a refresh with leveling. The refresh count keeps enough gold for one standard minion (3g, or 2g for Millhouse). It includes known free refreshes and assumes the paid price stays fixed. Discounts, sales, hand space and triggered rewards may change what you can buy. Builds estimates missing core odds using illustrative tier weights of 16, 14, 12, 10, 8, 6 and 4. It deducts observed copies in hand, on board and on recent living scouts, counting golden minions as three. Draws within a refresh use sampling without replacement. Repeated refreshes assume the same pool. Explicit tribe lists constrain the catalogue. After four single tribes appear in the shop, unobserved tribes receive reduced weight. Off-tribe generation, hidden holdings, special lobbies and the actual patch distribution can change the odds.
 
 Overview links to the first refresh on the latest replay's highest spending turn. Replay shows buys, passes and estimated refresh spending. Below buy price jumps to the first refresh that crossed the standard buy threshold that turn. Expand Refresh history and triple opportunities to revisit a shop where you held two plain copies and could afford a third. These are review prompts based on logged selections. The coach command includes per-turn economy data with zero-based decision indices.
 
@@ -168,7 +184,7 @@ Use bobai.exe import to backfill available game logs, or supply a session folder
 
 The detailed table in the same SQLite file holds turn snapshots, visible cards, selected actions, effect targets, scouted partner boards, reconstructed recommendations and inferred combat results for completed matches. Only decisions seen in the log can be recovered. Some interactions appear as BOARD or UNKNOWN. Those actions are excluded from advice agreement. A recorded option does not prove the action resolved. The advisor reconstructs advice from the state at selection time using automatic partner inference. It cannot recover a previous engine's exact on-screen recommendation. Replay prefers enriched records with combat waves, decision timestamps and engine version when available. The legacy recordings table retains the original reconstructions.
 
-The personal model is a regularized logistic regression fitted separately by mode using the last observed recruit decision of each resolved turn. Prediction features include health, turn, tier, stats, keywords and board size. Test predictions for a match use only earlier matches. Unresolved fights are excluded. The Live game panel displays predictions only after at least 60 out-of-sample rounds and a lower Brier score than the prior win rate. Model predictions are separate from the planner. Use Reload history after new games to refit. All training stays local.
+The personal model is a regularized logistic regression fitted separately by mode using the last observed recruit decision of each resolved turn. Prediction features include health, turn, tier, stats, keywords and board size. Test predictions for a match use only earlier matches. Unresolved fights are excluded. The Live game panel displays predictions only after at least 60 out-of-sample rounds and a lower Brier score than the prior win rate. Once eligible, the live model can adjust lines within one point of the leader by at most 0.45 points based on projected board strength. Pass lines receive no adjustment. Replay reconstruction and validation omit personal adjustments to avoid using future results. Use Reload history after new games to refit. All training stays local.
 
 ## Linux CLI and tests
 

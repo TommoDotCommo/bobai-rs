@@ -61,6 +61,7 @@ pub struct View {
     pub advice: Row,
     pub notes: Vec<(String, String)>,
     pub matchup: String,
+    pub stress_odds: Option<[i32; 3]>,
     pub team_odds: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub passes: Vec<crate::replacement::PassTrial>,
@@ -76,9 +77,11 @@ impl View {
         if self.survival_warning {
             return self.notes.iter().find(|(k, _)| k == "RISK");
         }
-        ["TEAM", "ODDS", "CLEAVE", "VS", "ORDER", "POWER", "PLAN"]
-            .iter()
-            .find_map(|label| self.notes.iter().find(|(k, _)| k == label))
+        [
+            "GROWTH", "TEAM", "ODDS", "CLEAVE", "VS", "ORDER", "POWER", "ALLY", "DUOS", "PLAN",
+        ]
+        .iter()
+        .find_map(|label| self.notes.iter().find(|(k, _)| k == label))
     }
     fn note(&mut self, label: &str, value: impl Into<String>) {
         let v = value.into();
@@ -153,7 +156,7 @@ impl View {
             e.damage, e.lethal, e.samples
         );
         if !recent {
-            detail += " · Older scouting";
+            return;
         } else if s.turn >= 9 {
             if s.damage_cap > 0 && s.damage_cap < s.hp() {
                 detail += &format!(
@@ -338,6 +341,15 @@ pub fn board_meter(cards: &[Card], seen: Option<&Seen>) -> (String, Option<i32>)
 }
 
 pub fn view(p: &Parser, cat: &Catalog, idle: bool, manual: Option<usize>) -> View {
+    live_view(p, cat, idle, manual, None)
+}
+pub fn live_view(
+    p: &Parser,
+    cat: &Catalog,
+    idle: bool,
+    manual: Option<usize>,
+    profile: Option<&crate::endgame::Profile>,
+) -> View {
     let mut v = View::default();
     let mut runs = vec![];
     for mode in ["solo", "duos"] {
@@ -422,7 +434,7 @@ pub fn view(p: &Parser, cat: &Catalog, idle: bool, manual: Option<usize>) -> Vie
                 v.status += &format!("   ·   Level {c}g")
             }
             if s.free_refreshes > 0 {
-                v.status += &format!("   ·   {} free rolls", s.free_refreshes)
+                v.status += &format!("   ·   {} free refreshes", s.free_refreshes)
             }
         }
     }
@@ -457,7 +469,8 @@ pub fn view(p: &Parser, cat: &Catalog, idle: bool, manual: Option<usize>) -> Vie
         partner.rival = p.scouted.get(&s.next_partner)
     }
     let mut alternatives = vec![];
-    v.plan = advise(&s, cat, seen, &partner, &mut alternatives);
+    let model = profile.map(|prof| &prof.models[usize::from(s.mode == "solo")]);
+    v.plan = advise_with_model(&s, cat, seen, &partner, &mut alternatives, model);
     if s.phase == "recruit" && !s.alternate && s.choices.is_empty() {
         let b = crate::economy::Budget::new(&s);
         let mut rows = vec![row(
@@ -645,6 +658,17 @@ pub fn view(p: &Parser, cat: &Catalog, idle: bool, manual: Option<usize>) -> Vie
         }
         v.tabs[3].push(dash);
         recruit(&mut v, &s, cat, seen, &partner, manual);
+        if let Some(team) = crate::decision::team_plan(&s, &partner) {
+            v.note("ALLY", &team);
+            v.tabs[1].push(page(
+                "Partner coordination",
+                vec![row(
+                    team,
+                    "Last seen board. Confirm partner plans before passing.",
+                    "",
+                )],
+            ));
+        }
         shop_grades(&mut v, &s, cat);
         shop_outlook(&mut v, &s, cat, partner.build);
         if let (Some(ally), Some(enemy), Some(other)) = (partner.seen, seen, partner.rival)
@@ -658,6 +682,54 @@ pub fn view(p: &Parser, cat: &Catalog, idle: bool, manual: Option<usize>) -> Vie
                 ..Default::default()
             };
             v.team([&us, ally, enemy, other], cat, false, &s);
+        }
+        if !v.stale_odds
+            && v.odds.is_some()
+            && let Some(enemy) = seen
+        {
+            let projected = |id, now: &Seen| {
+                p.prior
+                    .get(&id)
+                    .and_then(|past| crate::decision::project(s.turn, past, now))
+            };
+            let strong = projected(s.next, enemy);
+            if s.mode == "solo" {
+                if let Some(next) = strong {
+                    v.stress_odds = Some(combat::solo_forecast(&s, &next, cat).odds);
+                }
+            } else if v.team_odds
+                && let (Some(ally), Some(other)) = (partner.seen, partner.rival)
+            {
+                let second = projected(s.next_partner, other);
+                if strong.is_some() || second.is_some() {
+                    let us = Seen {
+                        board: s.board.clone(),
+                        gems: s.gems,
+                        turn: s.turn,
+                        ..Default::default()
+                    };
+                    v.stress_odds = combat::team_forecast(
+                        [
+                            &us,
+                            ally,
+                            strong.as_ref().unwrap_or(enemy),
+                            second.as_ref().unwrap_or(other),
+                        ],
+                        cat,
+                        false,
+                        800,
+                        s.hp(),
+                        s.damage_cap,
+                    )
+                    .map(|x| x.odds);
+                }
+            }
+            if let Some([w, _, l]) = v.stress_odds {
+                v.note(
+                    "GROWTH",
+                    format!("If scouted growth continues · {w}% win · {l}% loss"),
+                );
+            }
         }
     }
     v
@@ -879,7 +951,7 @@ fn recruit(
             ),
         )
     }
-    let routes = planned_routes(s, &v.plan);
+    let routes = projected_routes(s, &v.plan, cat);
     if let Some((_, detail)) = routes.first() {
         v.note("AHEAD", detail);
     }
@@ -1325,18 +1397,18 @@ fn dashboard(s: &State, cat: &Catalog, partner: &Partner) -> Page {
             let cumulative = 100. * (1. - (1. - chance / 100.).powi(budget.rolls));
             let odds = if budget.rolls > 1 {
                 format!(
-                    "~{chance:.1}% per roll · ~{cumulative:.1}% in {} rolls",
+                    "~{chance:.1}% per refresh · ~{cumulative:.1}% in {} refreshes",
                     budget.rolls
                 )
             } else {
-                format!("~{chance:.1}% per roll")
+                format!("~{chance:.1}% per refresh")
             };
             rows.push(row(
                 format!(
                     "Refresh · {}g · {hits} missing core targets",
                     refresh_price(s)
                 ),
-                format!("{odds}. Equal catalog odds, ignoring lobby exclusions and depletion."),
+                format!("{odds} · {} target copies scouted. Estimated tier weights, hidden copies unknown.",crate::decision::Pool::estimate(s,cat,Some(b),false).held),
                 "",
             ));
         }
