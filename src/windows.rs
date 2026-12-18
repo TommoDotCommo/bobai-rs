@@ -31,6 +31,8 @@ use windows_sys::Win32::{
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
+const TRACKER_WIDTH: i32 = 352;
+const TAB_WIDTH: i32 = 51;
 const BG: u32 = 0x231910;
 const BAR: u32 = 0x37291b;
 const LIGHT: u32 = 0xf4ede6;
@@ -111,7 +113,7 @@ impl Surface {
             1,
             0,
             0,
-            4,
+            5,
             0,
             wide("Segoe UI").as_ptr(),
         );
@@ -364,69 +366,6 @@ impl Window {
     unsafe fn hide(&self) {
         ShowWindow(self.0, SW_HIDE);
     }
-    unsafe fn highlight(&self, x: i32, y: i32, w: i32, h: i32, target: Option<(i32, i32)>) {
-        let (tx, ty) = target.unwrap_or((x, y));
-        let left = (x - w / 2).min(tx - 24) - 4;
-        let top = (y - h / 2).min(ty - 24) - 4;
-        let width = (x + w / 2).max(tx + 24) - left + 5;
-        let height = (y + h / 2).max(ty + 24) - top + 5;
-        if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
-            self.hide();
-            return;
-        }
-        let surface = Surface::new(width, height);
-        let (cx, cy) = (x - left, y - top);
-        for dx in [-1, 1] {
-            for dy in [-1, 1] {
-                let x0 = cx + dx * w / 2;
-                let y0 = cy + dy * h / 2;
-                surface.fill(x0 - if dx == 1 { 18 } else { 0 }, y0, 20, 2, MINT);
-                surface.fill(x0, y0 - if dy == 1 { 18 } else { 0 }, 2, 20, MINT);
-            }
-        }
-        if target.is_some() {
-            let angle = ((ty - y) as f64).atan2((tx - x) as f64);
-            let point = |x: i32, y: i32, a: f64, r: f64| POINT {
-                x: x - left + (a.cos() * r) as i32,
-                y: y - top + (a.sin() * r) as i32,
-            };
-            let from = point(x, y, angle, 26.);
-            let to = point(tx, ty, angle, -25.);
-            let pen = CreatePen(PS_SOLID, 3, GOLD);
-            let prev = SelectObject(surface.dc, pen);
-            MoveToEx(surface.dc, from.x, from.y, null_mut());
-            LineTo(surface.dc, to.x, to.y);
-            for offset in [-0.55, 0.55] {
-                let end = point(to.x + left, to.y + top, angle + offset, -18.);
-                MoveToEx(surface.dc, to.x, to.y, null_mut());
-                LineTo(surface.dc, end.x, end.y);
-            }
-            SelectObject(surface.dc, prev);
-            DeleteObject(pen);
-        }
-        let pos = POINT { x: left, y: top };
-        let size = SIZE {
-            cx: width,
-            cy: height,
-        };
-        let origin = POINT { x: 0, y: 0 };
-        if UpdateLayeredWindow(
-            self.0,
-            null_mut(),
-            &pos,
-            &size,
-            surface.dc,
-            &origin,
-            BG,
-            null(),
-            ULW_COLORKEY,
-        ) != 0
-        {
-            ShowWindow(self.0, SW_SHOWNOACTIVATE);
-        } else {
-            self.hide()
-        }
-    }
     unsafe fn show(&self, s: &Surface, x: i32, y: i32, h: i32) {
         let pt = POINT { x, y };
         let size = SIZE { cx: s.width, cy: h };
@@ -516,7 +455,6 @@ struct Settings {
     outlook: bool,
     threats: bool,
     picks: bool,
-    guides: bool,
     rows: [[i32; 3]; 5],
 }
 impl Default for Settings {
@@ -539,7 +477,6 @@ impl Default for Settings {
             outlook: true,
             threats: true,
             picks: true,
-            guides: true,
             rows: [
                 [500, 367, 127],
                 [500, 686, 140],
@@ -654,7 +591,6 @@ struct Ui {
     tracker: Window,
     counter: Window,
     preview: Window,
-    guide: Window,
     badges: Vec<Window>,
     images: Images,
     tab: usize,
@@ -675,7 +611,6 @@ impl Ui {
             advisor: Window::new("Advice", true),
             tracker: Window::new("Panel", true),
             counter: Window::new("Counters", true),
-            guide: Window::new("Card guidance", true),
             preview: Window::new("Preview", true),
             badges: vec![],
             images,
@@ -700,7 +635,6 @@ impl Ui {
             &self.tracker,
             &self.counter,
             &self.preview,
-            &self.guide,
         ]
         .into_iter()
         .chain(&self.badges)
@@ -711,7 +645,7 @@ impl Ui {
     fn place(&mut self, r: &RECT) {
         for (pos, w, left) in [
             (&mut self.settings.advisor, 378, false),
-            (&mut self.settings.tracker, 316, true),
+            (&mut self.settings.tracker, TRACKER_WIDTH, true),
         ] {
             if pos[1] == -1
                 || pos[0] < r.left - 5
@@ -951,29 +885,29 @@ impl Ui {
         }
         let [x, y] = s.tracker;
         if s.enabled {
-            let header = Surface::new(316, 64);
-            header.fill(0, 0, 316, 32, BAR);
+            let header = Surface::new(TRACKER_WIDTH, 64);
+            header.fill(0, 0, TRACKER_WIDTH, 32, BAR);
             header.text(6, 6, 20, 14, DIM, true, "⠿");
             for (i, tab) in TABS.iter().enumerate() {
-                let left = 23 + i as i32 * 45;
+                let left = 22 + i as i32 * TAB_WIDTH;
                 if i == self.tab {
-                    header.fill(left - 2, 0, 45, 30, EDGE);
+                    header.fill(left, 0, TAB_WIDTH, 30, EDGE);
                 }
                 header.text(
-                    left,
+                    left + 4,
                     7,
-                    45,
+                    TAB_WIDTH - 4,
                     14,
                     if i == self.tab { MINT } else { LIGHT },
                     true,
                     tab,
                 );
                 if i == self.tab {
-                    header.fill(left, 30, 39, 2, MINT)
+                    header.fill(left, 30, TAB_WIDTH, 2, MINT)
                 }
             }
             header.text(
-                296,
+                333,
                 5,
                 20,
                 16,
@@ -986,13 +920,13 @@ impl Ui {
             let page = pages.get(self.index);
             if pages.len() > 1 {
                 header.text(9, 32, 20, 21, MINT, true, "‹");
-                header.text(296, 32, 20, 21, MINT, true, "›");
+                header.text(332, 32, 20, 21, MINT, true, "›");
             }
             header.text(
                 32,
                 39,
-                252,
-                14,
+                288,
+                15,
                 GOLD,
                 true,
                 page.map_or(TABS[self.tab], |p| &p.title),
@@ -1000,55 +934,105 @@ impl Ui {
             self.left
                 .show(&header, x, y, if s.folded { 32 } else { 64 });
             if !s.folded {
-                let panel = Surface::new(316, 3200);
+                let panel = Surface::new(TRACKER_WIDTH, 3200);
                 let first_hit = self.hits.len();
                 let mut yy = 0;
                 if let Some(page) = page {
                     for item in &page.rows {
                         let top = yy;
-                        panel.fill(10, yy, 296, 1, EDGE);
-                        yy += 6;
-                        let pic =
-                            s.images && panel.art(&mut self.images, &item.art, 10, yy, 44, 63);
-                        let left = if pic { 64 } else { 12 };
-                        yy += panel.text(
-                            left,
-                            yy,
-                            305 - left,
-                            16,
-                            if item.name.contains("Next") {
-                                MINT
-                            } else {
-                                LIGHT
-                            },
-                            true,
-                            &item.name,
-                        );
-                        yy += panel.text(left, yy, 305 - left, 15, DIM, false, &item.detail) + 6;
-                        if let Some((n, total)) = item.progress
-                            && total > 0
-                        {
-                            let width = 290 / total as i32;
-                            for i in 0..total {
-                                panel.fill(
-                                    12 + width * i as i32,
-                                    yy,
-                                    width - 3,
-                                    5,
-                                    if i < n { MINT } else { EDGE },
-                                )
+                        if let Some((n, _)) = item.progress {
+                            panel.fill(0, yy, TRACKER_WIDTH, 33, BAR);
+                            panel.text(
+                                15,
+                                yy + 7,
+                                320,
+                                14,
+                                MINT,
+                                true,
+                                if n == 0 {
+                                    "POSSIBLE BUILD"
+                                } else {
+                                    "ON YOUR BOARD"
+                                },
+                            );
+                            yy += 33;
+                            yy += panel.text(15, yy, 320, 24, GOLD, true, &item.name) + 3;
+                            let (reason, tactic) =
+                                item.detail.split_once('\n').unwrap_or((&item.detail, ""));
+                            yy += panel.text(15, yy, 322, 17, LIGHT, true, reason) + 5;
+                            yy += panel.text(15, yy, 322, 16, DIM, false, tactic) + 12;
+                            if page.rows.iter().any(|r| r.target.is_some()) {
+                                panel.text(15, yy, 320, 14, MINT, true, "CARDS TO LOOK FOR");
+                                yy += 25;
                             }
-                            yy += 12;
-                        }
-                        if pic {
-                            yy = yy.max(top + 75);
+                        } else {
+                            panel.fill(12, yy, TRACKER_WIDTH - 24, 1, EDGE);
+                            yy += 9;
+                            let pic =
+                                s.images && panel.art(&mut self.images, &item.art, 10, yy, 54, 78);
+                            let left = if pic { 74 } else { 15 };
+                            let width = TRACKER_WIDTH - left - 12;
+                            yy += panel.text(
+                                left,
+                                yy,
+                                width,
+                                18,
+                                if item.name.contains("Next") {
+                                    MINT
+                                } else {
+                                    LIGHT
+                                },
+                                true,
+                                &item.name,
+                            ) + 4;
+                            if let Some((tier, key, loc, live)) = &item.target {
+                                panel.fill(left, yy, 59, 22, 0x594032);
+                                panel.text(
+                                    left + 8,
+                                    yy + 1,
+                                    50,
+                                    15,
+                                    0xffc8dd,
+                                    true,
+                                    &format!("Tier {tier}"),
+                                );
+                                panel.text(
+                                    left + 70,
+                                    yy + 1,
+                                    145,
+                                    15,
+                                    if *key { GOLD } else { DIM },
+                                    true,
+                                    if *key { "Key card" } else { "Support" },
+                                );
+                                yy += 25;
+                                let live = *live;
+                                if live {
+                                    panel.fill(0, top, 4, 86, MINT);
+                                }
+                                yy += panel.text(
+                                    left,
+                                    yy,
+                                    width,
+                                    16,
+                                    if live { MINT } else { DIM },
+                                    live,
+                                    loc,
+                                );
+                            } else {
+                                yy += panel.text(left, yy, width, 16, DIM, false, &item.detail);
+                            }
+                            if pic {
+                                yy = yy.max(top + 87);
+                            }
+                            yy += 10;
                         }
                         if s.images && !item.art.is_empty() {
                             self.hits.push((
                                 RECT {
                                     left: x,
                                     top: y + 64 + top,
-                                    right: x + 316,
+                                    right: x + TRACKER_WIDTH,
                                     bottom: y + 64 + yy,
                                 },
                                 item.art.clone(),
@@ -1107,8 +1091,6 @@ impl Ui {
         } else {
             self.counter.hide()
         }
-        let mut source = None;
-        let mut target = None;
         let mut used = 0;
         let demo;
         let badges = if let Some(z) = self.align {
@@ -1137,6 +1119,18 @@ impl Ui {
                 continue;
             }
             let mut label = badge.label.as_str();
+            let simple = s.focus && !enemy && z < 2 && self.align.is_none();
+            if simple {
+                label = label.split(" · ").next().unwrap_or("");
+                if label.starts_with('#')
+                    || matches!(
+                        label,
+                        "" | "PAIR" | "ALLY PAIR" | "CORE" | "SUPPORT" | "SPLASH"
+                    )
+                {
+                    continue;
+                }
+            }
             if !s.extras {
                 if label.starts_with('#')
                     || matches!(
@@ -1154,12 +1148,13 @@ impl Ui {
             if s.focus && matches!(label, "CORE" | "SUPPORT") {
                 label = "";
             }
-            let note = if s.metrics && !enemy && (!s.focus || badge.note.contains("pp")) {
+            let note = if !simple && s.metrics && !enemy && (!s.focus || badge.note.contains("pp"))
+            {
                 badge.note.trim()
             } else {
                 ""
             };
-            let grade = badge.grade.filter(|_| s.grades);
+            let grade = badge.grade.filter(|_| s.grades && !simple);
             let info = badge.outlook.as_ref().filter(|_| s.outlook && !s.focus);
             if label.is_empty() && note.is_empty() && grade.is_none() && info.is_none() {
                 continue;
@@ -1171,37 +1166,10 @@ impl Ui {
                 s.rows[z]
             };
             let d = badge.slot as f64 - (badge.count as f64 + 1.) / 2.;
-            let step = if z == 2 {
-                (space as f64).min(610. / (badge.count as f64 - 1.).max(1.))
-            } else {
-                space as f64
-            };
+            let step = space as f64;
             let scale = (r.bottom - r.top).min((r.right - r.left) * 3 / 4) as f64 / 1000.;
             let x = r.left + (r.right - r.left) * cx / 1000 + (d * step * scale).round() as i32;
-            let y = r.top
-                + (r.bottom - r.top) * cy / 1000
-                + if z == 2 {
-                    (d * d * 2. * scale) as i32
-                } else {
-                    0
-                };
-            if s.guides && self.align.is_none() && !enemy {
-                if label == "TARGET" {
-                    target = Some((x, y))
-                } else if v
-                    .plan
-                    .first()
-                    .is_some_and(|a| a.target_entity_id > 0 && label.starts_with(a.kind))
-                    && source.is_none()
-                {
-                    source = Some((
-                        x,
-                        y,
-                        (step * scale * if shop { 0.94 } else { 0.85 }).clamp(46., 290.) as i32,
-                        (if shop { 166. } else { 150. } * scale).clamp(64., 390.) as i32,
-                    ));
-                }
-            }
+            let y = r.top + (r.bottom - r.top) * cy / 1000;
             let color = if enemy || matches!(label, "SELL" | "DISCARD" | "SPLASH") {
                 RED
             } else if label == "TARGET" || label == "FREEZE" {
@@ -1216,9 +1184,10 @@ impl Ui {
             let w = if label.is_empty() && note.is_empty() {
                 25
             } else {
-                (38 + label.chars().count() as i32 * if s.focus { 10 } else { 8 })
-                    .max(36 + note.len() as i32 * 6)
-                    .min(175)
+                (if simple { 16 } else { 38 }
+                    + label.chars().count() as i32 * if s.focus { 10 } else { 8 })
+                .max(36 + note.len() as i32 * 6)
+                .min(175)
             };
             let w = if let Some(info) = info {
                 let needed =
@@ -1229,9 +1198,9 @@ impl Ui {
             };
             let b = Surface::new(w, 104);
             let mut hh = 5 + b.text(
-                31,
+                if simple { 9 } else { 31 },
                 4,
-                w - 34,
+                w - if simple { 12 } else { 34 },
                 if s.focus { 15 } else { 13 },
                 color,
                 true,
@@ -1268,36 +1237,40 @@ impl Ui {
                 );
             }
             hh = (hh + 5).clamp(26, 104);
-            b.fill(0, 0, 25, hh, color);
-            if let Some(g) = grade {
-                hh = hh.max(40);
-                let tint = match g {
-                    'S' => GOLD,
-                    'A' => MINT,
-                    'B' => 0xffd5a0,
-                    'C' => DIM,
-                    _ => RED,
-                };
-                b.fill(0, 0, 25, hh - 22, color);
-                b.text(
-                    8,
-                    (hh - 22) / 2 - 9,
-                    17,
-                    14,
-                    BG,
-                    true,
-                    &badge.slot.to_string(),
-                );
-                b.fill(0, hh - 22, 25, 1, BG);
-                b.fill(0, hh - 21, 25, 21, tint);
-                b.text(7, hh - 21, 18, 16, BG, true, &g.to_string());
+            if simple {
+                b.fill(0, 0, 3, hh, color);
             } else {
-                b.text(6, hh / 2 - 9, 20, 14, BG, true, &badge.slot.to_string());
+                b.fill(0, 0, 25, hh, color);
+                if let Some(g) = grade {
+                    hh = hh.max(40);
+                    let tint = match g {
+                        'S' => GOLD,
+                        'A' => MINT,
+                        'B' => 0xffd5a0,
+                        'C' => DIM,
+                        _ => RED,
+                    };
+                    b.fill(0, 0, 25, hh - 22, color);
+                    b.text(
+                        8,
+                        (hh - 22) / 2 - 9,
+                        17,
+                        14,
+                        BG,
+                        true,
+                        &badge.slot.to_string(),
+                    );
+                    b.fill(0, hh - 22, 25, 1, BG);
+                    b.fill(0, hh - 21, 25, 21, tint);
+                    b.text(7, hh - 21, 18, 16, BG, true, &g.to_string());
+                } else {
+                    b.text(6, hh / 2 - 9, 20, 14, BG, true, &badge.slot.to_string());
+                }
             }
             if used == self.badges.len() {
                 self.badges.push(Window::new("Card marker", true))
             }
-            // Shop labels sit above the tier gem. The brackets frame the card.
+            // Shop labels sit above the tier gem.
             let top = if shop {
                 y - (93. * scale).round() as i32 - hh - 3
             } else {
@@ -1305,11 +1278,6 @@ impl Ui {
             };
             self.badges[used].show(&b, x - w / 2, top, hh);
             used += 1
-        }
-        if let Some((x, y, w, h)) = source {
-            self.guide.highlight(x, y, w, h, target)
-        } else {
-            self.guide.hide()
         }
         for w in &self.badges[used..] {
             w.hide()
@@ -1469,9 +1437,9 @@ impl Ui {
                 let i = menu(
                     win,
                     pt,
-                    &["Shop", "Board", "Hand", "Offers", "Heroes"].map(String::from),
+                    &["Shop", "Board", "Offers", "Heroes"].map(String::from),
                 );
-                self.align = i.checked_sub(1)
+                self.align = i.checked_sub(1).and_then(|j| [0, 1, 3, 4].get(j).copied())
             }
             _ if extra == 2 => {
                 let mut names = vec!["Automatic".to_string()];
@@ -1727,7 +1695,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                             if left && y >= 32 {
                                 if x < 30 {
                                     ui.index = (ui.index + n - 1) % n
-                                } else if x > 285 {
+                                } else if x > TRACKER_WIDTH - 31 {
                                     ui.index = (ui.index + 1) % n
                                 } else if n > 1 {
                                     let titles: Vec<_> =
@@ -1737,10 +1705,10 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                                         ui.index = choice - 1
                                     }
                                 }
-                            } else if left && x >= 292 {
+                            } else if left && x >= 22 + 6 * TAB_WIDTH {
                                 ui.settings.folded = !ui.settings.folded
                             } else if left && x >= 22 {
-                                ui.tab = (((x - 22) / 45) as usize).min(5);
+                                ui.tab = (((x - 22) / TAB_WIDTH) as usize).min(5);
                                 ui.index = 0;
                                 ui.settings.folded = false
                             } else if !left && x >= 340 {
@@ -1959,6 +1927,10 @@ unsafe fn preview(
             ui.tab = 3;
             ui.paint(&v, &rect, true);
             fs::copy(folder.join("Panel.png"), folder.join("Builds.png"))?;
+            fs::copy(
+                folder.join("BobAI Tracker.png"),
+                folder.join("BuildsHeader.png"),
+            )?;
             ui.tab = 1;
             if pass_preview {
                 ui.index = v.tabs[1]
@@ -1970,9 +1942,7 @@ unsafe fn preview(
             if pass_preview {
                 fs::copy(folder.join("Panel.png"), folder.join("KeepOrPass.png"))?;
             }
-            ui.guide
-                .highlight(x + 480, 680, 96, 134, Some((x + 610, 390)));
-            for win in [&ui.advisor, &ui.tracker, &ui.counter, &ui.guide]
+            for win in [&ui.advisor, &ui.tracker, &ui.counter]
                 .into_iter()
                 .chain(ui.badges.iter())
             {
@@ -1996,6 +1966,7 @@ unsafe fn preview(
             for (header, body, out) in [
                 ("BobAI Rust", "Advice", "Focus"),
                 ("BobAI Tracker", "Panel", "Tracker"),
+                ("BuildsHeader", "Builds", "BuildGuide"),
             ] {
                 let a = image::open(folder.join(format!("{header}.png")))?;
                 let b = image::open(folder.join(format!("{body}.png")))?;
@@ -2003,6 +1974,12 @@ unsafe fn preview(
                 image::imageops::replace(&mut preview, &a, 0, 0);
                 image::imageops::replace(&mut preview, &b, 0, a.height().into());
                 preview.save(folder.join(format!("{out}.png")))?;
+            }
+            if !ui.badges.is_empty() && IsWindowVisible(ui.badges[0].0) != 0 {
+                fs::copy(
+                    folder.join("Card marker.png"),
+                    folder.join("FocusBadge.png"),
+                )?;
             }
             ui.settings.focus = false;
             if let Ok(id) = env::var("BOBAI_PREVIEW_CARD") {

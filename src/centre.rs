@@ -1340,10 +1340,7 @@ impl Desk {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 236.), egui::Sense::hover());
         ui.painter().rect_filled(r, 10., SURFACE);
 
-        for (i, label) in ["Shop", "Board", "Hand", "Offers", "Heroes"]
-            .iter()
-            .enumerate()
-        {
+        for &(i, ref label) in &[(0, "Shop"), (1, "Board"), (3, "Offers"), (4, "Heroes")] {
             if (i < 3 && self.layout_zone != 0) || (i >= 3 && i != self.layout_zone + 2) {
                 continue;
             }
@@ -1377,7 +1374,7 @@ impl Desk {
             r.height() / (bounds.bottom - bounds.top).max(1) as f32,
         );
         for (i, (label, p, w)) in [
-            ("Tracker", &mut s.tracker, 316.),
+            ("Tracker", &mut s.tracker, super::TRACKER_WIDTH as f32),
             ("Advisor", &mut s.advisor, 378.),
         ]
         .into_iter()
@@ -1430,7 +1427,6 @@ impl Desk {
                     "CARDS",
                     vec![
                         ("Badges", &mut s.show),
-                        ("Highlights and arrows", &mut s.guides),
                         ("Pairs and passes", &mut s.extras),
                         ("Threats", &mut s.threats),
                         ("Offers", &mut s.picks),
@@ -1457,12 +1453,9 @@ impl Desk {
         });
         ui.collapsing("How to read the overlay",|ui|{ui.small("Focus keeps the next plays and one priority tip. Select Details on the advisor for all notes and card metrics.");ui.small("Now shows stats and keywords. Later shows potential growth. Solo grades reflect historical placements, not a guarantee.");});
         ui.collapsing("Fine-tune position and spacing", |ui| {
-            for (i, label) in ["Shop", "Board", "Hand", "Offers", "Heroes"]
-                .iter()
-                .enumerate()
-            {
+            for &(i, label) in &[(0, "Shop"), (1, "Board"), (3, "Offers"), (4, "Heroes")] {
                 ui.horizontal(|ui| {
-                    ui.label(*label);
+                    ui.label(label);
                     for (j, k) in ["x", "y", "spacing"].iter().enumerate() {
                         ui.add(
                             egui::DragValue::new(&mut s.rows[i][j])
