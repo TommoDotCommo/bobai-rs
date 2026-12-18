@@ -223,7 +223,7 @@ fn consecutive_boards_keep_damage_and_spent_shields() {
         combat::duos([&weak, &wall, &weak, &Seen::default()], &cat, false),
         None
     );
-    let unknown = team_board(card("Ghastcoiler", 1, 1));
+    let unknown = team_board(card("U'cha the Mighty", 1, 1));
     assert_eq!(
         combat::duos([&weak, &wall, &weak, &unknown], &cat, false),
         None

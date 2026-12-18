@@ -20,6 +20,14 @@ struct Unit<'a> {
     boar: bool,
     printed: u8,
     dragon: bool,
+    elemental: bool,
+    resilient: bool,
+    stealth: bool,
+    tribes: u16,
+    base_health: i32,
+    base_reborn: bool,
+    avenge: u8,
+    stored: u8,
     tier: i32,
     script: Option<(i32, i32)>,
     opened: bool,
@@ -29,9 +37,40 @@ struct Unit<'a> {
 }
 impl<'a> Unit<'a> {
     fn from(c: &'a Card, cat: &Catalog) -> Self {
-        let def = cat.cards.get(&c.card_id);
+        Self::from_fields(c, &c.name, cat.cards.get(&c.card_id))
+    }
+    fn from_fields(c: &Card, name: &'a str, def: Option<&Def>) -> Self {
         let mut u = Self {
-            name: &c.name,
+            name,
+            base_health: def.map_or(c.health, |d| d.health),
+            base_reborn: def.is_some_and(|d| d.has("REBORN")),
+            elemental: c.is("ELEMENTAL"),
+            resilient: c
+                .resilient
+                .unwrap_or_else(|| def.is_some_and(|d| d.has("KEYWORD_RESILIENT"))),
+            stealth: c
+                .stealth
+                .unwrap_or_else(|| def.is_some_and(|d| d.has("STEALTH"))),
+            tribes: [
+                "BEAST",
+                "DEMON",
+                "DRAGON",
+                "ELEMENTAL",
+                "MECHANICAL",
+                "MURLOC",
+                "NAGA",
+                "PIRATE",
+                "QUILBOAR",
+                "UNDEAD",
+                "ABERRATION",
+            ]
+            .iter()
+            .enumerate()
+            .fold(0, |bits, (i, t)| {
+                bits | ((c.is(t) || i == 4 && c.is("MECH")) as u16) << i
+            }),
+            avenge: 0,
+            stored: 0,
             script: c.script_stats,
             opened: c.after_opening,
             piper_hits: 0,
@@ -61,6 +100,8 @@ impl<'a> Unit<'a> {
             "WINDFURY",
             "VENOMOUS",
             "POISONOUS",
+            "KEYWORD_RESILIENT",
+            "STEALTH",
         ]
         .iter()
         .enumerate()
@@ -70,6 +111,36 @@ impl<'a> Unit<'a> {
             }
         }
         u
+    }
+    fn generated(d: &'a Def) -> Self {
+        let c = Card {
+            attack: d.attack,
+            health: d.health,
+            tier: d.tier,
+            tribes: d.tribes.clone(),
+            ..Default::default()
+        };
+        Self::from_fields(&c, &d.name, Some(d)).plain_copy()
+    }
+    fn plain_copy(self) -> Self {
+        let k = self.printed;
+        Self {
+            a: self.base,
+            h: self.base_health.max(1),
+            reborn: self.base_reborn,
+            rituals: 0,
+            piper_hits: 0,
+            avenge: 0,
+            stored: 0,
+            taunt: k & 1 != 0,
+            shield: k & 2 != 0,
+            wind: k & 4 != 0,
+            venom: k & 8 != 0,
+            poison: k & 16 != 0,
+            resilient: k & 32 != 0,
+            stealth: k & 64 != 0,
+            ..self
+        }
     }
     fn mult(self) -> i32 {
         if self.gold { 2 } else { 1 }
@@ -87,6 +158,16 @@ impl<'a> Unit<'a> {
             target.h -= self.a
         }
     }
+    fn strike(&mut self, target: &mut Self) -> i32 {
+        let attack = self.a;
+        if target.resilient {
+            self.a = attack / 2 + attack % 2;
+        }
+        let amount = self.a;
+        self.hit(target);
+        self.a = attack;
+        amount
+    }
     fn gem(&mut self, g: Gems, n: i32) {
         self.a += g.0 * n;
         self.h += g.1 * n
@@ -96,6 +177,9 @@ impl<'a> Unit<'a> {
 struct Side<'a> {
     units: Vec<Unit<'a>>,
     shredder: Vec<Unit<'a>>,
+    dead_mechs: Vec<Unit<'a>>,
+    salvaged: Vec<Unit<'a>>,
+    pools: Option<std::sync::Arc<[Vec<Unit<'a>>; 2]>>,
     g: Gems,
     automata: i32,
     cursor: usize,
@@ -103,12 +187,42 @@ struct Side<'a> {
     beasts: i32,
     undead: i32,
     whelp: Option<i32>,
+    partner_deity: i32,
     deaths: u32,
     pending: bool,
 }
 impl<'a> Side<'a> {
-    fn new(board: &'a [Card], cat: &Catalog, g: Gems) -> Self {
+    fn new(board: &'a [Card], cat: &'a Catalog, g: Gems) -> Self {
+        // Build a stable pool once per matchup, shared by every trial.
+        let pools = board
+            .iter()
+            .chain(board.iter().flat_map(|c| c.shredder_hand.iter().flatten()))
+            .any(|c| matches!(c.name.as_str(), "Ghastcoiler" | "Deathly Striker"))
+            .then(|| {
+                let mut defs: Vec<_> = cat
+                    .cards
+                    .values()
+                    .filter(|d| d.is_pool_minion && d.normal_db.is_none() && d.health > 0)
+                    .collect();
+                defs.sort_by_key(|d| &d.card_id);
+                let mut pools = [vec![], vec![]];
+                for d in defs {
+                    if d.has("DEATHRATTLE") && d.name != "Ghastcoiler" {
+                        pools[0].push(Unit::generated(d));
+                    }
+                    if d.tribes
+                        .iter()
+                        .any(|t| matches!(t.as_str(), "UNDEAD" | "ALL"))
+                    {
+                        pools[1].push(Unit::generated(d));
+                    }
+                }
+                std::sync::Arc::new(pools)
+            });
         Self {
+            pools,
+            dead_mechs: vec![],
+            salvaged: vec![],
             shredder: board
                 .iter()
                 .find_map(|c| c.shredder_hand.as_ref())
@@ -138,16 +252,29 @@ impl<'a> Side<'a> {
                 .max()
                 .unwrap_or(0),
             whelp: None,
+            partner_deity: 0,
             deaths: 0,
             pending: false,
         }
     }
-    fn from_seen(s: &'a crate::log::Seen, cat: &Catalog) -> Self {
+    fn from_seen(s: &'a crate::log::Seen, cat: &'a Catalog) -> Self {
         let mut side = Self::new(&s.board, cat, s.gems);
         side.whelp = s.whelp;
         side
     }
     fn casualty(&mut self, i: usize, c: Unit<'a>, rng: &mut StdRng) {
+        if c.mech && self.dead_mechs.len() < 4 {
+            self.dead_mechs.push(c.plain_copy());
+        }
+        for u in &mut self.units {
+            if u.name == "Deathly Striker" {
+                u.avenge += 1;
+                if u.avenge == 4 {
+                    u.avenge = 0;
+                    u.stored = (u.stored + u.mult() as u8).min(10);
+                }
+            }
+        }
         self.death(i, c, rng);
         let Some(size) = self.whelp else { return };
         self.deaths += 1;
@@ -190,7 +317,89 @@ impl<'a> Side<'a> {
         self.cursor = next;
         self.pending = self.units.iter().any(|u| u.rush);
     }
+    // Assign each body to at most one type. Resolve flexible dual-type
+    // and all-type cards after single-type minions.
+    fn type_targets(&self, rng: &mut StdRng) -> Vec<usize> {
+        use rand::seq::SliceRandom;
+        let mut ids: Vec<_> = (0..self.units.len()).collect();
+        ids.shuffle(rng);
+        ids.sort_by_key(|&i| self.units[i].tribes.count_ones());
+        let mut used = 0;
+        ids.retain(|&i| {
+            let free = self.units[i].tribes & !used;
+            if free == 0 {
+                return false;
+            }
+            used |= 1 << free.trailing_zeros();
+            true
+        });
+        ids
+    }
+    fn deity_buff(&mut self, a: i32, h: i32) {
+        for u in &mut self.units {
+            if matches!(u.name, "C'Thun" | "N'Zoth" | "Y'Shaarj") {
+                u.a += a;
+                u.h += h;
+            }
+        }
+    }
+    fn wrecker(&mut self, m: i32) {
+        self.deity_buff(4 * m, 4 * m);
+        self.partner_deity += 4 * m;
+    }
+    fn pass_deity_buff(&mut self, ally: &mut Self) {
+        let n = std::mem::take(&mut self.partner_deity);
+        if n > 0 {
+            ally.deity_buff(n, n);
+        }
+    }
+    fn copy_partner(&mut self, ally: &Self, rng: &mut StdRng) {
+        for u in self
+            .units
+            .iter_mut()
+            .filter(|u| u.name == "Sandy" && !u.opened)
+        {
+            let Some(hp) = ally.units.iter().map(|c| c.h).max() else {
+                continue;
+            };
+            let mut candidates = ally.units.iter().filter(|c| c.h == hp);
+            let n = candidates.clone().count();
+            let mut copy = *candidates.nth(rng.gen_range(0..n)).unwrap();
+            if u.gold && !copy.gold {
+                copy.gold = true;
+                copy.a += copy.base;
+                copy.h += copy.base_health;
+                copy.base *= 2;
+                copy.base_health *= 2;
+            }
+            copy.opened = true;
+            *u = copy;
+        }
+    }
     fn start(&mut self, rng: &mut StdRng) {
+        if let Some(index) = self
+            .units
+            .iter()
+            .position(|u| u.name == "Stitched Salvager" && !u.opened)
+        {
+            let gold = self.units[index].gold;
+            let mut victims = vec![];
+            for k in [index.checked_sub(1), gold.then_some(index + 1)]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(&u) = self.units.get(k)
+                    && u.name != "Stitched Salvager"
+                {
+                    self.salvaged.push(u);
+                    victims.push(k);
+                }
+            }
+            for k in victims {
+                self.units[k].h = 0;
+            }
+            self.resolve_fallen(rng);
+        }
         // Only the local recruit board is pre-combat. Scouted snapshots already include triggers.
         for i in 0..self.units.len() {
             let source = self.units[i];
@@ -199,6 +408,36 @@ impl<'a> Side<'a> {
                 continue;
             }
             match source.name {
+                "Mantid Queen" => {
+                    for _ in 0..self.type_targets(rng).len() * m as usize {
+                        let u = &mut self.units[i];
+                        u.a += 5;
+                        u.h += 5;
+                        let mut options = [
+                            &mut u.taunt,
+                            &mut u.shield,
+                            &mut u.reborn,
+                            &mut u.wind,
+                            &mut u.venom,
+                            &mut u.resilient,
+                        ];
+                        let count = options.iter().filter(|v| !***v).count();
+                        let mut avail = options.iter_mut().filter(|v| !***v);
+                        if count > 0 {
+                            **avail.nth(rng.gen_range(0..count)).unwrap() = true;
+                        }
+                    }
+                }
+                "Choral Mrrrglr" => {
+                    for u in &self.shredder {
+                        self.units[i].a += m * u.a;
+                        self.units[i].h += m * u.h;
+                    }
+                }
+                "Costume Enthusiast" => {
+                    self.units[i].a +=
+                        m * self.shredder.iter().map(|u| u.a).max().unwrap_or_default()
+                }
                 "Fire-forged Evoker" => {
                     if let Some((a, h)) = source.script {
                         for u in self.units.iter_mut().filter(|u| u.dragon) {
@@ -353,11 +592,24 @@ impl<'a> Side<'a> {
         if source.name != "Geomagus Roogug" || self.units.len() < 2 {
             return;
         }
-        // Multiple Roogugs are excluded by unsupported() because copies can chain.
-        for _ in 0..count {
-            let j = rng.gen_range(0..self.units.len() - 1);
-            let target = j + usize::from(j >= index);
-            self.units[target].gem(self.g, source.mult());
+        // A copied gem can reach another Roogug. Limit cycles on boards
+        // containing only copiers, including two golden copies.
+        let mut queue = vec![(index, count * source.mult(), 1u16 << index)];
+        let mut remaining = 128;
+        while let Some((from, n, visited)) = queue.pop() {
+            for _ in 0..n {
+                if remaining == 0 {
+                    return;
+                }
+                remaining -= 1;
+                let j = rng.gen_range(0..self.units.len() - 1);
+                let target = j + usize::from(j >= from);
+                let u = &mut self.units[target];
+                u.gem(self.g, 1);
+                if u.name == "Geomagus Roogug" && visited & (1 << target) == 0 {
+                    queue.push((target, u.mult(), visited | (1 << target)));
+                }
+            }
         }
     }
     fn death(&mut self, i: usize, c: Unit<'a>, rng: &mut StdRng) {
@@ -380,6 +632,42 @@ impl<'a> Side<'a> {
         };
         for _ in 0..times {
             match c.name {
+                "Stitched Salvager" => {
+                    for k in 0..self.salvaged.len() {
+                        self.summon(rng, &mut i, self.salvaged[k], 1);
+                    }
+                }
+                "C'Thrax Wrecker" => self.wrecker(m),
+                "Drifting Sacrifice" => self.deity_buff(2 * m, m),
+                "Kangor's Apprentice" => {
+                    for k in 0..self.dead_mechs.len().min(2 * m as usize) {
+                        self.summon(rng, &mut i, self.dead_mechs[k], 1);
+                    }
+                }
+                "Ghastcoiler" | "Deathly Striker" => {
+                    let striker = c.name == "Deathly Striker";
+                    let n = if striker { i32::from(c.stored) } else { 2 * m };
+                    for _ in 0..n {
+                        let Some(pool) = self
+                            .pools
+                            .as_ref()
+                            .map(|p| &p[usize::from(striker)])
+                            .filter(|p| !p.is_empty())
+                        else {
+                            break;
+                        };
+                        let u = pool[rng.gen_range(0..pool.len())];
+                        self.summon(rng, &mut i, u, 1);
+                    }
+                }
+                "Land Upheaver" => {
+                    if let Some((a, h)) = c.script {
+                        for u in self.units.iter_mut().filter(|u| u.elemental) {
+                            u.a += m * a;
+                            u.h += m * h;
+                        }
+                    }
+                }
                 "Auto Assembler" => {
                     let stats = plain(
                         "Ancestral Automaton",
@@ -517,10 +805,15 @@ impl<'a> Side<'a> {
                     // still immediately before the summon insertion point.
                     let left = i.checked_sub(if rally { 2 } else { 1 });
                     for j in [left, Some(i)].into_iter().flatten() {
-                        if let Some(u) = self.units.get(j)
-                            && u.name == "Moon-Bacon Jazzer"
-                        {
-                            self.g.1 += m * u.mult();
+                        if let Some(u) = self.units.get(j) {
+                            match u.name {
+                                "Moon-Bacon Jazzer" => self.g.1 += m * u.mult(),
+                                "Sanguine Champion" => {
+                                    self.g.0 += m * u.mult();
+                                    self.g.1 += m * u.mult();
+                                }
+                                _ => {}
+                            }
                         }
                     }
                 }
@@ -583,6 +876,8 @@ impl<'a> Side<'a> {
                     wind: k & 4 != 0,
                     venom: k & 8 != 0,
                     poison: k & 16 != 0,
+                    resilient: k & 32 != 0,
+                    stealth: k & 64 != 0,
                     ..c
                 },
                 1,
@@ -611,6 +906,138 @@ impl<'a> Side<'a> {
             }
         }
     }
+    fn resolve_fallen(&mut self, rng: &mut StdRng) {
+        // Clear every simultaneous casualty before filling any gaps.
+        let mut fallen = vec![];
+        for k in (0..self.units.len()).rev() {
+            if self.units[k].h <= 0 {
+                if k < self.cursor {
+                    self.cursor -= 1;
+                }
+                fallen.push((k, self.units.remove(k)));
+            }
+        }
+        let mut offset = 0;
+        for (removed, (k, c)) in fallen.into_iter().rev().enumerate() {
+            let before = self.units.len();
+            self.casualty(k - removed + offset, c, rng);
+            offset += self.units.len() - before;
+        }
+    }
+    fn effect_damage(&mut self, targets: &[usize], amount: i32) {
+        let mut hit = vec![];
+        for &k in targets {
+            let u = &mut self.units[k];
+            hit.push((k, u.shield, u.h));
+            Unit {
+                a: amount,
+                ..Default::default()
+            }
+            .hit(u);
+        }
+        for (k, shield, h) in hit {
+            self.after_hit(k, shield, h);
+        }
+    }
+    fn bombs(&mut self, other: &mut Self, rng: &mut StdRng) {
+        if !self
+            .units
+            .iter()
+            .any(|u| u.name == "Boom-in-a-Box" && !u.opened)
+        {
+            return;
+        }
+        for i in 0..self.units.len() {
+            let source = self.units[i];
+            if source.name != "Boom-in-a-Box" || source.opened {
+                continue;
+            }
+            for _ in 0..source.mult() {
+                let allies: Vec<_> = (0..self.units.len()).filter(|k| *k != i).collect();
+                self.effect_damage(&allies, 3);
+                other.effect_damage(&(0..other.units.len()).collect::<Vec<_>>(), 3);
+            }
+        }
+        self.resolve_fallen(rng);
+        other.resolve_fallen(rng);
+    }
+    // Resolve attacks on a chosen target, including immediate Golem attacks
+    // which must neither reroll Taunt nor spend the next regular attack.
+    fn exchange(&mut self, i: usize, other: &mut Self, j: usize, rng: &mut StdRng) -> (bool, bool) {
+        let name = self.units[i].name;
+        if other.units[j].name == "Defense Mechanism" {
+            let mut eligible = (0..other.units.len())
+                .filter(|&k| k != j && !other.units[k].shield)
+                .collect::<Vec<_>>();
+            for _ in 0..other.units[j].mult() {
+                if eligible.is_empty() {
+                    break;
+                }
+                let k = eligible.swap_remove(rng.gen_range(0..eligible.len()));
+                other.units[k].shield = true;
+            }
+        }
+        let cleave = cleaves(name);
+        let mut splash = Vec::new();
+        let a = &mut self.units[i];
+        let d = &mut other.units[j];
+        let before_a = (a.shield, a.h);
+        let before_d = (d.shield, d.h);
+        let damage = a.strike(d);
+        d.hit(a);
+        if a.h <= 0 && a.name == "Leeroy the Reckless" {
+            d.h = 0
+        }
+        if d.h <= 0 && d.name == "Leeroy the Reckless" {
+            a.h = 0
+        }
+        let killed = d.h <= 0;
+        let spill = if name == "Wildfire Elemental" && killed && !before_d.0 {
+            (damage - before_d.1).max(0)
+        } else {
+            0
+        };
+        if cleave || spill > 0 {
+            let mut neighbors = [
+                j.checked_sub(1),
+                (j + 1 < other.units.len()).then_some(j + 1),
+            ];
+            if spill > 0 && !a.gold && neighbors.iter().all(Option::is_some) {
+                neighbors[rng.gen_range(0..2)] = None;
+            }
+            for k in neighbors.into_iter().flatten() {
+                if let Some(v) = other.units.get_mut(k) {
+                    splash.push((k, v.shield, v.h));
+                    if spill > 0 {
+                        Unit {
+                            a: spill,
+                            ..Default::default()
+                        }
+                        .hit(v);
+                    } else {
+                        a.hit(v);
+                    }
+                    if v.h <= 0 && v.name == "Leeroy the Reckless" {
+                        a.h = 0;
+                    }
+                }
+            }
+        }
+        let dead = a.h <= 0;
+        self.after_hit(i, before_a.0, before_a.1);
+        other.after_hit(j, before_d.0, before_d.1);
+        for (k, shield, hp) in splash {
+            other.after_hit(k, shield, hp);
+        }
+        if dead {
+            let c = self.units.remove(i);
+            self.casualty(i, c, rng)
+        }
+        if killed || cleave || spill > 0 || name == "Obsidian Ravager" {
+            other.resolve_fallen(rng);
+        }
+        (dead, killed)
+    }
     fn attack(&mut self, other: &mut Side<'a>, rng: &mut StdRng) {
         let len = self.units.len();
         let Some(i) = (0..len)
@@ -619,12 +1046,15 @@ impl<'a> Side<'a> {
         else {
             return;
         };
+        if other.units.iter().all(|u| u.stealth) {
+            return;
+        }
         self.cursor = i;
         for _ in 0..if self.units[i].wind { 2 } else { 1 } {
             if self.units[self.cursor].name == "Monstrous Macaw" {
                 for _ in 0..self.units[self.cursor].mult() {
-                    if let Some(j) = self.units.iter().position(|u| {
-                        u.name != "Monstrous Macaw" && (scripted_death(u.name) || u.rituals > 0)
+                    if let Some(j) = self.units.iter().enumerate().position(|(j, u)| {
+                        j != self.cursor && (scripted_death(u.name) || u.rituals > 0)
                     }) {
                         let mut trigger = self.units[j];
                         trigger.reborn = false;
@@ -639,24 +1069,36 @@ impl<'a> Side<'a> {
                 }
             }
             let i = self.cursor;
-            let n = other.units.iter().filter(|u| u.taunt).count();
-            let j = if n > 0 {
-                other
-                    .units
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, u)| u.taunt)
-                    .nth(rng.gen_range(0..n))
-                    .unwrap()
-                    .0
-            } else {
-                rng.gen_range(0..other.units.len())
-            };
+            let taunts = other.units.iter().any(|u| !u.stealth && u.taunt);
+            let visible = other
+                .units
+                .iter()
+                .enumerate()
+                .filter(|(_, u)| !u.stealth && (!taunts || u.taunt));
+            let count = visible.clone().count();
+            if count == 0 {
+                return;
+            }
+            let j = visible.clone().nth(rng.gen_range(0..count)).unwrap().0;
+            self.units[i].stealth = false;
             let m = self.units[i].mult();
             let name = self.units[i].name;
             match name {
+                "C'Thrax Wrecker" => self.wrecker(m),
+                "The Last One Standing" => {
+                    for _ in 0..m {
+                        let (a, h) = self.units[i].script.unwrap_or((8, 8));
+                        for k in self.type_targets(rng) {
+                            self.units[k].a += a;
+                            self.units[k].h += h;
+                        }
+                        self.units[i].script = Some((a + 1, h + 1));
+                    }
+                }
+                "Heroic Underdog" => self.units[i].a += other.units[j].a * m,
                 "Sin'dorei Straight Shot" => {
                     other.units[j].taunt = false;
+                    other.units[j].resilient = false;
                     other.units[j].reborn = false
                 }
                 "Sanguine Refiner" => {
@@ -675,98 +1117,53 @@ impl<'a> Side<'a> {
                 }
                 _ => {}
             }
-            if other.units[j].name == "Defense Mechanism" {
-                let mut eligible = (0..other.units.len())
-                    .filter(|&k| k != j && !other.units[k].shield)
-                    .collect::<Vec<_>>();
-                for _ in 0..other.units[j].mult() {
-                    if eligible.is_empty() {
+            if name == "Obsidian Ravager" {
+                let mut targets = vec![j];
+                if j > 0 {
+                    targets.push(j - 1);
+                }
+                if j + 1 < other.units.len() {
+                    targets.push(j + 1);
+                }
+                if m == 1 && targets.len() == 3 {
+                    targets.swap_remove(rng.gen_range(1..3));
+                }
+                other.effect_damage(&targets, self.units[i].a);
+                if targets
+                    .iter()
+                    .any(|&k| other.units[k].h <= 0 && other.units[k].name == "Leeroy the Reckless")
+                {
+                    let c = self.units.remove(i);
+                    self.casualty(i, c, rng);
+                    other.resolve_fallen(rng);
+                    return;
+                }
+                if other.units[j].h <= 0 {
+                    other.resolve_fallen(rng);
+                    if other.units.is_empty() {
                         break;
                     }
-                    let k = eligible.swap_remove(rng.gen_range(0..eligible.len()));
-                    other.units[k].shield = true;
+                    continue;
                 }
             }
-            let cleave = cleaves(name);
-            let mut splash = Vec::new();
-            let a = &mut self.units[i];
-            let d = &mut other.units[j];
-            let before_a = (a.shield, a.h);
-            let before_d = (d.shield, d.h);
-            a.hit(d);
-            d.hit(a);
-            if a.h <= 0 && a.name == "Leeroy the Reckless" {
-                d.h = 0
-            }
-            if d.h <= 0 && d.name == "Leeroy the Reckless" {
-                a.h = 0
-            }
-            let killed = d.h <= 0;
-            let spill = if name == "Wildfire Elemental" && killed && !before_d.0 {
-                (a.a - before_d.1).max(0)
-            } else {
-                0
-            };
-            if cleave || spill > 0 {
-                let mut neighbors = [
-                    j.checked_sub(1),
-                    (j + 1 < other.units.len()).then_some(j + 1),
-                ];
-                if spill > 0 && !a.gold && neighbors.iter().all(Option::is_some) {
-                    neighbors[rng.gen_range(0..2)] = None;
-                }
-                for k in neighbors.into_iter().flatten() {
-                    if let Some(v) = other.units.get_mut(k) {
-                        splash.push((k, v.shield, v.h));
-                        if spill > 0 {
-                            Unit {
-                                a: spill,
-                                ..Default::default()
-                            }
-                            .hit(v);
-                        } else {
-                            a.hit(v);
-                        }
-                        if v.h <= 0 && v.name == "Leeroy the Reckless" {
-                            a.h = 0;
-                        }
+            if name == "Jailbird Juggernaut" {
+                let golem = Unit {
+                    name: "Golem",
+                    a: self.units[i].a * m,
+                    h: self.units[i].h * m,
+                    tier: 1,
+                    ..Default::default()
+                };
+                let mut slot = i + 1;
+                self.summon(rng, &mut slot, golem, 1);
+                if slot > i + 1 && self.exchange(i + 1, other, j, rng).1 {
+                    if other.units.is_empty() {
+                        break;
                     }
+                    continue;
                 }
             }
-            let dead = a.h <= 0;
-            self.after_hit(i, before_a.0, before_a.1);
-            other.after_hit(j, before_d.0, before_d.1);
-            for (k, shield, hp) in splash {
-                other.after_hit(k, shield, hp);
-            }
-            if dead {
-                let c = self.units.remove(i);
-                self.casualty(i, c, rng)
-            }
-            if cleave || spill > 0 {
-                // Remove simultaneous casualties before resolving their summons.
-                let mut fallen = vec![];
-                for k in (j.saturating_sub(1)..=(j + 1).min(other.units.len() - 1)).rev() {
-                    if other.units[k].h <= 0 {
-                        if k < other.cursor {
-                            other.cursor -= 1;
-                        }
-                        fallen.push((k, other.units.remove(k)));
-                    }
-                }
-                let mut offset = 0;
-                for (removed, (k, c)) in fallen.into_iter().rev().enumerate() {
-                    let before = other.units.len();
-                    other.casualty(k - removed + offset, c, rng);
-                    offset += other.units.len() - before;
-                }
-            } else if killed {
-                let c = other.units.remove(j);
-                if j < other.cursor {
-                    other.cursor -= 1
-                }
-                other.casualty(j, c, rng)
-            }
+            let (dead, _) = self.exchange(i, other, j, rng);
             if dead {
                 return;
             }
@@ -777,53 +1174,103 @@ impl<'a> Side<'a> {
         self.cursor += 1;
     }
 }
-fn scripted_death(name: &str) -> bool {
+// These consume a Rally even when the only reward arrives in hand or
+// in a later shop. Leeroy has no killer on a synthetic trigger.
+fn off_board_death(name: &str) -> bool {
     matches!(
         name,
-        "U'cha the Mighty"
-            | "Auto Assembler"
-            | "Sewer Lord"
-            | "Sewer Rat"
-            | "Sneed's New Shredder"
-            | "Manasaber"
-            | "Handless Forsaken"
-            | "Harmless Bonehead"
-            | "Cord Puller"
-            | "Underrot Spawn"
-            | "Underrot Infestor"
-            | "Plaguerunner"
-            | "Goldrinn, the Great Wolf"
-            | "Timewarped Rylak"
+        "Flying Monkey"
+            | "Leeroy the Reckless"
+            | "Scrap Scraper"
+            | "Champion of Sargeras"
+            | "Gormling Gourmet"
+            | "Firescale Hoarder"
+            | "Shadowdancer"
+            | "Divine Sparkbot"
+            | "Shipwrecked Rascal"
+            | "Highkeeper Ra"
+            | "Draconic Warden"
+            | "Waveling"
+            | "Deepwater Chieftain"
+            | "Bristleback Bully"
+            | "Leyline Surfacer"
+            | "Locked-up Mutineer"
+            | "Trapped Clapper"
+            | "Imp-lusionist"
+            | "Rescue Bot"
+            | "Effusive Dancer"
+            | "Timeless Mount"
+            | "Ominous Ooze"
+            | "Shifty Snake"
+            | "Wheeled Crewmate"
+            | "Feisty Freshwater"
+            | "Generous Geomancer"
+            | "Gentle Djinni"
             | "Wintergrasp Ghoul"
-            | "Prickly Piper"
-            | "Timewarped Jazzer"
-            | "Sanguine Champion"
-            | "Three Lil' Quilboar"
-            | "Scarlet Skull"
-            | "Mummifier"
     )
+}
+fn scripted_death(name: &str) -> bool {
+    off_board_death(name)
+        || matches!(
+            name,
+            "U'cha the Mighty"
+                | "Auto Assembler"
+                | "Sewer Lord"
+                | "Sewer Rat"
+                | "Sneed's New Shredder"
+                | "Manasaber"
+                | "Handless Forsaken"
+                | "Harmless Bonehead"
+                | "Cord Puller"
+                | "Underrot Spawn"
+                | "Underrot Infestor"
+                | "Plaguerunner"
+                | "Goldrinn, the Great Wolf"
+                | "Timewarped Rylak"
+                | "Land Upheaver"
+                | "C'Thrax Wrecker"
+                | "Drifting Sacrifice"
+                | "Kangor's Apprentice"
+                | "Ghastcoiler"
+                | "Deathly Striker"
+                | "Stitched Salvager"
+                | "Prickly Piper"
+                | "Timewarped Jazzer"
+                | "Sanguine Champion"
+                | "Three Lil' Quilboar"
+                | "Scarlet Skull"
+                | "Mummifier"
+        )
 }
 fn unsupported_hand(hand: &[Card]) -> bool {
     unsupported(hand).next().is_some()
 }
 pub fn unsupported(cards: &[Card]) -> impl Iterator<Item = &str> {
     // A casualty can expose a different neighbor. Restrict the whole board
-    // to known non-Battlecries and the one Battlecry simulated here.
+    // to known non-Battlecries and modeled Battlecries.
     let unknown_rylak = cards.iter().any(|c| {
-        !matches!(
-            c.name.as_str(),
-            "Timewarped Rylak"
-                | "Moon-Bacon Jazzer"
-                | "Prickly Piper"
-                | "Monstrous Macaw"
-                | "Imp-erial"
-                | "Titus Rivendare"
-        )
+        c.battlecry != Some(false)
+            && !off_board_death(&c.name)
+            && !matches!(
+                c.name.as_str(),
+                "Timewarped Rylak"
+                    | "Sanguine Refiner"
+                    | "Geomagus Roogug"
+                    | "Dauntless Adventurer"
+                    | "Sanguine Champion"
+                    | "Moon-Bacon Jazzer"
+                    | "Prickly Piper"
+                    | "Monstrous Macaw"
+                    | "Imp-erial"
+                    | "Titus Rivendare"
+            )
     });
-    let multiple_roogugs = cards.iter().filter(|c| c.name == "Geomagus Roogug").count() > 1;
-    let unknown_trigger = cards
+    let multiple_salvagers = cards
         .iter()
-        .any(|c| c.deathrattle && !scripted_death(&c.name));
+        .filter(|c| c.name == "Stitched Salvager")
+        .count()
+        > 1;
+    let macaw = cards.iter().any(|c| c.name == "Monstrous Macaw");
     cards
         .iter()
         .filter(move |c| match c.name.as_str() {
@@ -834,22 +1281,23 @@ pub fn unsupported(cards: &[Card]) -> impl Iterator<Item = &str> {
             _ if c.rituals.is_some_and(|n| n > 100) => true,
             "Fire-forged Evoker" => !c.after_opening && c.script_stats.is_none(),
             "U'cha the Mighty" | "Hammer Hero" => c.script_stats.is_none(),
-            "Monstrous Macaw" => unknown_trigger,
-            "Geomagus Roogug" => multiple_roogugs,
+            _ if macaw
+                && c.deathrattle
+                && !scripted_death(&c.name)
+                && c.rituals.unwrap_or(0) == 0 =>
+            {
+                true
+            }
+            "Land Upheaver" => c.script_stats.is_none(),
+
             "Auto Assembler" => c.automaton_count.is_none(),
-            "Boom-in-a-Box" | "Mantid Queen" | "Choral Mrrrglr" | "Costume Enthusiast"
-            | "Sandy" => !c.after_opening,
+            "Choral Mrrrglr" | "Costume Enthusiast" => {
+                !c.after_opening && c.shredder_hand.is_none()
+            }
+            "Sandy" => !c.after_opening,
             "Timewarped Rylak" => unknown_rylak,
-            "Obsidian Ravager"
-            | "Jailbird Juggernaut"
-            | "Deathly Striker"
-            | "Stitched Salvager"
-            | "Kangor's Apprentice"
-            | "Ghastcoiler"
-            | "The Last One Standing"
-            | "Land Upheaver"
-            | "C'Thrax Wrecker"
-            | "Heroic Underdog" => true,
+            "Stitched Salvager" => c.after_opening || multiple_salvagers,
+
             _ => false,
         })
         .map(|c| c.name.as_str())
@@ -871,6 +1319,34 @@ pub fn wave_blockers(s: &crate::log::Seen) -> impl Iterator<Item = &str> {
         None
     };
     unsupported(&s.board).chain(issue)
+}
+pub fn team_blocker(boards: [&crate::log::Seen; 4], known_order: bool) -> Option<&str> {
+    boards.into_iter().enumerate().find_map(|(i, b)| {
+        wave_blockers(b).find(|&name| {
+            // Recruit projections have a teammate to copy. A standalone wave doesn't.
+            name != "Sandy"
+                || known_order
+                || i >= 2
+                || boards[i ^ 1].board.is_empty()
+                || boards[i ^ 1].board.iter().any(|u| u.name == "Sandy")
+        })
+    })
+}
+pub fn blocker_detail(name: &str) -> String {
+    let message = match name {
+        "Sandy" => "need the partner's board",
+        "Sneed's New Shredder" => "hand summon unknown",
+        "Choral Mrrrglr" | "Costume Enthusiast" => "hand stats unknown",
+        "Timewarped Rylak" => "unknown adjacent Battlecry",
+        "Stitched Salvager" => "stored minions unknown",
+        "Auto Assembler" => "Automaton count unknown",
+        "U'cha the Mighty" | "Hammer Hero" | "Fire-forged Evoker" | "Land Upheaver" => {
+            "buff values unknown"
+        }
+        _ if name.starts_with("Onyxia") => return name.to_string(),
+        _ => "effect not modeled",
+    };
+    format!("{name} · {message}")
 }
 pub fn omitted<'a>(a: &'a [Card], b: &'a [Card]) -> Option<&'a str> {
     unsupported(a).chain(unsupported(b)).next()
@@ -980,6 +1456,7 @@ pub(crate) fn wave_odds(
     trials(samples, 0, 0, |rng, _| {
         let (mut us, mut them) = (base.clone(), rival.clone());
         us.start(rng);
+        us.bombs(&mut them, rng);
         fight(&mut us, &mut them, rng);
         (!us.units.is_empty(), !them.units.is_empty(), 0)
     })
@@ -1000,6 +1477,7 @@ pub(crate) fn solo_samples(
     trials(samples, s.hp(), s.damage_cap, |rng, _| {
         let (mut a, mut b) = (us.clone(), them.clone());
         a.start(rng);
+        a.bombs(&mut b, rng);
         fight(&mut a, &mut b, rng);
         (
             !a.units.is_empty(),
@@ -1028,16 +1506,15 @@ pub fn team_forecast(
     hp: i32,
     cap: i32,
 ) -> Option<Estimate> {
-    if boards
-        .iter()
-        .any(|s| s.board.is_empty() || wave_blockers(s).next().is_some())
-    {
+    if boards.iter().any(|s| s.board.is_empty()) || team_blocker(boards, known_order).is_some() {
         return None;
     }
     let sides = boards.map(|s| Side::from_seen(s, cat));
     Some(trials(samples, hp, cap, |rng, i| {
         let [mut us, mut ally, mut them, mut enemy] = sides.clone();
         if !known_order {
+            us.copy_partner(&ally, rng);
+            ally.copy_partner(&us, rng);
             us.start(rng);
             // Scouted units are marked after_opening. A hypothetical pass is new.
             ally.start(rng);
@@ -1059,7 +1536,15 @@ pub fn team_forecast(
             if us.units.is_empty() || them.units.is_empty() {
                 break;
             }
+            if !known_order {
+                us.bombs(&mut them, rng);
+                for u in &mut us.units {
+                    u.opened = true;
+                }
+            }
             fight(&mut us, &mut them, rng);
+            us.pass_deity_buff(&mut ally);
+            them.pass_deity_buff(&mut enemy);
             if !us.units.is_empty() && !them.units.is_empty() {
                 return (true, true, 0);
             }
@@ -1262,6 +1747,133 @@ pub fn compare_slots(
 #[cfg(test)]
 mod trigger_tests {
     use super::*;
+    fn body(name: &str, a: i32, h: i32) -> Card {
+        Card {
+            name: name.into(),
+            attack: a,
+            health: h,
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn sandy_needs_a_teammate_and_uses_highest_health() {
+        let cat = Catalog::default();
+        let sandy = crate::log::Seen {
+            board: vec![body("Sandy", 1, 1)],
+            ..Default::default()
+        };
+        let ally = crate::log::Seen {
+            board: vec![body("small", 1, 3), body("large", 5, 9)],
+            ..Default::default()
+        };
+        assert_eq!(wave_blockers(&sandy).next(), Some("Sandy"));
+        assert!(team_blocker([&sandy, &ally, &ally, &ally], false).is_none());
+        let mut us = Side::from_seen(&sandy, &cat);
+        us.copy_partner(&Side::from_seen(&ally, &cat), &mut StdRng::seed_from_u64(7));
+        assert_eq!(us.units[0].name, "large");
+    }
+    #[test]
+    fn monkey_consumes_rally_without_triggering_goldrinn() {
+        let cat = Catalog::default();
+        let mut cards = [
+            body("Monstrous Macaw", 3, 5),
+            body("Flying Monkey", 4, 4),
+            body("Goldrinn, the Great Wolf", 6, 6),
+        ];
+        cards[1].deathrattle = true;
+        cards[2].deathrattle = true;
+        let enemy = [body("dummy", 0, 100)];
+        for (expected, first) in [(0, "Flying Monkey"), (6, "Goldrinn, the Great Wolf")] {
+            assert_eq!(cards[1].name, first);
+            assert!(omitted(&cards, &enemy).is_none());
+            let mut us = Side::new(&cards, &cat, (1, 1));
+            let mut them = Side::new(&enemy, &cat, (1, 1));
+            us.attack(&mut them, &mut StdRng::seed_from_u64(1));
+            assert_eq!(us.beasts, expected);
+            cards.swap(1, 2);
+        }
+        cards[1].name = "Unknown effect".into();
+        assert_eq!(omitted(&cards, &enemy), Some("Unknown effect"));
+    }
+    #[test]
+    fn juggernaut_resolves_golem_before_normal_attack() {
+        let cat = Catalog::default();
+        for (size, hp, expected, remaining) in [(1, 3, 5, 0), (1, 10, 3, 4), (7, 10, 3, 7)] {
+            let mut cards = vec![body("friend", 1, 1); size];
+            cards[0] = body("Jailbird Juggernaut", 3, 5);
+            let enemy = [body("dummy", 2, hp)];
+            let mut us = Side::new(&cards, &cat, (1, 1));
+            let mut them = Side::new(&enemy, &cat, (1, 1));
+            us.attack(&mut them, &mut StdRng::seed_from_u64(1));
+            assert_eq!(us.units.len(), (size + 1).min(7));
+            assert_eq!(us.units[0].h, expected);
+            assert_eq!(them.units.first().map_or(0, |u| u.h), remaining);
+        }
+    }
+    #[test]
+    fn resilient_applies_to_defender_only_and_rounds_up() {
+        let mut a = Unit {
+            a: 5,
+            h: 10,
+            resilient: true,
+            ..Default::default()
+        };
+        let mut b = a;
+        a.strike(&mut b);
+        b.hit(&mut a);
+        assert_eq!((a.h, b.h), (5, 7));
+    }
+    #[test]
+    fn ghastcoiler_samples_printed_deathrattles_and_kangor_restores_base_stats() {
+        let mut cat = Catalog::default();
+        cat.cards.insert(
+            "rat".into(),
+            Def {
+                card_id: "rat".into(),
+                name: "Sewer Rat".into(),
+                health: 2,
+                attack: 3,
+                mechanics: vec!["DEATHRATTLE".into()],
+                is_pool_minion: true,
+                ..Default::default()
+            },
+        );
+        let cards = [body("Ghastcoiler", 1, 1)];
+        let mut us = Side::new(&cards, &cat, (1, 1));
+        let mut rng = StdRng::seed_from_u64(2);
+        let c = us.units.remove(0);
+        us.casualty(0, c, &mut rng);
+        assert_eq!(
+            us.units.iter().map(|u| u.name).collect::<Vec<_>>(),
+            ["Sewer Rat", "Sewer Rat"]
+        );
+        us.casualty(
+            0,
+            Unit {
+                name: "Mech",
+                mech: true,
+                base: 2,
+                base_health: 4,
+                a: 99,
+                h: 0,
+                shield: true,
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        us.death(
+            0,
+            Unit {
+                name: "Kangor's Apprentice",
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        assert_eq!(
+            (us.units[0].a, us.units[0].h, us.units[0].shield),
+            (2, 4, false)
+        );
+    }
     #[test]
     fn shredder_summons_shielded_highest_health_without_consuming_hand() {
         let cat = Catalog::default();
@@ -1565,7 +2177,11 @@ mod trigger_tests {
         side.play_gems(0, 2, &mut StdRng::seed_from_u64(42));
         assert_eq!((side.units[0].a, side.units[0].h), (4, 7));
         assert_eq!((side.units[1].a, side.units[1].h), (8, 13));
-        assert!(omitted(&[cards[0].clone(), cards[0].clone()], &[]).is_some());
+        let pair = [cards[0].clone(), cards[0].clone()];
+        assert!(omitted(&pair, &[]).is_none());
+        let mut copies = Side::new(&pair, &cat, (1, 1));
+        copies.play_gems(0, 1, &mut StdRng::seed_from_u64(1));
+        assert_eq!((copies.units[0].a, copies.units[1].a), (5, 2));
     }
     #[test]
     fn jazzer_stacks_with_titus_and_buff_applies_to_future_gems() {

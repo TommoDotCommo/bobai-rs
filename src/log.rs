@@ -672,6 +672,11 @@ impl Parser {
             tier: e.n("TECH_LEVEL"),
             cost: e.n("COST").max(0),
             deathrattle: e.yes("DEATHRATTLE"),
+            resilient: e
+                .tags
+                .get("KEYWORD_RESILIENT")
+                .map(|_| e.yes("KEYWORD_RESILIENT")),
+            stealth: e.tags.get("STEALTH").map(|_| e.yes("STEALTH")),
             script_stats: match (e.n("TAG_SCRIPT_DATA_NUM_1"), e.n("TAG_SCRIPT_DATA_NUM_2")) {
                 (a @ 1..=100000, h @ 1..=100000) => Some((a, h)),
                 _ => None,

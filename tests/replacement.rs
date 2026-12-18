@@ -161,7 +161,7 @@ fn reject_stale_or_unsafe_pass_projections() {
     assert!(passes(&s, &e, &a, &r).is_empty());
     a.board[2].golden = false;
     assert_eq!(passes(&s, &e, &a, &r)[0].pass_slot, Some(2));
-    a.board[2].name = "Ghastcoiler".into();
+    a.board[2].name = "U'cha the Mighty".into();
     assert!(passes(&s, &e, &a, &r).is_empty());
 }
 #[test]

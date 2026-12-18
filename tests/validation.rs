@@ -110,10 +110,7 @@ fn macaw_declines_unknown_rattles() {
     let mut unknown = minion("Other", 2);
     unknown.deathrattle = true;
     let m = minion("Monstrous Macaw", 1);
-    assert_eq!(
-        combat::omitted(&[m.clone(), unknown], &[]),
-        Some("Monstrous Macaw")
-    );
+    assert_eq!(combat::omitted(&[m.clone(), unknown], &[]), Some("Other"));
     let mut rat = minion("Sewer Rat", 2);
     rat.deathrattle = true;
     assert_eq!(combat::omitted(&[m, rat], &[]), None);

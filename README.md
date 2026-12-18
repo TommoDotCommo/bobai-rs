@@ -116,7 +116,7 @@ During recruitment, VS identifies a threat seen in the previous two turns. BobAI
 
 Overview, Replay and the Runs panel surface up to three lost turns per game where the reconstructed first move was an affordable buy and the selected action was a refresh or level. The review skips a card bought later on that turn. It prioritizes triples, leveling decisions, rolls below the standard buy price, then pairs. Click a review in Overview or Replay to inspect that shop. These are prompts for review, without an estimate of what would have happened.
 
-Combat includes Timewarped Jazzer and Geomagus Roogug for modeled gem triggers. Multiple Roogugs on one board are excluded from forecasts because gem copies can chain.
+Combat includes Timewarped Jazzer and Geomagus Roogug for modeled gem triggers. Multiple Roogugs can chain. The estimate allows each copier to trigger once per branch and caps the total at 128 copied gems per event.
 
 ## Duos positioning and personal pace
 
@@ -256,7 +256,7 @@ Import logs can add this timeline to older recordings when the original logs are
 
 Replay shows Unholy Ritual stack counts from active enchantments. Each stack attempts one Skeleton per Deathrattle trigger. Macaw can trigger the stacks without consuming Reborn. Reborn clears them. The observed Undead Army attack bonus applies to new summons, while existing bodies already include it. Excess summons interact with Catacomb Crasher and Thundering Abomination. Patron Gatherer applies its buff once when a summon fills the board and the mission counter is active.
 
-Timewarped Rylak supports adjacent Moon-Bacon Jazzers, with separate positions for an actual death and a Macaw trigger. Boards with unrecognized potential Battlecries still skip this simulation. Import logs can add missing enchantment fields to saved boards when hero, turn, slot and entity match. Estimates remain approximate even when all four boards are present.
+Timewarped Rylak supports adjacent Moon-Bacon Jazzers and Sanguine Champions, with separate positions for an actual death and a Macaw trigger. Boards with unrecognized potential Battlecries still skip this simulation. Import logs can add missing enchantment fields to saved boards when hero, turn, slot and entity match. Estimates remain approximate even when all four boards are present.
 
 ## Keep or pass
 
@@ -265,3 +265,14 @@ In Duos, Shop and Live game compare the current board with buying a shop minion 
 The comparison screens candidate positions with 48 trials, then runs 400 per option with mixed leads. It assumes an available portal and immediate play. It omits Battlecries, sale triggers and future scaling. Close pages stay behind the main advice when both win and loss differences are below five percentage points. Validation lists examples from the last recording check. Set BOBAI_PREVIEW_PASS alongside BOBAI_PREVIEW_DIR to preview a comparison from a suitable log.
 
 For an existing pass candidate, the planner can simulate immediate play into an open partner slot. It applies half the usual combat weight to a change of at least 12 points in win minus loss probability, capped at one score point. It never assumes the partner will sell for this adjustment. A single simulation result is an estimate based on scouted boards.
+
+
+## Combat estimates in 0.32.4
+
+[Macaw](https://hearthstone.blizzard.com/en-gb/battlegrounds/62230-monstrous-macaw/) triggers the leftmost eligible Deathrattle. Hand and shop rewards such as Flying Monkey's Bananas consume the trigger without changing combat stats directly. Move Goldrinn to the left of Flying Monkey if you want Macaw to trigger Goldrinn. Unrecognized triggers are reported by the name of the card carrying them.
+
+Ghastcoiler samples the local catalog of pool Deathrattles. Kangor's Apprentice uses the first friendly Mechs that died, with their printed stats. These rules follow the approach in [Twan van Laarhoven's simulator](https://github.com/twanvl/hearthstone-battlegrounds-simulator/blob/b02bc5ce8934c1a5aa1e39e04e4ac78d642fbb65/src/minion_events.cpp#L136-L145). BobAI uses its own Rust implementation and the installed card definitions.
+
+The simulator resolves Jailbird Juggernaut's Golem before the main attack when there is room. [Resilient](https://hearthstone.blizzard.com/en-gb/news/24315645/patch-372-is-now-live-battlegrounds-season-15-new-event-and-more) halves incoming attack damage, rounded up. First-attack snapshots skip already resolved opening effects.
+
+Estimates approximate random summon pools, keyword choices, stacked effects, Deity buffs on visible minions, Sandy copies and improving Rally stats. Generated minions can have effects that are only partially modeled. Hidden hand contents, missing counters, unknown Battlecries and unobserved Stitched Salvager victims can still prevent a forecast. Replay coverage counts fights with enough data to simulate and does not measure accuracy.

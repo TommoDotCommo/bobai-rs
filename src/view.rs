@@ -137,8 +137,10 @@ impl View {
             self.note(
                 "ODDS",
                 format!(
-                    "1v1 unavailable vs {} · T{} · {} effect unsupported",
-                    enemy.hero, enemy.turn, name
+                    "1v1 unavailable vs {} · T{} · {}",
+                    enemy.hero,
+                    enemy.turn,
+                    combat::blocker_detail(name)
                 ),
             );
             return;
@@ -180,8 +182,11 @@ impl View {
         self.note("RISK", detail)
     }
     fn team(&mut self, boards: [&Seen; 4], cat: &Catalog, known: bool, s: &State) {
-        if let Some(reason) = boards.iter().find_map(|b| combat::wave_blockers(b).next()) {
-            self.note("TEAM", format!("Duos odds unavailable · {reason}"));
+        if let Some(reason) = combat::team_blocker(boards, known) {
+            self.note(
+                "TEAM",
+                format!("Duos odds unavailable · {}", combat::blocker_detail(reason)),
+            );
             return;
         }
         if let Some(e) = combat::team_forecast(boards, cat, known, 800, s.hp(), s.damage_cap) {

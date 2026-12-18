@@ -67,7 +67,7 @@ fn reject_unknown_effects_and_sensitive_positions() {
     assert!(combat::compare_slots(&team, 0, 1, 0, &cat).is_none());
     assert!(combat::team_order(team.each_ref(), &cat).is_none());
     cat.cards.clear();
-    team[3].board[0].name = "Ghastcoiler".into();
+    team[3].board[0].name = "U'cha the Mighty".into();
     assert!(combat::compare_slots(&team, 0, 1, 0, &cat).is_none());
 }
 #[test]

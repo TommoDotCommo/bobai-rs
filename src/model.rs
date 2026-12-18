@@ -25,6 +25,12 @@ pub struct Card {
     pub undead_bonus: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shredder_hand: Option<Vec<Card>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub battlecry: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resilient: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stealth: Option<bool>,
     pub deathrattle: bool,
     pub taunt: bool,
     pub divine_shield: bool,
@@ -118,7 +124,9 @@ pub struct State {
 }
 impl State {
     pub fn sync_shredder(&mut self) {
-        for c in self.board.iter_mut().filter(|c| c.shredder()) {
+        for c in self.board.iter_mut().filter(|c| {
+            c.shredder() || matches!(c.name.as_str(), "Choral Mrrrglr" | "Costume Enthusiast")
+        }) {
             c.shredder_hand = Some(self.hand.iter().filter(|v| v.minion()).cloned().collect());
         }
     }
@@ -192,6 +200,7 @@ impl Def {
         self.mechanics.iter().any(|x| x == m)
     }
     pub fn enrich(&self, c: &mut Card) {
+        c.battlecry = Some(self.has("BATTLECRY") || self.text.contains("Battlecry"));
         if c.name.is_empty() {
             c.name = self.name.clone()
         }

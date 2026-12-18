@@ -218,7 +218,7 @@ impl Lab {
         if let Some(name) = team.iter().find_map(|s| combat::wave_blockers(s).next()) {
             rich(
                 ui,
-                format!("Simulation unavailable · {name} has an unsupported effect."),
+                format!("Simulation unavailable · {}", combat::blocker_detail(name)),
             );
             return;
         }
@@ -1101,8 +1101,12 @@ impl Desk {
             styled(
                 ui,
                 format!(
-                    "Unsupported combat effects · {}",
-                    blockers.into_iter().collect::<Vec<_>>().join(", ")
+                    "Missing combat details · {}",
+                    blockers
+                        .into_iter()
+                        .map(bobai::combat::blocker_detail)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
                 16.,
                 HONEY,
