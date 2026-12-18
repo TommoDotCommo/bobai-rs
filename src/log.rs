@@ -42,6 +42,9 @@ fn field<'a>(s: &'a str, k: &str) -> &'a str {
 }
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Seen {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whelp: Option<i32>,
     pub turn: i32,
@@ -1004,6 +1007,21 @@ impl Parser {
         }
         Some(s)
     }
+    fn secrets(&self, owner: i32) -> Vec<String> {
+        let mut active: Vec<_> = self
+            .entities
+            .values()
+            .filter(|e| {
+                e.n("CONTROLLER") == owner
+                    && e.s("ZONE") == "SECRET"
+                    && (e.yes("SECRET")
+                        || e.key.starts_with("TB_Bacon_Secrets_")
+                        || (e.key.is_empty() && !e.yes("QUEST") && e.s("CARDTYPE") == "SPELL"))
+            })
+            .collect();
+        active.sort_by_key(|e| (e.n("ZONE_POSITION"), e.id));
+        active.into_iter().map(|e| e.key.clone()).collect()
+    }
     fn whelp(&self, hero: &Entity) -> Option<i32> {
         if !hero.key.starts_with("BG22_HERO_305") {
             return None;
@@ -1057,6 +1075,7 @@ impl Parser {
         }
         let enemy = e.n("PLAYER_ID");
         let left = Seen {
+            secrets: self.secrets(local),
             whelp: self.whelp(hero),
             turn,
             hero: self.card(hero, cat).name,
@@ -1065,6 +1084,7 @@ impl Parser {
             board: s.board,
         };
         let right = Seen {
+            secrets: self.secrets(dummy),
             whelp: self.whelp(e),
             turn,
             hero: self.card(e, cat).name,
@@ -1218,6 +1238,32 @@ impl Tail {
 #[cfg(test)]
 mod attack_tests {
     use super::*;
+    #[test]
+    fn secrets_belong_to_the_active_controller_and_expire() {
+        let mut p = Parser::default();
+        let cat = Catalog::default();
+        for (id, key, tag) in [
+            (4, "TB_Bacon_Secrets_15", "SECRET"),
+            (6, "BG27_Quest_802", "QUEST"),
+            (8, "BG_OldGod", "OTHER"),
+        ] {
+            p.entities.insert(
+                id,
+                Entity {
+                    id,
+                    key: key.into(),
+                    ..Default::default()
+                },
+            );
+            p.set(id, "CONTROLLER", "5", &cat);
+            p.set(id, "ZONE", "SECRET", &cat);
+            p.set(id, tag, "1", &cat);
+        }
+        assert!(p.secrets(13).is_empty());
+        assert_eq!(p.secrets(5), vec!["TB_Bacon_Secrets_15"]);
+        p.set(4, "ZONE", "GRAVEYARD", &cat);
+        assert!(p.secrets(5).is_empty());
+    }
     #[test]
     fn phase_end_clears_both_fights() {
         let mut p = Parser {

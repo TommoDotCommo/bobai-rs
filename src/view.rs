@@ -22,6 +22,14 @@ pub enum TrackerRow {
         remaining: i32,
         reserve: i32,
     },
+    Match {
+        place: i32,
+        hero: String,
+        turn: i32,
+        mode: String,
+        date: String,
+        build: String,
+    },
     Standing {
         place: i32,
         hero: String,
@@ -182,13 +190,20 @@ impl View {
             );
             return;
         }
+        for (side, b) in [(label, own), ("Rival", Some(enemy))] {
+            if let Some(b) = b {
+                for secret in &b.secrets {
+                    self.matchup += &format!(" · {side}: {}", combat::secret_name(secret));
+                }
+            }
+        }
         self.odds = Some(combat::wave_odds(
             a,
             &enemy.board,
             cat,
             (g, enemy.gems),
             320,
-            (own.and_then(|b| b.whelp), enemy.whelp),
+            (own, Some(enemy)),
         ))
     }
     pub fn duos_combat(
@@ -296,7 +311,15 @@ impl View {
             self.team_odds = true;
             self.odds = Some(odds);
             self.matchup = if known {
-                format!("Both teams · All four boards · T{}", boards[0].turn)
+                {
+                    let mut label = format!("Both teams · All four boards · T{}", boards[0].turn);
+                    for b in boards {
+                        for key in &b.secrets {
+                            label += &format!(" · {}", combat::secret_name(key));
+                        }
+                    }
+                    label
+                }
             } else {
                 format!(
                     "Duos · ally T{} · rivals T{}/T{} · mixed leads",
@@ -1491,11 +1514,20 @@ pub fn run_pages(records: &[crate::history::Finish], cat: &Catalog) -> Vec<Page>
             } else {
                 format!("T{} · likely {}", r.board_turn, r.build)
             };
-            rows.push(row(
+            let mut entry = row(
                 format!("#{}  {} · T{}", r.place, r.hero, r.turn),
                 format!("{} · {}\n{}", r.start, r.mode, build),
                 id,
-            ));
+            );
+            entry.display = TrackerRow::Match {
+                place: r.place,
+                hero: r.hero.clone(),
+                turn: r.turn,
+                mode: r.mode.clone(),
+                date: r.start.clone(),
+                build: r.build.clone(),
+            };
+            rows.push(entry);
         }
         pages.push(page(format!("Match history · {}", i + 1), rows))
     }

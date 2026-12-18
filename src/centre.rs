@@ -404,6 +404,8 @@ struct Desk {
     game: usize,
     step: usize,
     search: String,
+    tribe: String,
+    build_filter: String,
     category: usize,
     tier: i32,
     card: usize,
@@ -531,6 +533,8 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
         card: 0,
         build: 0,
         layout_zone: 0,
+        tribe: String::new(),
+        build_filter: String::new(),
         search: if preview {
             env::var("BOBAI_TEST_SEARCH").unwrap_or_default()
         } else {
@@ -1052,12 +1056,23 @@ impl Desk {
         }
         let mut effects = std::collections::BTreeSet::new();
         let mut powers = std::collections::BTreeSet::new();
+        let mut secrets = std::collections::BTreeSet::new();
         for b in tape
             .waves
             .iter()
             .filter(|w| w.left.turn == s.turn)
             .flat_map(|w| [&w.left, &w.right])
         {
+            for key in &b.secrets {
+                if secrets.insert((&b.hero, key)) {
+                    styled(
+                        ui,
+                        format!("{} · Secret · {}", b.hero, bobai::combat::secret_name(key)),
+                        17.,
+                        AQUA,
+                    );
+                }
+            }
             for c in &b.board {
                 if let Some(n) = c.rituals
                     && effects.insert(c.entity_id)
@@ -1164,6 +1179,7 @@ impl Desk {
                 if ui.selectable_value(&mut self.category, i, *k).changed() {
                     self.card = 0;
                     self.tier = 0;
+                    self.tribe.clear();
                 }
             }
             ui.separator();
@@ -1196,6 +1212,33 @@ impl Desk {
                 }
             });
         }
+        if matches!(self.category, 0 | 1) {
+            let tribes = self
+                .cat
+                .cards
+                .values()
+                .filter(|d| d.is_pool_minion)
+                .flat_map(|d| d.tribes.iter())
+                .collect::<std::collections::BTreeSet<_>>();
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .selectable_label(self.tribe.is_empty(), "All tribes")
+                    .clicked()
+                {
+                    self.tribe.clear();
+                    self.card = 0;
+                }
+                for t in tribes {
+                    if ui
+                        .selectable_label(&self.tribe == t, Text::new(t).color(AQUA))
+                        .clicked()
+                    {
+                        self.tribe = t.clone();
+                        self.card = 0;
+                    }
+                }
+            });
+        }
         let q = self.search.trim().to_lowercase();
         let mut cards = self
             .cat
@@ -1207,7 +1250,8 @@ impl Desk {
                     2 => d.is_pool_spell,
                     3 => d.card_type == "HERO",
                     _ => d.is_pool_minion || d.is_pool_spell || d.card_type == "HERO",
-                }) && (self.tier == 0 || d.tier == self.tier)
+                }) && (self.tribe.is_empty() || d.tribes.contains(&self.tribe))
+                    && (self.tier == 0 || d.tier == self.tier)
                     && (q.is_empty()
                         || format!("{} {} {}", d.name, d.tribes.join(" "), d.text)
                             .to_lowercase()
@@ -1221,7 +1265,7 @@ impl Desk {
         }
         ui.columns(2, |cols| {
             cols[0].small(format!("{} {}    ·    Hover to compare",cards.len(),if cards.len()==1{"result"}else{"results"}));
-            self.art.gallery(&mut cols[0],&cards,&mut self.card,("catalog",self.category,self.tier,&self.search));
+            self.art.gallery(&mut cols[0],&cards,&mut self.card,("catalog",self.category,self.tier,&self.search,&self.tribe));
             if let Some(d) = cards.get(self.card) {
                 box_ui(&mut cols[1], |ui| {
                     let r=ui.label(Text::new(&d.name).size(22.).color(BLUE));inspect(&r,&d.card_id);def_stats(ui,d);
@@ -1269,32 +1313,95 @@ impl Desk {
         });
     }
     fn strategy(&mut self, ui: &mut Panel) {
-        ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("buildguide")
-                .width(275.)
-                .selected_text(
-                    self.cat
-                        .builds
-                        .get(self.build)
-                        .map_or("Choose build", |b| b.name.as_str()),
-                )
-                .show_ui(ui, |ui| {
-                    for (i, b) in self.cat.builds.iter().enumerate() {
-                        ui.selectable_value(&mut self.build, i, &b.name);
-                    }
-                });
-            if !self.cat.builds.is_empty() {
-                let n = self.cat.builds.len();
-                if ui.button("Previous").clicked() {
-                    self.build = (self.build + n - 1) % n;
-                }
-                if ui.button("Next").clicked() {
-                    self.build = (self.build + 1) % n;
-                }
-                ui.label(Text::new(format!("{} / {n}", self.build + 1)).color(MUTED));
+        ui.horizontal(|ui| {
+            tag(ui, "BUILD LIBRARY");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.build_filter)
+                    .hint_text("Build, tribe or card")
+                    .desired_width(250.),
+            );
+            if !self.build_filter.is_empty() && ui.button("Clear").clicked() {
+                self.build_filter.clear();
             }
         });
-        ui.add_space(6.);
+        let q = self.build_filter.trim().to_lowercase();
+        let choices = self
+            .cat
+            .builds
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| {
+                q.is_empty()
+                    || b.engines
+                        .iter()
+                        .chain(&b.support)
+                        .chain([&b.name, &b.tribe])
+                        .any(|s| s.to_lowercase().contains(&q))
+            })
+            .collect::<Vec<_>>();
+        let Some(&(first, _)) = choices.first() else {
+            ui.label("No matching builds");
+            return;
+        };
+        if !choices.iter().any(|(i, _)| *i == self.build) {
+            self.build = first;
+        }
+        let cols = (ui.available_width() / 194.) as usize;
+        let cols = cols.clamp(1, 5);
+        for row in choices.chunks(cols) {
+            ui.columns(cols, |uis| {
+                for (ui, &(i, b)) in uis.iter_mut().zip(row) {
+                    let selected = self.build == i;
+                    let (rect, resp) = ui
+                        .allocate_exact_size(vec2(ui.available_width(), 64.), egui::Sense::click());
+                    if resp.clicked() {
+                        self.build = i;
+                    }
+                    ui.painter().rect_filled(
+                        rect,
+                        9.,
+                        if selected {
+                            Color::from_rgb(32, 71, 73)
+                        } else if resp.hovered() {
+                            Color::from_rgb(57, 49, 83)
+                        } else {
+                            SURFACE
+                        },
+                    );
+                    let mut left = rect.left() + 10.;
+                    if let Some(d) = b.engines.iter().find_map(|n| {
+                        self.cat
+                            .cards
+                            .values()
+                            .find(|d| d.is_pool_minion && &d.name == n)
+                    }) && self.art.thumbnail(
+                        ui,
+                        &d.card_id,
+                        egui::Rect::from_min_size(rect.min + vec2(5., 3.), vec2(40., 58.)),
+                    ) {
+                        left += 42.;
+                    }
+                    let bounds = egui::Rect::from_min_max(
+                        egui::pos2(left, rect.top() + 3.),
+                        rect.max - vec2(5., 3.),
+                    );
+                    let font = egui::FontId::proportional(16.);
+                    let text = ui.painter().layout(
+                        b.name.clone(),
+                        font,
+                        if selected { AQUA } else { CREAM },
+                        bounds.width(),
+                    );
+                    ui.painter().with_clip_rect(bounds).galley(
+                        egui::pos2(left, rect.center().y - text.size().y / 2.),
+                        text,
+                        CREAM,
+                    );
+                    resp.on_hover_text(&b.tactic);
+                }
+            });
+        }
+        ui.add_space(8.);
         let Some(b) = self.cat.builds.get(self.build) else {
             return;
         };

@@ -161,12 +161,18 @@ Replay and Live game use the same resource tiles. Look for the purple diamond fo
 
 Hover a blue card name, gallery entry or board tile to compare the normal and golden versions, linked spells, summons and hero powers. Use the left and right arrows for extra pages in the Control Centre and Esc to dismiss. The Cards detail panel lists the links below the selected card. Named pools such as Bounties are possible outcomes. Random minions and copies of a changing board cannot be resolved to a fixed card. The popup shows catalog stats. Recorded tiles show stats at the decision. Text links use whole catalog names, prefer active pool versions and cannot always identify skins or golden variants. The Cards page can filter by type, tier, name, tribe and rules text.
 
+### Combat secrets
+
+At the first attack of each matchup, BobAI records active secrets by controller. It models Pack Tactics, Better Pack Tactics, Splitting Image, Snake Trap, Venomstrike Trap, Better Venomstrike Trap and Autodefense Matrix. A detected but unrecognized secret blocks that forecast. Secrets the game does not disclose cannot be simulated. Importing retained logs adds secret data to matching replay boards without replacing saved advice.
+
 ## Overlay controls
 
 - Drag a header by its grip to move a panel. Use the minus and plus controls to change its size. Panel bodies and badges pass clicks through to the game.
 - Keep visible when unfocused is on by default. Switching apps leaves BobAI over the game area. Minimize Hearthstone or pause BobAI from the tray to hide it. To hide on app switches, clear this option under Overlay → Panels and save the layout.
 - Focus opens with the recommended move. Look above the card name for its slot and cost. Numbered steps follow the move. A close alternative is a different starting move. During combat, read the fight title above the win, tie and loss percentages. Older scouting is flagged when a recruit estimate uses a board outside the previous two turns.
 - Select Details in the advisor header for extra notes, board strength and enabled card metrics. Choose Focus to switch back. Compact (+/−) shows just the main action.
+- Live Build stays below the right advisor independently of the left tab. During combat it shows the last shop snapshot. Hover a target for its full card. The status shows the hand slot, shop price or remaining tier upgrades.
+- Select Cards or Builds to open the browser. Choose a tier and family for cards, or a strategy tile for builds. Scroll the open browser or use Previous and Next. Browse opens or closes it. The Control Centre also filters builds by card, name or tribe.
 - Use the tracker arrows to change pages or select the page title to jump. Scroll over either header to read overflowing content. When a tracker page fits, the wheel changes pages. Hover over artwork for previews when available.
 - Right-click a header for display options, a manual partner build, reset or exit.
 - Choose Align badges and select a row. Scroll over a header to move vertically. Hold Ctrl for horizontal movement or Shift for spacing. Right-click and select Done aligning.

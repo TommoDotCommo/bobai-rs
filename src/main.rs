@@ -87,8 +87,9 @@ fn replay(path: &Path, cat: &Catalog, verbose: bool) -> Result<Value> {
         }
         if parser.history.len() > before {
             let w = parser.history.last().unwrap();
-            let g = (w.left.gems, w.right.gems);
-            let o = bobai::combat::odds(&w.left.board, &w.right.board, cat, g, 200);
+            let Some(o) = bobai::combat::captured_odds(w, cat, 200) else {
+                continue;
+            };
             ensure!(o.iter().sum::<i32>() == 100, "Odds");
             reviewed += 1;
             if verbose {
@@ -97,7 +98,17 @@ fn replay(path: &Path, cat: &Catalog, verbose: bool) -> Result<Value> {
                     w.left.turn,
                     w.right.hero,
                     o,
-                    bobai::combat::order(&w.left.board, &w.right.board, cat, g).map(|x| x.2)
+                    if w.left.secrets.is_empty() && w.right.secrets.is_empty() {
+                        bobai::combat::order(
+                            &w.left.board,
+                            &w.right.board,
+                            cat,
+                            (w.left.gems, w.right.gems),
+                        )
+                        .map(|x| x.2)
+                    } else {
+                        None
+                    }
                 )
             }
         }

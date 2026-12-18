@@ -44,6 +44,8 @@ fn wide(s: &str) -> Vec<u16> {
 }
 const TRACKER_WIDTH: i32 = 352;
 const TAB_WIDTH: i32 = 51;
+#[path = "browser.rs"]
+mod browser;
 #[path = "hud.rs"]
 mod hud;
 use hud::*;
@@ -470,6 +472,7 @@ impl Window {
             if matches!(
                 name.as_str(),
                 "Advice"
+                    | "Live build"
                     | "Panel"
                     | "Counters"
                     | "BobAI Rust"
@@ -673,6 +676,10 @@ impl Scroll {
     }
 }
 struct Ui {
+    browser: browser::Browser,
+    pinned: Window,
+    guide: Option<Page>,
+    last_page: [usize; 6],
     advice_scroll: Scroll,
     panel_scroll: Scroll,
     right: Window,
@@ -696,6 +703,10 @@ struct Ui {
 impl Ui {
     unsafe fn new(settings: Settings, images: Images) -> Self {
         Self {
+            browser: Default::default(),
+            pinned: Window::new("Live build", true),
+            guide: None,
+            last_page: [0; 6],
             right: Window::new("BobAI Rust", false),
             left: Window::new("BobAI Tracker", false),
             advisor: Window::new("Advice", true),
@@ -723,6 +734,7 @@ impl Ui {
             &self.left,
             &self.advisor,
             &self.tracker,
+            &self.pinned,
             &self.counter,
             &self.preview,
         ]
@@ -808,54 +820,44 @@ impl Ui {
                     } else {
                         HUD_LILAC
                     };
-                    a.fill(16, py, 346, 1, EDGE);
-                    py += 9;
-                    a.text(
-                        16,
-                        py,
-                        65,
-                        14,
-                        color,
-                        true,
-                        match label.as_str() {
-                            "DUOS" | "ALLY" => "TEAM",
-                            "ORDER" => "ORDER",
-                            "POWER" => "POWER",
-                            "RISK" => "RISK",
-                            _ => "TIP",
-                        },
-                    );
-                    py += a.text(83, py - 1, 279, 16, DIM, false, msg).max(21);
+                    py = a.insight(py, label, msg, color);
                 }
             } else {
                 if !v.strength.is_empty() {
-                    py += a.text(14, py, 350, 15, LIGHT, true, &v.strength) + 4;
+                    py += a.text(14, py, 350, 16, LIGHT, true, &v.strength) + 6;
                     if let Some(pct) = v.share {
                         let w = 350 * pct / 100;
-                        a.fill(14, py, 350, 4, GOLD);
+                        a.fill(14, py, 350, 5, GOLD);
                         if w > 0 {
-                            a.fill(14, py, w, 4, MINT);
+                            a.fill(14, py, w, 5, MINT);
                         }
-                        py += 5;
-                        py += a.text(
-                            14,
+                        py += 9;
+                        a.line(14, py, 180, 14, MINT, &format!("Your stats  {pct}%"));
+                        a.line(
+                            200,
                             py,
-                            350,
-                            12,
-                            DIM,
-                            false,
-                            "Attack + health    ·    You vs scouted opponent",
-                        ) + 4;
+                            164,
+                            14,
+                            GOLD,
+                            &format!("Rival stats  {}%", 100 - pct),
+                        );
+                        py += 25;
                     }
                 }
                 for (name, detail) in &v.notes {
-                    if name == "NEXT" && !v.plan.is_empty() {
+                    if (name == "NEXT" && !v.plan.is_empty())
+                        || (name == "PLAN"
+                            && v.tabs[3].first().is_some_and(|p| p.title == "Build guide"))
+                    {
                         continue;
                     }
-                    a.fill(14, py, 350, 1, EDGE);
-                    py += 6;
-                    a.center(8, py, 68, 13, HUD_LILAC, name);
-                    py += a.text(83, py, 279, 16, LIGHT, false, detail).max(20) + 9
+                    let color = match name.as_str() {
+                        "RISK" | "CLEAVE" => RED,
+                        "AHEAD" | "POWER" => GOLD,
+                        "DUOS" | "ALLY" | "TEAM" => MINT,
+                        _ => HUD_LILAC,
+                    };
+                    py = a.insight(py, name, detail, color);
                 }
             }
             if v.stale_odds && v.odds.is_some() {
@@ -872,33 +874,163 @@ impl Ui {
                 py = a.odds(py + 10, v, odds);
             }
         }
+        if v.context.is_empty() {
+            self.guide = None;
+        } else if let Some(guide) = v.tabs[3].iter().find(|p| p.title == "Build guide") {
+            self.guide = Some(guide.clone());
+        }
+        let available = r.bottom - y - HEAD;
+        let guide = Surface::new(378, 400);
+        let (height, targets) = if let Some(page) = &self.guide
+            && available >= 180
+        {
+            guide.guide(
+                page,
+                &mut self.images,
+                s.images,
+                v.in_combat,
+                (available
+                    - if v.in_combat {
+                        (py + 18).min(available - 90)
+                    } else {
+                        130
+                    })
+                .clamp(78, 395),
+            )
+        } else {
+            (0, vec![])
+        };
+        let room = (available - height - 8).max(1);
+        let shown = (py + 10).min(room);
+        for (hit, _) in &mut self.hits {
+            hit.bottom = hit.bottom.min(y + HEAD + shown);
+        }
+        if height > 0 {
+            let top = y + HEAD + shown + 6;
+            self.pinned.show(&guide, x, top, height);
+            for (mut hit, key) in targets {
+                hit.left += x;
+                hit.right += x;
+                hit.top += top;
+                hit.bottom += top;
+                self.hits.push((hit, key));
+            }
+        } else {
+            self.pinned.hide();
+        }
         self.advice_scroll.display(
             &self.advisor,
             &a,
             [x, y + HEAD],
             (py + 10).min(2400),
-            r.bottom - y - HEAD,
+            room,
             format!("{}{}{}", v.advice.name, s.focus, s.compact),
         );
-        if let Some((hit, _)) = self.hits.first_mut() {
+        if !v.advice.art.is_empty()
+            && s.images
+            && !s.compact
+            && let Some((hit, _)) = self.hits.first_mut()
+        {
             hit.top = (hit.top - self.advice_scroll.offset).max(y + HEAD);
             hit.bottom = (hit.bottom - self.advice_scroll.offset).min(r.bottom);
         }
         let [x, y] = s.tracker;
         if s.enabled {
-            let header = Surface::new(TRACKER_WIDTH, TRACK_HEAD);
+            let header = Surface::new(
+                TRACKER_WIDTH,
+                if self.browser.open { 600 } else { TRACK_HEAD },
+            );
             let pages = &v.tabs[self.tab];
             self.index = self.index.min(pages.len().saturating_sub(1));
             let page = pages.get(self.index);
             header.tracker_header(self.tab, self.index, pages, s.folded);
-            self.left
-                .show(&header, x, y, if s.folded { NAV } else { TRACK_HEAD });
-            if !s.folded {
+            let browse = self.browser.open && !s.folded && !pages.is_empty();
+            let h = if s.folded {
+                NAV
+            } else if browse {
+                self.browser.draw(
+                    &header,
+                    self.tab,
+                    self.index,
+                    pages,
+                    r.bottom - y,
+                    s.images.then_some(&mut self.images),
+                )
+            } else {
+                TRACK_HEAD
+            };
+            self.left.show(&header, x, y, h);
+            if !s.folded && !browse {
                 let panel = Surface::new(TRACKER_WIDTH, 3200);
                 let short = r.bottom - y - TRACK_HEAD < 580;
                 let first_hit = self.hits.len();
                 let mut yy = 0;
-                if let Some(page) = page {
+                if let Some(page) = page
+                    && self.tab == 2
+                {
+                    for pair in page.rows.chunks(2) {
+                        let mut end = yy;
+                        for (i, item) in pair.iter().enumerate() {
+                            let dx = i as i32 * 174 + 5;
+                            let (name, stats) =
+                                item.name.rsplit_once(" · ").unwrap_or((&item.name, ""));
+                            let title = panel.text(400, 0, 148, 17, LIGHT, true, name);
+                            let desc = panel.text(400, 0, 148, 15, DIM, false, &item.detail);
+                            let art = if s.images && !item.art.is_empty() {
+                                if short { 118 } else { 152 }
+                            } else {
+                                0
+                            };
+                            let art = if art > 0
+                                && self.images.read_on(&item.art, 100, art, TILE).is_some()
+                            {
+                                art
+                            } else {
+                                0
+                            };
+                            let h = title + desc + art + 58;
+                            panel.round(dx, yy + 6, 168, h, 12, TILE);
+                            let mut top = yy + 12;
+                            if art > 0 {
+                                panel.art(&mut self.images, &item.art, dx + 34, top, 100, art);
+                                top += art;
+                            }
+                            top += panel.draw_text(
+                                dx + 10,
+                                top,
+                                148,
+                                17,
+                                LIGHT,
+                                true,
+                                name,
+                                DT_CENTER | DT_WORDBREAK,
+                            ) + 4;
+                            panel.pill(
+                                dx + 35,
+                                top,
+                                98,
+                                if stats.ends_with('g') {
+                                    GOLD
+                                } else {
+                                    HUD_LILAC
+                                },
+                                stats,
+                            );
+                            panel.text(dx + 10, top + 30, 148, 15, DIM, false, &item.detail);
+                            end = end.max(yy + 12 + h);
+                            self.hits.push((
+                                RECT {
+                                    left: x + dx,
+                                    top: y + TRACK_HEAD + yy,
+                                    right: x + dx + 168,
+                                    bottom: y + TRACK_HEAD + yy + h + 6,
+                                },
+                                item.art.clone(),
+                            ));
+                        }
+                        yy = end;
+                    }
+                } else if let Some(page) = page {
                     for item in &page.rows {
                         let top = yy;
                         if let Some(end) = panel.special_row(yy, &item.display) {
@@ -930,8 +1062,22 @@ impl Ui {
                             }
                         } else {
                             let target = item.target.is_some();
-                            let art = s.images && !item.art.is_empty();
-                            let left = if art { 90 } else { 20 };
+                            let art = s.images
+                                && !item.art.is_empty()
+                                && self
+                                    .images
+                                    .read_on(
+                                        &item.art,
+                                        52,
+                                        if short { 64 } else { 76 },
+                                        if item.target.as_ref().is_some_and(|v| v.3) {
+                                            TEAL
+                                        } else {
+                                            TILE
+                                        },
+                                    )
+                                    .is_some();
+                            let left = if art { 78 } else { 20 };
                             let width = TRACKER_WIDTH - left - 20;
                             let title = panel.text(370, 0, width, 19, LIGHT, true, &item.name);
                             let detail = if target {
@@ -939,30 +1085,15 @@ impl Ui {
                             } else {
                                 panel.text(370, 0, width, 17, DIM, false, &item.detail)
                             };
-                            let art_h = if short { 78 } else { 94 };
-                            let height = (title + detail + if short { 16 } else { 28 })
+                            let art_h = if short { 64 } else { 76 };
+                            let height = (title + detail + if short { 14 } else { 20 })
                                 .max(if art { art_h + 16 } else { 50 });
                             yy += if short { 5 } else { 7 };
                             let live = item.target.as_ref().is_some_and(|v| v.3);
                             panel.row_tile(yy, height, live);
                             if art {
                                 let y = yy + (height - art_h) / 2;
-                                if !panel.art(&mut self.images, &item.art, 16, y, 66, art_h) {
-                                    panel.round(26, y + 24, 46, 46, 14, BAR);
-                                    panel.center(
-                                        26,
-                                        y + 30,
-                                        46,
-                                        23,
-                                        HUD_LILAC,
-                                        &item
-                                            .name
-                                            .chars()
-                                            .find(|c| c.is_alphabetic())
-                                            .unwrap_or('✦')
-                                            .to_string(),
-                                    );
-                                }
+                                panel.art(&mut self.images, &item.art, 16, y, 52, art_h);
                             }
                             let mut text_y = yy + (height - title - detail - 6) / 2;
                             text_y += panel.text(
@@ -1650,23 +1781,37 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                     match msg.message {
                         WM_LBUTTONDOWN => {
                             if left && y >= NAV {
-                                if x < 30 {
+                                if ui.browser.open && y >= TRACK_HEAD {
+                                    if let Some(choice) = ui.browser.click(x, y) {
+                                        ui.index = choice;
+                                    }
+                                } else if x < 30 {
+                                    ui.browser.open = false;
                                     ui.index = (ui.index + n - 1) % n
                                 } else if x > TRACKER_WIDTH - 31 {
+                                    ui.browser.open = false;
                                     ui.index = (ui.index + 1) % n
                                 } else if n > 1 {
-                                    let titles: Vec<_> =
-                                        v.tabs[ui.tab].iter().map(|p| p.title.clone()).collect();
-                                    let choice = menu(msg.hwnd, msg.pt, &titles);
-                                    if choice > 0 {
-                                        ui.index = choice - 1
-                                    }
+                                    ui.browser.toggle(ui.tab, ui.index, &v.tabs[ui.tab]);
                                 }
                             } else if left && x >= 22 + 6 * TAB_WIDTH {
+                                ui.browser.open = false;
                                 ui.settings.folded = !ui.settings.folded
                             } else if left && x >= 22 {
-                                ui.tab = (((x - 22) / TAB_WIDTH) as usize).min(5);
-                                ui.index = 0;
+                                ui.last_page[ui.tab] = ui.index;
+                                let next = (((x - 22) / TAB_WIDTH) as usize).min(5);
+                                let open = if next == ui.tab {
+                                    !ui.browser.open
+                                } else {
+                                    matches!(next, 2 | 3)
+                                };
+                                ui.browser.open = false;
+                                ui.tab = next;
+                                ui.index =
+                                    ui.last_page[next].min(v.tabs[next].len().saturating_sub(1));
+                                if open && v.tabs[next].len() > 1 {
+                                    ui.browser.toggle(next, ui.index, &v.tabs[next]);
+                                }
                                 ui.settings.folded = false
                             } else if !left && x >= 340 {
                                 break 'app;
@@ -1720,6 +1865,8 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                                 let t = &mut ui.settings.rows[i][k];
                                 *t = (*t + delta * 4).clamp(40, 960);
                                 ui.settings.save(&cfg)
+                            } else if left && ui.browser.open {
+                                ui.browser.step(delta);
                             } else if !left {
                                 ui.advice_scroll.offset += delta * 90;
                             } else if ui.panel_scroll.limit > 0 && !ui.settings.folded {
@@ -1759,6 +1906,8 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             }
             for (game, mut next) in rx.try_iter() {
                 if game_no != game {
+                    ui.guide = None;
+                    ui.browser.open = false;
                     game_no = game;
                     if ui.manual.take().is_some() {
                         let _ = send.send(None);
@@ -1770,6 +1919,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                     }
                 }
                 if next.picking && !v.picking {
+                    ui.browser.open = false;
                     ui.previous_tab = ui.tab;
                     ui.tab = 1;
                     ui.index = 0
@@ -1872,6 +2022,42 @@ unsafe fn preview(
                 bottom: width * 9 / 16,
             };
             ui.settings = Settings::default();
+            for (i, tab) in library(cat).iter().enumerate() {
+                v.tabs[i].extend_from_slice(tab);
+            }
+            for (tab, name) in [(2, "CardPicker"), (3, "BuildPicker")] {
+                ui.tab = tab;
+                ui.browser.toggle(tab, 0, &v.tabs[tab]);
+                ui.paint(&v, &rect, true);
+                fs::copy(
+                    folder.join("BobAI Tracker.png"),
+                    folder.join(format!("{name}.png")),
+                )?;
+                if tab == 2 {
+                    ensure!(
+                        ui.browser.click(58, TRACK_HEAD + 10).is_none(),
+                        "tier navigation"
+                    );
+                    ui.paint(&v, &rect, true);
+                    let choice = ui
+                        .browser
+                        .click(32, TRACK_HEAD + 60)
+                        .context("empty tier")?;
+                    ensure!(
+                        v.tabs[tab][choice].title.starts_with("Tier 2 "),
+                        "wrong card group"
+                    );
+                } else {
+                    ensure!(
+                        ui.browser.click(212, TRACK_HEAD + 18) == Some(1),
+                        "wrong build tile"
+                    );
+                }
+                if tab == 2 {
+                    ui.paint(&v, &rect, true);
+                    fs::copy(folder.join("Panel.png"), folder.join("Gallery.png"))?;
+                }
+            }
             let saved = run_pages(&bobai::history::History::open(cache)?.recent()?, cat);
             if saved.len() >= 2 {
                 v.tabs[5] = saved;
@@ -1883,6 +2069,7 @@ unsafe fn preview(
             }
             ui.tab = 0;
             ui.paint(&v, &rect, true);
+            fs::copy(folder.join("Live build.png"), folder.join("Pinned.png"))?;
             fs::copy(folder.join("Panel.png"), folder.join("Lobby.png"))?;
             ui.tab = 3;
             ui.paint(&v, &rect, true);
@@ -1966,6 +2153,7 @@ unsafe fn preview(
                     Some(team),
                     p.second_wave(),
                 );
+                fight.context = v.context.clone();
                 ui.paint(&fight, &rect, true);
                 for (from, to) in [("BobAI Rust", "CombatHeader"), ("Advice", "Combat")] {
                     fs::copy(

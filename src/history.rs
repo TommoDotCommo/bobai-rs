@@ -83,6 +83,12 @@ impl History {
                             }
                         }
                     }
+                    if !b.secrets.is_empty() {
+                        tx.execute("UPDATE detailed SET tape=json_set(tape,?1||'.secrets',json(?2))
+                            WHERE session=?3 AND started=?4 AND json_extract(tape,?1||'.hero')=?5
+                            AND json_extract(tape,?1||'.turn')=?6 AND json_extract(tape,?1||'.secrets') IS NULL",
+                            params![base,serde_json::to_string(&b.secrets)?,session,r.start,b.hero,b.turn])?;
+                    }
                     if let Some(size) = b.whelp {
                         tx.execute("UPDATE detailed SET tape=json_set(tape,?1||'.whelp',?2)
                             WHERE session=?3 AND started=?4 AND json_extract(tape,?1||'.hero')=?5
@@ -280,6 +286,10 @@ mod tests {
         db.save(path, std::slice::from_ref(&r)).unwrap();
         r.tape.engine = "new".into();
         r.tape.waves[0].left.whelp = Some(9);
+        r.tape.waves[0]
+            .left
+            .secrets
+            .push("TB_Bacon_Secrets_15".into());
         let boards = r.tape.teams.get_mut(&5).unwrap();
         boards[1].whelp = Some(5);
         boards[2].hero = "different".into();
@@ -289,6 +299,7 @@ mod tests {
         let t = &saved[0].1;
         assert_eq!(t.engine, "old");
         assert_eq!(t.waves[0].left.whelp, Some(9));
+        assert_eq!(t.waves[0].left.secrets, ["TB_Bacon_Secrets_15"]);
         assert_eq!(t.teams[&5][1].whelp, Some(5));
         assert_eq!(t.teams[&5][2].whelp, None);
     }

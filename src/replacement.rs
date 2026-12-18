@@ -194,7 +194,7 @@ pub fn analyze(s: &State, cat: &Catalog, enemy: &Seen, partner: &Partner) -> Com
                 cat,
                 (s.gems, enemy.gems),
                 n,
-                (None, enemy.whelp),
+                (None, Some(enemy)),
             ))
         }
     };

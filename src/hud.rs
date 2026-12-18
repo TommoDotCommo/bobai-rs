@@ -144,19 +144,12 @@ impl Surface {
         if pages.len() > 1 {
             self.center(0, NAV, 32, 26, HUD_LILAC, "‹");
             self.center(320, NAV, 32, 26, HUD_LILAC, "›");
-            self.center(
-                263,
-                NAV + 10,
-                57,
-                14,
-                DIM,
-                &format!("{} / {}", index + 1, pages.len()),
-            );
+            self.pill(244, NAV + 5, 76, HUD_LILAC, "Browse ▾");
         }
         self.draw_text(
             32,
             NAV + 7,
-            if pages.len() > 1 { 227 } else { 292 },
+            if pages.len() > 1 { 209 } else { 292 },
             18,
             GOLD,
             true,
@@ -407,6 +400,40 @@ impl Surface {
                 };
                 self.text(20, y + 46, 312, 16, DIM, false, &note);
                 Some(y + 84)
+            }
+            TrackerRow::Match {
+                place,
+                hero,
+                turn,
+                mode,
+                date,
+                build,
+            } => {
+                self.row_tile(y, 90, false);
+                let color = match place {
+                    1 => GOLD,
+                    2 => MINT,
+                    _ => HUD_LILAC,
+                };
+                self.round(16, y + 10, 46, 44, 10, tint(color));
+                self.center(16, y + 16, 46, 22, color, &format!("#{place}"));
+                self.line(72, y + 7, 212, 17, LIGHT, hero);
+                self.pill(282, y + 6, 54, HUD_LILAC, &format!("T{turn}"));
+                self.line(
+                    72,
+                    y + 33,
+                    260,
+                    16,
+                    HUD_SKY,
+                    if build.is_empty() {
+                        "Unknown build"
+                    } else {
+                        build
+                    },
+                );
+                self.line(18, y + 61, 70, 14, color, &mode.to_uppercase());
+                self.line(88, y + 61, 248, 14, DIM, date);
+                Some(y + 90)
             }
             TrackerRow::Standing {
                 place,

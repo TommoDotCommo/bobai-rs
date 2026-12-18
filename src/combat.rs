@@ -187,6 +187,7 @@ struct Side<'a> {
     beasts: i32,
     undead: i32,
     whelp: Option<i32>,
+    secrets: Vec<Trap>,
     partner_deity: i32,
     deaths: u32,
     pending: bool,
@@ -252,6 +253,7 @@ impl<'a> Side<'a> {
                 .max()
                 .unwrap_or(0),
             whelp: None,
+            secrets: vec![],
             partner_deity: 0,
             deaths: 0,
             pending: false,
@@ -260,6 +262,7 @@ impl<'a> Side<'a> {
     fn from_seen(s: &'a crate::log::Seen, cat: &'a Catalog) -> Self {
         let mut side = Self::new(&s.board, cat, s.gems);
         side.whelp = s.whelp;
+        side.secrets = traps(&s.secrets);
         side
     }
     fn casualty(&mut self, i: usize, c: Unit<'a>, rng: &mut StdRng) {
@@ -1038,6 +1041,67 @@ impl<'a> Side<'a> {
         }
         (dead, killed)
     }
+    fn attacked(&mut self, j: usize, rng: &mut StdRng) {
+        if self.secrets.is_empty() {
+            return;
+        }
+        for trap in std::mem::take(&mut self.secrets) {
+            if trap == Trap::Shield {
+                if self.units[j].shield {
+                    self.secrets.push(trap);
+                } else {
+                    self.units[j].shield = true;
+                }
+                continue;
+            }
+            if self.units.len() >= 7 {
+                self.secrets.push(trap);
+                continue;
+            }
+            let mut copy = self.units[j];
+            let mut slot = self.units.len();
+            match trap {
+                Trap::Pack => {
+                    copy.a = 3;
+                    copy.h = 3;
+                }
+                Trap::Copy => {}
+                Trap::Snake | Trap::Cobra | Trap::RebornCobra => {
+                    let cobra = trap != Trap::Snake;
+                    copy = Unit {
+                        name: if cobra { "Cobra" } else { "Snake" },
+                        a: if cobra { 2 } else { 1 },
+                        h: if cobra { 3 } else { 1 },
+                        base_health: if cobra { 3 } else { 1 },
+                        base: if cobra { 2 } else { 1 },
+                        beast: true,
+                        tribes: 1,
+                        poison: cobra,
+                        reborn: trap == Trap::RebornCobra,
+                        ..Default::default()
+                    };
+                }
+                Trap::Shield => unreachable!(),
+            }
+            if trap == Trap::Copy {
+                // The captured target already includes board auras.
+                copy.a -= self.aura;
+                if copy.beast {
+                    copy.a -= self.beasts;
+                    copy.h -= self.beasts;
+                }
+                if copy.undead {
+                    copy.a -= self.undead;
+                }
+            }
+            self.summon(
+                rng,
+                &mut slot,
+                copy,
+                if trap == Trap::Snake { 3 } else { 1 },
+            );
+        }
+    }
     fn attack(&mut self, other: &mut Side<'a>, rng: &mut StdRng) {
         let len = self.units.len();
         let Some(i) = (0..len)
@@ -1080,6 +1144,7 @@ impl<'a> Side<'a> {
                 return;
             }
             let j = visible.clone().nth(rng.gen_range(0..count)).unwrap().0;
+            other.attacked(j, rng);
             self.units[i].stealth = false;
             let m = self.units[i].mult();
             let name = self.units[i].name;
@@ -1303,9 +1368,38 @@ pub fn unsupported(cards: &[Card]) -> impl Iterator<Item = &str> {
         .map(|c| c.name.as_str())
 }
 /// Overflow buffs from additional summons are not reconstructible from the board alone.
+#[derive(Clone, Copy, PartialEq)]
+enum Trap {
+    Pack,
+    Copy,
+    Snake,
+    Cobra,
+    RebornCobra,
+    Shield,
+}
+fn trap(key: &str) -> Option<(Trap, &'static str)> {
+    Some(match key {
+        "TB_Bacon_Secrets_15" => (Trap::Pack, "Pack Tactics"),
+        "TB_Bacon_Secrets_15b" => (Trap::Copy, "Better Pack Tactics"),
+        "TB_Bacon_Secrets_04" => (Trap::Copy, "Splitting Image"),
+        "TB_Bacon_Secrets_02" => (Trap::Snake, "Snake Trap"),
+        "TB_Bacon_Secrets_01" => (Trap::Cobra, "Venomstrike Trap"),
+        "TB_Bacon_Secrets_01b" => (Trap::RebornCobra, "Better Venomstrike Trap"),
+        "TB_Bacon_Secrets_07" => (Trap::Shield, "Autodefense Matrix"),
+        _ => return None,
+    })
+}
+pub fn secret_name(key: &str) -> &'static str {
+    trap(key).map_or("Unmodeled secret", |v| v.1)
+}
+fn traps(keys: &[String]) -> Vec<Trap> {
+    keys.iter().filter_map(|k| trap(k).map(|v| v.0)).collect()
+}
 pub fn wave_blockers(s: &crate::log::Seen) -> impl Iterator<Item = &str> {
     let whelps = s.hero.split_whitespace().last() == Some("Onyxia");
-    let issue = if whelps && s.whelp.is_none() {
+    let issue = if s.secrets.iter().any(|k| trap(k).is_none()) {
+        Some("Unknown or unsupported secret")
+    } else if whelps && s.whelp.is_none() {
         Some("Onyxia · unknown Whelp stats")
     } else if whelps
         && s.board.iter().any(|c| c.name == "Catacomb Crasher")
@@ -1441,18 +1535,39 @@ fn trials(
 pub fn odds(a: &[Card], b: &[Card], cat: &Catalog, g: (Gems, Gems), samples: i32) -> [i32; 3] {
     wave_odds(a, b, cat, g, samples, (None, None))
 }
+pub fn captured_odds(w: &crate::log::Wave, cat: &Catalog, n: i32) -> Option<[i32; 3]> {
+    let (a, b) = (&w.left, &w.right);
+    if a.board.is_empty()
+        || b.board.is_empty()
+        || wave_blockers(a).chain(wave_blockers(b)).next().is_some()
+    {
+        return None;
+    }
+    Some(wave_odds(
+        &a.board,
+        &b.board,
+        cat,
+        (a.gems, b.gems),
+        n,
+        (Some(a), Some(b)),
+    ))
+}
 pub(crate) fn wave_odds(
     a: &[Card],
     b: &[Card],
     cat: &Catalog,
     g: (Gems, Gems),
     samples: i32,
-    whelps: (Option<i32>, Option<i32>),
+    boards: (Option<&crate::log::Seen>, Option<&crate::log::Seen>),
 ) -> [i32; 3] {
     let mut base = Side::new(a, cat, g.0);
     let mut rival = Side::new(b, cat, g.1);
-    base.whelp = whelps.0;
-    rival.whelp = whelps.1;
+    for (side, seen) in [(&mut base, boards.0), (&mut rival, boards.1)] {
+        if let Some(b) = seen {
+            side.whelp = b.whelp;
+            side.secrets = traps(&b.secrets);
+        }
+    }
     trials(samples, 0, 0, |rng, _| {
         let (mut us, mut them) = (base.clone(), rival.clone());
         us.start(rng);
@@ -1754,6 +1869,44 @@ mod trigger_tests {
             health: h,
             ..Default::default()
         }
+    }
+    #[test]
+    fn pack_waits_for_room_copies_before_damage_and_triggers_once() {
+        let mut rng = StdRng::seed_from_u64(8);
+        let cat = Catalog::default();
+        let mut target = body("Target", 9, 11);
+        target.divine_shield = true;
+        let board = vec![target; 7];
+        let mut side = Side::new(&board, &cat, (1, 1));
+        side.secrets = vec![Trap::Pack];
+        side.attacked(0, &mut rng);
+        assert_eq!(side.secrets.len(), 1);
+        side.units.pop();
+        side.attacked(0, &mut rng);
+        assert_eq!(side.units.len(), 7);
+        let copy = side.units.pop().unwrap();
+        assert_eq!((copy.a, copy.h, copy.name), (3, 3, "Target"));
+        assert!(copy.shield);
+        side.attacked(0, &mut rng);
+        assert_eq!(side.units.len(), 6);
+    }
+    #[test]
+    fn captured_fights_and_teams_include_only_supported_secrets() {
+        let cat = Catalog::default();
+        let mut w = crate::log::Wave::default();
+        w.left.board.push(body("Defender", 0, 1));
+        w.right.board.push(body("Attacker", 1, 1));
+        assert_eq!(captured_odds(&w, &cat, 32), Some([0, 0, 100]));
+        w.left.secrets.push("TB_Bacon_Secrets_15".into());
+        assert_eq!(captured_odds(&w, &cat, 32), Some([100, 0, 0]));
+        let ally = w.right.clone();
+        assert_eq!(
+            duos([&w.left, &ally, &w.right, &ally], &cat, true),
+            Some([100, 0, 0])
+        );
+        w.right.secrets.push(String::new());
+        assert!(captured_odds(&w, &cat, 32).is_none());
+        assert!(duos([&w.left, &ally, &w.right, &ally], &cat, true).is_none());
     }
     #[test]
     fn sandy_needs_a_teammate_and_uses_highest_health() {
