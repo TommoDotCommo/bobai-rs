@@ -22,6 +22,18 @@ pub enum TrackerRow {
         remaining: i32,
         reserve: i32,
     },
+    Results {
+        mode: String,
+        placements: Vec<i32>,
+    },
+    BuildRecord {
+        name: String,
+        played: usize,
+        wins: usize,
+        average: f64,
+        first: bool,
+    },
+    Section(String),
     Match {
         place: i32,
         hero: String,
@@ -490,32 +502,36 @@ fn build_view(
 ) -> View {
     let mut v = View::default();
     let mut runs = vec![];
-    for mode in ["solo", "duos"] {
-        let a: Vec<_> = p.results.iter().filter(|r| r.0 == mode).collect();
-        if !a.is_empty() {
-            runs.push(row(
-                mode,
-                format!(
-                    "{} games · {:.2} avg · {} wins",
-                    a.len(),
-                    a.iter().map(|r| r.1).sum::<i32>() as f64 / a.len() as f64,
-                    a.iter().filter(|r| r.1 == 1).count()
-                ),
-                "",
-            ))
+    for mode in ["duos", "solo"] {
+        let places = p
+            .results
+            .iter()
+            .rev()
+            .filter(|r| r.0 == mode)
+            .map(|r| r.1)
+            .collect::<Vec<_>>();
+        if !places.is_empty() {
+            runs.push(results(mode, places));
         }
     }
-    for (mode, place, t, hero) in p.results.iter().rev().take(6) {
-        let id = cat
-            .cards
-            .values()
-            .find(|d| d.card_type == "HERO" && d.name == *hero)
-            .map_or("", |d| &d.card_id);
+    for (mode, place, turn, hero) in p.results.iter().rev().take(6) {
+        runs.push(match_row(
+            &crate::history::Finish {
+                mode: mode.clone(),
+                place: *place,
+                turn: *turn,
+                hero: hero.clone(),
+                ..Default::default()
+            },
+            cat,
+        ));
+    }
+    if runs.is_empty() {
         runs.push(row(
-            format!("#{place}  {hero}"),
-            format!("{mode} · T{t}"),
-            id,
-        ))
+            "No games finished yet",
+            "Your results will appear here after your first match.",
+            "",
+        ));
     }
     v.tabs[5].push(page("This session", runs));
     let Some(s) = p.displayed_state(cat).filter(|_| !idle) else {
@@ -1455,9 +1471,40 @@ pub fn reviews(p: &Parser, cat: &Catalog) -> Page {
             row(format!("T{} · {}", w.left.turn, w.right.hero), hint, "")
         })
         .collect();
-    page("1v1 order · team estimates", rows)
+    page("Combat review", rows)
 }
 
+fn results(mode: &str, placements: Vec<i32>) -> Row {
+    let avg = placements.iter().sum::<i32>() as f64 / placements.len() as f64;
+    let wins = placements.iter().filter(|&&n| n == 1).count();
+    let mut item = row(
+        format!("{mode} · {} games", placements.len()),
+        format!("{wins} wins · {avg:.2} avg placement"),
+        "",
+    );
+    item.display = TrackerRow::Results {
+        mode: mode.into(),
+        placements,
+    };
+    item
+}
+fn match_row(r: &crate::history::Finish, cat: &Catalog) -> Row {
+    let id = cat
+        .cards
+        .values()
+        .find(|d| d.card_type == "HERO" && d.name == r.hero)
+        .map_or("", |d| &d.card_id);
+    let mut entry = row(&r.hero, &r.build, id);
+    entry.display = TrackerRow::Match {
+        place: r.place,
+        hero: r.hero.clone(),
+        turn: r.turn,
+        mode: r.mode.clone(),
+        date: r.start.clone(),
+        build: r.build.clone(),
+    };
+    entry
+}
 pub fn run_pages(records: &[crate::history::Finish], cat: &Catalog) -> Vec<Page> {
     let mut pages = vec![];
     if records.is_empty() {
@@ -1470,13 +1517,7 @@ pub fn run_pages(records: &[crate::history::Finish], cat: &Catalog) -> Vec<Page>
         if n == 0 {
             continue;
         }
-        let avg = games.iter().map(|r| r.place).sum::<i32>() as f64 / n as f64;
-        let wins = games.iter().filter(|r| r.place == 1).count();
-        summary.push(row(
-            format!("{mode} · {n} games"),
-            format!("{wins} wins · {avg:.2} avg placement"),
-            "",
-        ));
+        summary.push(results(mode, games.iter().map(|r| r.place).collect()));
         let mut groups = BTreeMap::new();
         for g in games.iter().filter(|r| !r.build.is_empty()) {
             let a = groups.entry(&g.build).or_insert((0, 0, 0));
@@ -1489,47 +1530,35 @@ pub fn run_pages(records: &[crate::history::Finish], cat: &Catalog) -> Vec<Page>
             .filter(|(_, v)| v.0 >= 2)
             .collect::<Vec<_>>();
         common.sort_by_key(|(_, v)| std::cmp::Reverse(v.0));
-        for (name, (count, sum, wins)) in common.into_iter().take(3) {
-            summary.push(row(
-                format!("Likely {name}"),
-                format!(
-                    "{count} games · {wins} wins · {:.2} avg",
-                    sum as f64 / count as f64
-                ),
-                "",
-            ))
+        for (i, (name, (count, sum, wins))) in common.into_iter().take(3).enumerate() {
+            let mut entry = row(name, "", "");
+            entry.display = TrackerRow::BuildRecord {
+                name: name.clone(),
+                played: count,
+                wins: wins as usize,
+                average: sum as f64 / count as f64,
+                first: i == 0,
+            };
+            summary.push(entry);
         }
     }
-    pages.push(page(format!("Last {} matches", records.len()), summary));
+    summary.push(Row {
+        display: TrackerRow::Section("LATEST GAMES".into()),
+        ..Default::default()
+    });
+    summary.extend(records.iter().take(3).map(|r| match_row(r, cat)));
+    pages.push(page("Overview", summary));
     for (i, chunk) in records.chunks(5).enumerate() {
-        let mut rows = vec![];
-        for r in chunk {
-            let id = cat
-                .cards
-                .values()
-                .find(|d| d.card_type == "HERO" && d.name == r.hero)
-                .map_or("", |d| &d.card_id);
-            let build = if r.build.is_empty() {
-                "Build unknown".into()
-            } else {
-                format!("T{} · likely {}", r.board_turn, r.build)
-            };
-            let mut entry = row(
-                format!("#{}  {} · T{}", r.place, r.hero, r.turn),
-                format!("{} · {}\n{}", r.start, r.mode, build),
-                id,
-            );
-            entry.display = TrackerRow::Match {
-                place: r.place,
-                hero: r.hero.clone(),
-                turn: r.turn,
-                mode: r.mode.clone(),
-                date: r.start.clone(),
-                build: r.build.clone(),
-            };
-            rows.push(entry);
-        }
-        pages.push(page(format!("Match history · {}", i + 1), rows))
+        let first = i * 5 + 1;
+        let title = if chunk.len() == 1 {
+            format!("Game {first}")
+        } else {
+            format!("Games {first}–{}", first + chunk.len() - 1)
+        };
+        pages.push(page(
+            title,
+            chunk.iter().map(|r| match_row(r, cat)).collect(),
+        ))
     }
     pages
 }
@@ -1867,6 +1896,34 @@ mod tests {
         assert!(pages[0].rows[0].detail.contains("2.00 avg"));
         assert!(pages[0].rows[1].detail.contains("8.00 avg"));
         assert_eq!(pages[1].rows.len(), 3);
+        assert!(
+            matches!(&pages[0].rows[0].display,TrackerRow::Results{placements,..} if placements==&[1,3])
+        );
+        assert_eq!(pages[1].title, "Games 1–3");
+    }
+    #[test]
+    fn history_ranges_and_build_counts_follow_recent_games() {
+        let games = (0..6)
+            .map(|i| crate::history::Finish {
+                mode: "duos".into(),
+                place: 1 + i % 4,
+                hero: format!("Hero {i}"),
+                build: "Mechs".into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        let pages = run_pages(&games, &Catalog::default());
+        assert_eq!(pages[2].title, "Game 6");
+        assert_eq!(pages[2].rows[0].name, "Hero 5");
+        assert!(matches!(
+            pages[0].rows[1].display,
+            TrackerRow::BuildRecord {
+                played: 6,
+                wins: 2,
+                ..
+            }
+        ));
+        assert_eq!(pages[0].rows.last().unwrap().name, "Hero 2");
     }
     #[test]
     fn duos_only_promotes_a_complete_current_simulation() {

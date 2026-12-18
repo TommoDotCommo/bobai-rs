@@ -11,6 +11,7 @@ pub(super) struct Browser {
     choices: Vec<usize>,
     tiers: Vec<usize>,
     footer: i32,
+    runs: bool,
 }
 fn tier(page: &Page) -> usize {
     page.title
@@ -55,7 +56,12 @@ impl Browser {
             }
             top += 42;
         }
-        let i = self.offset + ((y - top) / 66 * 2 + x / 176) as usize;
+        let i = self.offset
+            + if self.runs {
+                ((y - top) / 56) as usize
+            } else {
+                ((y - top) / 66 * 2 + x / 176) as usize
+            };
         let index = *self.choices.get(i)?;
         self.open = false;
         Some(index)
@@ -70,6 +76,36 @@ impl Browser {
         mut images: Option<&mut Images>,
     ) -> i32 {
         self.tiers.clear();
+        self.runs = tab == 5;
+        if self.runs {
+            self.choices = (0..pages.len()).collect();
+            let n = ((available - TRACK_HEAD) / 56).clamp(1, 9) as usize;
+            self.capacity = if n < pages.len() {
+                n.saturating_sub(1).max(1)
+            } else {
+                n
+            };
+            if self.offset >= pages.len() {
+                self.offset = 0;
+            }
+            let mut y = TRACK_HEAD;
+            for (i, p) in pages
+                .iter()
+                .enumerate()
+                .skip(self.offset)
+                .take(self.capacity)
+            {
+                s.run_choice(y, p, index == i);
+                y += 56;
+            }
+            self.footer = y;
+            if self.capacity < pages.len() {
+                s.center(0, y + 6, 176, 16, MINT, "‹ Previous");
+                s.center(176, y + 6, 176, 16, MINT, "Next ›");
+                y += 36;
+            }
+            return y;
+        }
         let mut y = TRACK_HEAD;
         if tab == 2 {
             self.tiers = pages.iter().map(tier).collect();

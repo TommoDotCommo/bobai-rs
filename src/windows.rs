@@ -48,6 +48,8 @@ const TAB_WIDTH: i32 = 51;
 mod browser;
 #[path = "hud.rs"]
 mod hud;
+#[path = "runs.rs"]
+mod runs;
 use hud::*;
 const BG: u32 = 0x201412;
 const BAR: u32 = 0x372421;
@@ -1658,23 +1660,26 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                                     if let Some(r) =
                                         p.completed.last().filter(|r| !r.tape.steps.is_empty())
                                     {
-                                        saved.insert(
-                                            0,
-                                            Page {
-                                                title: "Last game · alternatives".into(),
-                                                rows: r
-                                                    .tape
-                                                    .position_reviews(&worker)
-                                                    .into_iter()
-                                                    .map(|v| v.label)
-                                                    .chain(r.tape.report())
-                                                    .map(|line| Row {
-                                                        name: line,
+                                        saved.push(Page {
+                                            title: "Last game review".into(),
+                                            rows: r
+                                                .tape
+                                                .position_reviews(&worker)
+                                                .into_iter()
+                                                .map(|v| v.label)
+                                                .chain(r.tape.report())
+                                                .map(|line| {
+                                                    let (name, detail) = line
+                                                        .split_once(" · ")
+                                                        .unwrap_or(("Review", &line));
+                                                    Row {
+                                                        name: name.into(),
+                                                        detail: detail.into(),
                                                         ..Default::default()
-                                                    })
-                                                    .collect(),
-                                            },
-                                        );
+                                                    }
+                                                })
+                                                .collect(),
+                                        });
                                     }
                                     synced = Some(key)
                                 }
@@ -1697,6 +1702,9 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                             profile.apply(&mut v, &s, p);
                         }
                         if !saved.is_empty() {
+                            if p.results.is_empty() {
+                                v.tabs[5].retain(|p| p.title != "This session");
+                            }
                             v.tabs[5].splice(0..0, saved.iter().cloned());
                         }
                         if history != (p.games, p.history.len(), p.teams.len()) {
@@ -2060,8 +2068,28 @@ unsafe fn preview(
             }
             let saved = run_pages(&bobai::history::History::open(cache)?.recent()?, cat);
             if saved.len() >= 2 {
-                v.tabs[5] = saved;
+                if p.results.is_empty() {
+                    v.tabs[5].clear();
+                }
+                v.tabs[5].splice(0..0, saved);
                 ui.tab = 5;
+                ui.index = 0;
+                ui.paint(&v, &rect, true);
+                fs::copy(folder.join("Panel.png"), folder.join("Runs.png"))?;
+                fs::copy(
+                    folder.join("BobAI Tracker.png"),
+                    folder.join("RunsHeader.png"),
+                )?;
+                ui.browser.toggle(5, 0, &v.tabs[5]);
+                ui.paint(&v, &rect, true);
+                fs::copy(
+                    folder.join("BobAI Tracker.png"),
+                    folder.join("RunsMenu.png"),
+                )?;
+                ensure!(
+                    ui.browser.click(218, TRACK_HEAD + 65) == Some(1),
+                    "history browser selection"
+                );
                 ui.index = 1;
                 ui.paint(&v, &rect, true);
                 fs::copy(folder.join("Panel.png"), folder.join("History.png"))?;
@@ -2114,7 +2142,11 @@ unsafe fn preview(
                 ("BobAI Rust", "Advice", "Focus"),
                 ("BobAI Tracker", "Panel", "Tracker"),
                 ("BuildsHeader", "Builds", "BuildGuide"),
+                ("RunsHeader", "Runs", "RunOverview"),
             ] {
+                if out == "RunOverview" && v.tabs[5].len() < 2 {
+                    continue;
+                }
                 let a = image::open(folder.join(format!("{header}.png")))?;
                 let b = image::open(folder.join(format!("{body}.png")))?;
                 let mut preview = image::RgbaImage::new(a.width(), a.height() + b.height());
