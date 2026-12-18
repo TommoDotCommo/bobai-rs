@@ -48,6 +48,8 @@ pub enum TrackerRow {
         build: String,
     },
     Standing {
+        scout: Option<Box<Seen>>,
+        age: i32,
         place: i32,
         hero: String,
         role: String,
@@ -481,12 +483,38 @@ fn composition(cards: &[Card]) -> String {
         .max_by_key(|x| x.1)
         .map_or_else(|| "Mixed".into(), |(t, n)| format!("{n} {t}"))
 }
+pub fn scout_keywords(c: &Card) -> String {
+    [
+        (c.golden, "Golden"),
+        (c.taunt, "Taunt"),
+        (c.divine_shield, "Shield"),
+        (c.reborn, "Reborn"),
+        (c.windfury, "Windfury"),
+        (c.venomous, "Venomous"),
+        (c.poisonous, "Poisonous"),
+        (c.deathrattle, "Deathrattle"),
+        (c.stealth == Some(true), "Stealth"),
+        (c.resilient == Some(true), "Resilient"),
+    ]
+    .into_iter()
+    .filter_map(|(yes, name)| yes.then_some(name))
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
 fn board_page(seen: &Seen) -> Page {
     page(
         format!("{} · seen T{}", seen.hero, seen.turn),
         seen.board
             .iter()
-            .map(|c| row(&c.name, c.stats(), &c.card_id))
+            .enumerate()
+            .map(|(i, c)| {
+                let mut detail = format!("{} ATK  /  {} HP", c.attack, c.health);
+                let keywords = scout_keywords(c);
+                if !keywords.is_empty() {
+                    detail += &format!("\n{keywords}");
+                }
+                row(format!("{}  {}", i + 1, c.name), detail, &c.card_id)
+            })
             .collect(),
     )
 }
@@ -639,6 +667,7 @@ fn build_view(
         } else {
             p.scouted.get(&pid)
         };
+        let obs = obs.filter(|seen| seen.turn > 0 && seen.turn <= s.turn && !seen.board.is_empty());
         let tribe = if let Some(seen) = obs {
             v.tabs[0].push(board_page(seen));
             format!("{} · T{}", composition(&seen.board), seen.turn)
@@ -653,6 +682,8 @@ fn build_view(
             c.card_id,
         );
         entry.display = TrackerRow::Standing {
+            scout: obs.cloned().map(Box::new),
+            age: obs.map_or(0, |seen| s.turn - seen.turn),
             place,
             hero: c.name,
             role,
@@ -1935,6 +1966,36 @@ mod tests {
         assert_eq!(page.rows[1].art, "B");
         assert!(page.rows[1].detail.contains("Hand 1"));
         assert!(!page.rows.iter().any(|r| r.art == "A"));
+    }
+    #[test]
+    fn last_board_keeps_order_and_combat_stats() {
+        let seen = Seen {
+            hero: "Rival".into(),
+            turn: 3,
+            board: vec![
+                Card {
+                    name: "First".into(),
+                    attack: 42,
+                    health: 17,
+                    divine_shield: true,
+                    venomous: true,
+                    ..Default::default()
+                },
+                Card {
+                    name: "Second".into(),
+                    golden: true,
+                    taunt: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let page = board_page(&seen);
+        assert!(page.title.contains("T3"));
+        assert_eq!(page.rows[0].name, "1  First");
+        assert!(page.rows[0].detail.contains("42 ATK  /  17 HP"));
+        assert!(page.rows[0].detail.contains("Shield · Venomous"));
+        assert!(page.rows[1].detail.contains("Golden · Taunt"));
     }
     #[test]
     fn meta_separates_modes_and_sorts_by_placement() {

@@ -52,6 +52,8 @@ mod hud;
 mod meta;
 #[path = "runs.rs"]
 mod runs;
+#[path = "scout.rs"]
+mod scout;
 use hud::*;
 const BG: u32 = 0x201412;
 const BAR: u32 = 0x372421;
@@ -699,6 +701,7 @@ struct Ui {
     previous_tab: usize,
     settings: Settings,
     hits: Vec<(RECT, String)>,
+    scout_hits: Vec<(RECT, usize)>,
     hover: String,
     since: Instant,
     align: Option<usize>,
@@ -726,6 +729,7 @@ impl Ui {
             previous_tab: 0,
             settings,
             hits: vec![],
+            scout_hits: vec![],
             hover: String::new(),
             since: Instant::now(),
             align: None,
@@ -769,6 +773,7 @@ impl Ui {
 
     unsafe fn paint(&mut self, v: &View, r: &RECT, game: bool) {
         self.hits.clear();
+        self.scout_hits.clear();
         self.place(r);
         let s = &self.settings;
         let [x, y] = s.advisor;
@@ -1071,7 +1076,23 @@ impl Ui {
                         yy = end;
                     }
                 } else if let Some(page) = page {
-                    for item in &page.rows {
+                    if self.tab == 0
+                        && self.index == 0
+                        && page.rows.iter().any(|item| {
+                            matches!(item.display, TrackerRow::Standing { scout: Some(_), .. })
+                        })
+                    {
+                        panel.line(
+                            14,
+                            5,
+                            326,
+                            15,
+                            MINT,
+                            "Hover a hero name to see their last board",
+                        );
+                        yy = 25;
+                    }
+                    for (row_index, item) in page.rows.iter().enumerate() {
                         let top = yy;
                         if let Some(end) = panel.special_row(yy, &item.display) {
                             yy = end;
@@ -1168,6 +1189,17 @@ impl Ui {
                             }
                             yy += height;
                         }
+                        if matches!(item.display, TrackerRow::Standing { scout: Some(_), .. }) {
+                            self.scout_hits.push((
+                                RECT {
+                                    left: x + 47,
+                                    top: y + TRACK_HEAD + top + 6,
+                                    right: x + TRACKER_WIDTH,
+                                    bottom: y + TRACK_HEAD + yy,
+                                },
+                                row_index,
+                            ));
+                        }
                         if s.images && !item.art.is_empty() {
                             self.hits.push((
                                 RECT {
@@ -1192,7 +1224,11 @@ impl Ui {
                     r.bottom - y - TRACK_HEAD,
                     format!("{}/{}", self.tab, self.index),
                 );
-                for (hit, _) in &mut self.hits[first_hit..] {
+                for hit in self.hits[first_hit..]
+                    .iter_mut()
+                    .map(|(r, _)| r)
+                    .chain(self.scout_hits.iter_mut().map(|(r, _)| r))
+                {
                     hit.top = (hit.top - self.panel_scroll.offset).max(y + TRACK_HEAD);
                     hit.bottom = (hit.bottom - self.panel_scroll.offset).min(r.bottom);
                 }
@@ -1397,7 +1433,37 @@ impl Ui {
             w.hide()
         }
     }
-    unsafe fn tooltip(&mut self, r: &RECT, pt: POINT, cat: &Catalog) {
+    unsafe fn tooltip(&mut self, r: &RECT, pt: POINT, cat: &Catalog, v: &View) {
+        if let Some((anchor, index)) = self
+            .scout_hits
+            .iter()
+            .find(|(rect, _)| PtInRect(rect, pt) != 0)
+            && let Some(TrackerRow::Standing {
+                scout: Some(board),
+                age,
+                tribe,
+                ..
+            }) = v.tabs[0]
+                .first()
+                .and_then(|p| p.rows.get(*index))
+                .map(|r| &r.display)
+        {
+            let anchor = *anchor;
+            let key = format!(
+                "board/{}/{}/{}/{}/{}/{}/{}",
+                index, board.hero, board.turn, age, anchor.left, anchor.top, self.settings.images
+            );
+            if self.hover != key {
+                self.hover = key;
+                self.since = Instant::now();
+                self.preview.hide();
+            }
+            if self.since.elapsed().as_millis() > 220 && IsWindowVisible(self.preview.0) == 0 {
+                self.show_scout(r, &anchor, board, *age, tribe);
+            }
+            return;
+        }
+
         let key = if self.settings.previews && self.settings.images {
             self.hits
                 .iter()
@@ -2020,7 +2086,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                 }
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
-                ui.tooltip(&rect, pt, &cat);
+                ui.tooltip(&rect, pt, &cat, &v);
             }
             thread::sleep(Duration::from_millis(if drag.is_some() { 12 } else { 40 }));
         }
@@ -2089,6 +2155,41 @@ unsafe fn preview(
                 bottom: width * 9 / 16,
             };
             ui.settings = Settings::default();
+            if env::var_os("BOBAI_PREVIEW_LOBBY").is_some() {
+                ui.tab = 0;
+                ui.paint(&v, &rect, true);
+                if ui.panel_scroll.limit > 0 {
+                    ui.panel_scroll.offset = ui.panel_scroll.limit;
+                    ui.paint(&v, &rect, true);
+                }
+                let (anchor,_) = ui.scout_hits.iter()
+                    .filter(|(hit,i)| hit.bottom>hit.top && matches!(&v.tabs[0][0].rows[*i].display,TrackerRow::Standing{role,..} if role!="Ally"))
+                    .max_by_key(|(_,i)| match &v.tabs[0][0].rows[*i].display {
+                        TrackerRow::Standing{scout:Some(b),..}=>b.board.len(),
+                        _=>0
+                    }).context("No scouted rival")?;
+                let pt = POINT {
+                    x: anchor.left + 10,
+                    y: (anchor.top + anchor.bottom) / 2,
+                };
+                ui.tooltip(&rect, pt, cat, &v);
+                ui.since = Instant::now() - Duration::from_secs(1);
+                ui.tooltip(&rect, pt, cat, &v);
+                ensure!(
+                    IsWindowVisible(ui.preview.0) != 0 && ui.hover.starts_with("board/"),
+                    "No board preview"
+                );
+                let mut popup = rect;
+                ensure!(
+                    GetWindowRect(ui.preview.0, &mut popup) != 0
+                        && popup.left >= rect.left
+                        && popup.right <= rect.right
+                        && popup.top >= rect.top
+                        && popup.bottom <= rect.bottom,
+                    "Board outside the game"
+                );
+                return Ok(());
+            }
             if focus_turn.is_some() {
                 ui.paint(&v, &rect, true);
                 let parts = ["Counters", "BobAI Rust", "Advice", "Live build"]
@@ -2297,7 +2398,7 @@ unsafe fn preview(
                 ui.hits = vec![(rect, id.clone())];
                 ui.hover = id;
                 ui.since = Instant::now() - Duration::from_secs(1);
-                ui.tooltip(&rect, POINT { x: x + 54, y: 350 }, cat);
+                ui.tooltip(&rect, POINT { x: x + 54, y: 350 }, cat, &v);
             }
             // Synthetic examples keep the grade renderer testable with Duos-only logs.
             for (file, label, note) in [("Grade", "BUY · PAIR", "Fit 4/5"), ("GradeOnly", "", "")]

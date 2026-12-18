@@ -165,6 +165,10 @@ Hover a blue card name, gallery entry or board tile to compare the normal and go
 
 At the first attack of each matchup, BobAI records active secrets by controller. It models Pack Tactics, Better Pack Tactics, Splitting Image, Snake Trap, Venomstrike Trap, Better Venomstrike Trap and Autodefense Matrix. A detected but unrecognized secret blocks that forecast. Secrets the game does not disclose cannot be simulated. Importing retained logs adds secret data to matching replay boards without replacing saved advice.
 
+## Lobby scouting
+
+Hover a scouted hero’s name in Lobby → Standings to see the last observed lineup in combat order. The header shows the observation turn and age. The numbers below each card are its observed attack and health, which may differ from the printed card. Amber timestamps flag boards older than two turns. Unseen opponents have no preview. Hover the rank number for the hero card or use Browse to open a persistent board and inspect individual cards.
+
 ## Overlay controls
 
 - Drag a header by its grip to move a panel. Use the minus and plus controls to change its size. Panel bodies and badges pass clicks through to the game.

@@ -414,6 +414,8 @@ impl Surface {
                 tier,
                 hp,
                 tribe,
+                scout,
+                age,
             } => {
                 let color = match role.as_str() {
                     "You" => GOLD,
@@ -430,16 +432,31 @@ impl Surface {
                 }
                 self.pill(53, y + h + 13, 65, HUD_LILAC, &format!("Tier {tier}"));
                 self.pill(124, y + h + 13, 65, RED, &format!("♥ {hp}"));
-                self.draw_text(
-                    198,
-                    y + h + 15,
-                    137,
-                    15,
-                    DIM,
-                    false,
-                    tribe,
-                    DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
+                if scout.is_some() {
+                    self.pill(
+                        196,
+                        y + h + 13,
+                        137,
+                        if *age > 2 { GOLD } else { MINT },
+                        &format!(
+                            "{} ›",
+                            tribe
+                                .replace("MECHANICAL", "MECH")
+                                .replace("ABERRATION", "ABERR.")
+                        ),
+                    );
+                } else {
+                    self.draw_text(
+                        198,
+                        y + h + 15,
+                        137,
+                        15,
+                        DIM,
+                        false,
+                        tribe,
+                        DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                }
                 Some(y + h + 54)
             }
             TrackerRow::Text => None,
