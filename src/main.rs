@@ -28,7 +28,7 @@ fn replay(path: &Path, cat: &Catalog, verbose: bool) -> Result<Value> {
         }
         if l.contains("GameState.SendOption()") || l.contains("DebugPrintEntitiesChosen() - id=") {
             let start = Instant::now();
-            let v = view(&parser, cat, false, None);
+            let v = calibration_view(&parser, cat);
             if let Some(a) = v.plan.first() {
                 if v.plan.iter().any(|a| a.kind == "PASS") {
                     pass_lines += 1

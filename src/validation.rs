@@ -352,7 +352,7 @@ fn scan(path: &Path, cat: &Catalog, r: &mut Report, times: &mut Vec<u128>) -> Re
                 mode.clone_from(&s.mode);
                 games.insert(key.clone());
                 let start = Instant::now();
-                let v = view::view(&p, cat, false, None);
+                let v = view::calibration_view(&p, cat);
                 let elapsed = start.elapsed().as_micros();
                 if s.phase == "recruit" && s.choices.is_empty() && !s.alternate {
                     recruit.remove(&s.turn);

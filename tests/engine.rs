@@ -367,3 +367,29 @@ fn playback_suppresses_next_shop_without_delaying_the_recorder() {
     assert!(p.changes > n);
     assert_eq!(p.displayed_state(&cat).unwrap().phase, "recruit");
 }
+
+#[test]
+fn playback_stops_only_on_the_local_final_result() {
+    let cat = Catalog::default();
+    let mut p = Parser::default();
+    for l in stream().lines() {
+        p.feed_live(l, &cat);
+    }
+    for source in ["GameState", "PowerTaskList"] {
+        p.feed_live(&format!("{source}.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=BACON_IN_COMBAT_PHASE value=1"),&cat);
+    }
+    p.feed_live(
+        "GameState.DebugPrintPower() - TAG_CHANGE Entity=User tag=PLAYSTATE value=LOST",
+        &cat,
+    );
+    p.feed_live(
+        "PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity=Opponent tag=PLAYSTATE value=LOST",
+        &cat,
+    );
+    assert_eq!(p.displayed_state(&cat).unwrap().phase, "combat");
+    p.feed_live(
+        "PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity=User tag=PLAYSTATE value=LOST",
+        &cat,
+    );
+    assert!(p.displayed_state(&cat).is_none());
+}

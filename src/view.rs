@@ -65,6 +65,8 @@ pub struct View {
     pub matchup: String,
     pub stress_odds: Option<[i32; 3]>,
     pub team_odds: bool,
+    #[serde(skip)]
+    pub in_combat: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub passes: Vec<crate::replacement::PassTrial>,
     pub odds: Option<[i32; 3]>,
@@ -154,6 +156,54 @@ impl View {
             (own.and_then(|b| b.whelp), enemy.whelp),
         ))
     }
+    fn duos_combat(
+        &mut self,
+        s: &State,
+        cat: &Catalog,
+        first: Option<&crate::log::Wave>,
+        team: Option<&[Seen; 4]>,
+        hold_first: bool,
+    ) {
+        let current = |b: &Seen| {
+            b.turn == s.turn
+                && !b.board.is_empty()
+                && b.board.iter().all(|c| c.health > 0 && !c.name.is_empty())
+        };
+        let team = team.filter(|boards| {
+            boards.iter().all(current) && combat::team_blocker(boards.each_ref(), true).is_none()
+        });
+        self.advice.detail.clear();
+        if (hold_first || team.is_none())
+            && let Some(w) = first.filter(|w| {
+                current(&w.left)
+                    && current(&w.right)
+                    && combat::wave_blockers(&w.left)
+                        .chain(combat::wave_blockers(&w.right))
+                        .next()
+                        .is_none()
+            })
+        {
+            self.fight(
+                &w.left.board,
+                w.left.gems,
+                Some(&w.left),
+                &w.right,
+                cat,
+                if w.ours { "You" } else { "Partner" },
+            );
+            if self.odds.is_some() {
+                self.advice.name = "First fight simulation".into();
+                self.matchup = format!("1v1 · {}", self.matchup);
+                return;
+            }
+        }
+        if let Some(boards) = team {
+            self.team(boards.each_ref(), cat, true, s);
+            if self.team_odds {
+                self.advice.name = "Final fight simulation".into();
+            }
+        }
+    }
     fn risk(&mut self, e: &combat::Estimate, s: &State, recent: bool) {
         let mut detail = format!(
             "~{:.1} average damage · ~{}% lethal · {} trials",
@@ -202,7 +252,7 @@ impl View {
             self.team_odds = true;
             self.odds = Some(odds);
             self.matchup = if known {
-                format!("Duos · T{} opening boards", boards[0].turn)
+                format!("Both teams · All four boards · T{}", boards[0].turn)
             } else {
                 format!(
                     "Duos · ally T{} · rivals T{}/T{} · mixed leads",
@@ -348,7 +398,7 @@ pub fn board_meter(cards: &[Card], seen: Option<&Seen>) -> (String, Option<i32>)
 }
 
 pub fn view(p: &Parser, cat: &Catalog, idle: bool, manual: Option<usize>) -> View {
-    live_view(p, cat, idle, manual, None)
+    build_view(p, cat, idle, manual, None, false)
 }
 pub fn live_view(
     p: &Parser,
@@ -356,6 +406,20 @@ pub fn live_view(
     idle: bool,
     manual: Option<usize>,
     profile: Option<&crate::endgame::Profile>,
+) -> View {
+    build_view(p, cat, idle, manual, profile, false)
+}
+/// Keep hypothetical scouting forecasts available to offline calibration only.
+pub fn calibration_view(p: &Parser, cat: &Catalog) -> View {
+    build_view(p, cat, false, None, None, true)
+}
+fn build_view(
+    p: &Parser,
+    cat: &Catalog,
+    idle: bool,
+    manual: Option<usize>,
+    profile: Option<&crate::endgame::Profile>,
+    calibration: bool,
 ) -> View {
     let mut v = View::default();
     let mut runs = vec![];
@@ -582,28 +646,34 @@ pub fn live_view(
         }
         v.tabs[1].push(page("Offers · advisor order", rows));
     } else if s.phase == "combat" {
-        if let Some(w) = p.displayed_wave().filter(|x| x.left.turn == s.turn) {
-            v.fight(
-                &w.left.board,
-                w.left.gems,
-                Some(&w.left),
-                &w.right,
+        v.in_combat = true;
+        if s.mode == "duos" {
+            v.duos_combat(
+                &s,
                 cat,
-                if w.ours { "You" } else { "Partner" },
-            )
-        }
-        if let Some(team) = p.teams.get(&s.turn) {
-            v.team(team.each_ref(), cat, true, &s)
-        }
-        if v.odds.is_none() {
-            v.advice.detail = v
-                .notes
-                .iter()
-                .find(|(k, _)| matches!(k.as_str(), "ODDS" | "TEAM"))
-                .map(|(_, msg)| msg.clone())
-                .unwrap_or_else(|| "Waiting for the opening boards".into());
-        } else if s.mode == "duos" && !v.team_odds {
-            v.matchup = format!("Opening 1v1 · {}", v.matchup);
+                p.displayed_wave(),
+                p.teams.get(&s.turn),
+                p.showing_first(),
+            );
+        } else {
+            if let Some(w) = p.displayed_wave().filter(|w| w.left.turn == s.turn) {
+                v.fight(
+                    &w.left.board,
+                    w.left.gems,
+                    Some(&w.left),
+                    &w.right,
+                    cat,
+                    "You",
+                );
+            }
+            if v.odds.is_none() {
+                v.advice.detail = v
+                    .notes
+                    .iter()
+                    .find(|(k, _)| k == "ODDS")
+                    .map(|(_, msg)| msg.clone())
+                    .unwrap_or_else(|| "Waiting for the opening boards".into());
+            }
         }
         let mut threats: Vec<_> = s
             .opponent_board
@@ -691,7 +761,8 @@ pub fn live_view(
         }
         shop_grades(&mut v, &s, cat);
         shop_outlook(&mut v, &s, cat, partner.build);
-        if let (Some(ally), Some(enemy), Some(other)) = (partner.seen, seen, partner.rival)
+        if calibration
+            && let (Some(ally), Some(enemy), Some(other)) = (partner.seen, seen, partner.rival)
             && s.next != s.next_partner
             && (1..=4).contains(&(s.turn - other.turn))
         {
@@ -1019,10 +1090,12 @@ fn recruit(
             options.into_iter().map(|v| v.2).collect(),
         ));
     }
-    if let Some(e) = seen {
+    if s.mode == "solo"
+        && let Some(e) = seen
+    {
         v.fight(&s.board, s.gems, None, e, cat, "You");
         v.stale_odds = !(1..=2).contains(&(s.turn - e.turn));
-        if s.mode == "solo" && v.odds.is_some() {
+        if v.odds.is_some() {
             let risk = combat::solo_forecast(s, e, cat);
             v.odds = Some(risk.odds);
             if e.tier > 0 {
@@ -1697,6 +1770,63 @@ mod tests {
         assert!(pages[0].rows[0].detail.contains("2.00 avg"));
         assert!(pages[0].rows[1].detail.contains("8.00 avg"));
         assert_eq!(pages[1].rows.len(), 3);
+    }
+    #[test]
+    fn duos_only_promotes_a_complete_current_simulation() {
+        let cat = Catalog::default();
+        let state = State {
+            turn: 5,
+            mode: "duos".into(),
+            ..Default::default()
+        };
+        let side = |stats| Seen {
+            turn: 5,
+            hero: "Hero".into(),
+            board: vec![Card {
+                name: "Minion".into(),
+                attack: stats,
+                health: stats,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let opening = crate::log::Wave {
+            ours: false,
+            left: side(3),
+            right: side(1),
+        };
+        let mut all = [side(3), side(1), side(1), side(10)];
+        let simulate = |wave: Option<&crate::log::Wave>, team: Option<&[Seen; 4]>, hold| {
+            let mut v = View {
+                advice: row("Combat", "placeholder", ""),
+                ..Default::default()
+            };
+            v.duos_combat(&state, &cat, wave, team, hold);
+            v
+        };
+        let first = simulate(Some(&opening), Some(&all), true);
+        assert_eq!(first.advice.name, "First fight simulation");
+        assert!(first.matchup.contains("Partner"));
+        assert_eq!(first.odds, Some([100, 0, 0]));
+        assert!(!first.team_odds);
+        let last = simulate(Some(&opening), Some(&all), false);
+        assert_eq!(last.advice.name, "Final fight simulation");
+        assert!(last.team_odds);
+        assert_eq!(last.odds, Some([0, 0, 100]));
+        all[3].turn = 4;
+        assert!(!simulate(Some(&opening), Some(&all), false).team_odds);
+        all[3].turn = 5;
+        all[3].board[0].name = "Auto Assembler".into();
+        let blocked = simulate(Some(&opening), Some(&all), false);
+        assert_eq!(blocked.odds, first.odds);
+        assert_eq!(blocked.advice.name, first.advice.name);
+        all[3].board.clear();
+        let blank = simulate(None, Some(&all), false);
+        assert!(blank.odds.is_none() && blank.advice.detail.is_empty() && blank.notes.is_empty());
+        let mut unknown = opening;
+        unknown.left.board[0].name = "Sneed's New Shredder".into();
+        let missing = simulate(Some(&unknown), None, false);
+        assert!(missing.odds.is_none() && missing.matchup.is_empty() && missing.notes.is_empty());
     }
     #[test]
     fn unsupported_effect_hides_single_wave_odds() {

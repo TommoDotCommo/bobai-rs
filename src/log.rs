@@ -6,6 +6,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 #[derive(Default)]
 struct Entity {
@@ -91,6 +92,7 @@ pub struct Parser {
     playback: Option<State>,
     animating: bool,
     opening: Option<Wave>,
+    first_until: Option<Instant>,
     wave_key: (i32, i32, i32),
     pub history: Vec<Wave>,
     pub teams: BTreeMap<i32, [Seen; 4]>,
@@ -121,11 +123,23 @@ impl Parser {
         self.snapshot(cat)
     }
     pub fn displayed_wave(&self) -> Option<&Wave> {
-        if self.animating {
-            self.opening.as_ref()
-        } else {
-            self.wave.as_ref()
+        self.opening.as_ref()
+    }
+    pub(crate) fn showing_first(&self) -> bool {
+        self.first_until.is_some()
+    }
+    fn advance_display(&mut self, now: Instant) -> bool {
+        if self.first_until.is_some_and(|end| now >= end) {
+            self.first_until = None;
+            return true;
         }
+        false
+    }
+    fn clear_playback(&mut self) {
+        self.animating = false;
+        self.playback = None;
+        self.opening = None;
+        self.first_until = None;
     }
     /// Only the live tail consumes playback markers. Never apply a second
     /// copy of GameState entity mutations or change recording boundaries.
@@ -135,32 +149,48 @@ impl Parser {
             if let Some(val) = msg.trim().strip_prefix(PHASE) {
                 self.animating = val.trim() == "1";
                 if !self.animating {
-                    self.playback = None;
-                    self.opening = None;
+                    self.clear_playback();
                 }
+                self.changes += 1;
+            } else if self.animating
+                && let Some((label, result)) = msg
+                    .trim()
+                    .strip_prefix("TAG_CHANGE Entity=")
+                    .and_then(|line| line.split_once(" tag=PLAYSTATE value="))
+                && matches!(result, "WON" | "LOST" | "CONCEDED" | "DISCONNECTED")
+                && self
+                    .local()
+                    .is_some_and(|(_, player)| self.reference(label) == player.id)
+            {
+                // Game-ending rounds may have no phase-off event.
+                self.clear_playback();
                 self.changes += 1;
             }
             return;
         }
+        let waiting = self.opening.is_none();
         self.feed(line, cat);
         if line.contains("GameState.SendOption()") {
-            self.animating = false;
-            self.playback = None;
-            self.opening = None;
+            self.clear_playback();
         } else if line.contains("GameState.DebugPrintPower()") {
             if line.contains(PHASE) && line.trim_end().ends_with("value=1") {
                 self.playback = self.snapshot(cat).filter(|s| s.phase == "combat");
                 self.opening = None;
-            } else if self.opening.is_none()
+                self.first_until = None;
+            } else if waiting
                 && line.contains("BLOCK_START BlockType=ATTACK")
-                && let Some(w) = self.wave.as_ref()
+                && let Some(w) = self.opening.as_ref()
                 && let Some(state) = self.playback.as_mut().filter(|s| s.turn == w.left.turn)
             {
                 state.board = w.left.board.clone();
                 state.opponent_board = w.right.board.clone();
                 state.gems = w.left.gems;
                 state.enemy_gems = w.right.gems;
-                self.opening = Some(w.clone());
+                // All three waves can arrive in a single log read. Let the
+                // opening result be readable before displaying the team result.
+                if state.mode == "duos" {
+                    self.first_until = Some(Instant::now() + Duration::from_secs(2));
+                }
             }
         }
     }
@@ -1097,6 +1127,10 @@ impl Parser {
         if self.recording {
             self.tape.waves.push(wave.clone());
         }
+        // Later waves contain damaged survivors. Never label them as the opener.
+        if self.opening.as_ref().is_none_or(|w| w.left.turn != turn) {
+            self.opening = Some(wave.clone());
+        }
         self.wave = Some(wave);
     }
     pub fn lobby(&self, cat: &Catalog) -> Vec<(i32, i32, Card, i32, i32, String)> {
@@ -1158,7 +1192,8 @@ impl Tail {
         let mut file = File::open(&path)?;
         let m = file.metadata()?;
         let idle = m.modified()?.elapsed().is_ok_and(|d| d.as_secs() > 120);
-        let mut changed = idle != self.idle;
+        // A quiet log still needs a repaint when the first result expires.
+        let mut changed = self.parser.advance_display(Instant::now()) || idle != self.idle;
         self.idle = idle;
         if self.path != path || m.len() < self.offset {
             self.parser = Parser {
@@ -1193,6 +1228,20 @@ impl Tail {
 #[cfg(test)]
 mod attack_tests {
     use super::*;
+    #[test]
+    fn opening_deadline_expires_once_and_resets_on_phase_change() {
+        let now = Instant::now();
+        let mut p = Parser {
+            first_until: Some(now + Duration::from_secs(2)),
+            ..Default::default()
+        };
+        assert!(!p.advance_display(now));
+        assert!(p.advance_display(now + Duration::from_secs(2)));
+        assert!(!p.advance_display(now + Duration::from_secs(3)));
+        p.first_until = Some(now + Duration::from_secs(5));
+        p.feed_live("PowerTaskList.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=BACON_IN_COMBAT_PHASE value=0",&Catalog::default());
+        assert!(!p.showing_first());
+    }
     #[test]
     fn whelp_requires_matching_active_power_and_consistent_tags() {
         let mut p = Parser::default();

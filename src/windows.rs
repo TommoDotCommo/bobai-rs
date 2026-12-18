@@ -748,7 +748,7 @@ impl Ui {
                 v.advice.art.clone(),
             ))
         }
-        if s.compact && v.advice.name == "Combat" {
+        if s.compact && v.in_combat {
             let text = match v.odds {
                 Some([w, t, l]) => format!(
                     "{} · {w}% win · {t}% tie · {l}% loss",
@@ -774,7 +774,7 @@ impl Ui {
                     &plan.comparison.headline(),
                 ) + 3;
             }
-            if v.advice.name != "Combat" || v.odds.is_none() {
+            if !v.in_combat || v.odds.is_none() {
                 py += 6;
                 py += a.text(14, py, 350, 17, LIGHT, false, &v.advice.detail) + 6;
             }
