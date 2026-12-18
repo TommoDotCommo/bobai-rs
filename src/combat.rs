@@ -193,6 +193,7 @@ impl<'a> Unit<'a> {
 #[derive(Clone)]
 struct Side<'a> {
     units: Vec<Unit<'a>>,
+    hand_stats: &'a [Card],
     shredder: Vec<Unit<'a>>,
     deity: Option<Deity>,
     fallen_aberrations: Vec<Unit<'a>>,
@@ -251,18 +252,20 @@ impl<'a> Side<'a> {
                 }
                 std::sync::Arc::new(pools)
             });
+        let hand_stats = board
+            .iter()
+            .find_map(|c| c.shredder_hand.as_deref())
+            .unwrap_or_default();
         Self {
             pools,
             deity: None,
             fallen_aberrations: vec![],
             dead_mechs: vec![],
             salvaged: vec![],
-            shredder: board
+            hand_stats,
+            shredder: hand_stats
                 .iter()
-                .find_map(|c| c.shredder_hand.as_ref())
-                .into_iter()
-                .flatten()
-                .filter(|v| v.health > 0 && v.minion())
+                .filter(|v| v.health > 0 && v.unlocked_minion())
                 .map(|v| Unit::from(v, cat))
                 .collect(),
             units: board
@@ -587,14 +590,19 @@ impl<'a> Side<'a> {
                     }
                 }
                 "Choral Mrrrglr" => {
-                    for u in &self.shredder {
-                        self.units[i].a += m * u.a;
-                        self.units[i].h += m * u.h;
+                    for u in self.hand_stats.iter().filter(|u| u.minion()) {
+                        self.units[i].a += m * u.attack;
+                        self.units[i].h += m * u.health;
                     }
                 }
                 "Costume Enthusiast" => {
-                    self.units[i].a +=
-                        m * self.shredder.iter().map(|u| u.a).max().unwrap_or_default()
+                    self.units[i].a += m * self
+                        .hand_stats
+                        .iter()
+                        .filter(|u| u.minion())
+                        .map(|u| u.attack)
+                        .max()
+                        .unwrap_or_default()
                 }
                 "Fire-forged Evoker" => {
                     if let Some((a, h)) = source.script {
@@ -2863,6 +2871,45 @@ mod trigger_tests {
             (us.units[0].a, us.units[0].h, us.units[0].shield),
             (2, 4, false)
         );
+    }
+    #[test]
+    fn hand_stats_and_summons_are_distinct_from_playing() {
+        let cat = Catalog::default();
+        let mut s = State::default();
+        for name in [
+            "Sneed's New Shredder",
+            "Choral Mrrrglr",
+            "Costume Enthusiast",
+        ] {
+            s.board.push(Card {
+                name: name.into(),
+                attack: 1,
+                health: 1,
+                ..Default::default()
+            });
+        }
+        for (reason, n) in [
+            (HandRestriction::Locked, 20),
+            (HandRestriction::DiesOnPlay, 5),
+        ] {
+            s.hand.push(Card {
+                hand_restriction: Some(reason),
+                card_type: "MINION".into(),
+                attack: n,
+                health: n,
+                ..Default::default()
+            });
+        }
+        s.sync_shredder();
+        let mut side = Side::new(&s.board, &cat, (1, 1));
+        let mut rng = StdRng::seed_from_u64(7);
+        side.start(&mut rng);
+        assert_eq!((side.units[1].a, side.units[1].h), (26, 26));
+        assert_eq!(side.units[2].a, 21);
+        let body = side.units.remove(0);
+        side.death(0, body, &mut rng);
+        assert_eq!(side.units[0].h, 5);
+        assert!(side.units[0].shield);
     }
     #[test]
     fn shredder_summons_shielded_highest_health_without_consuming_hand() {

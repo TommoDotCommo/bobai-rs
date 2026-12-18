@@ -308,6 +308,9 @@ pub fn offers<'a>(s: &'a State, cat: &Catalog) -> Vec<&'a Card> {
 }
 
 pub fn effects(c: &Card, cat: &Catalog) -> Vec<Effect> {
+    if !c.safe_to_play() {
+        return vec![];
+    }
     if let Some(es) = cat.effects.get(&c.card_id) {
         return es.clone();
     }
@@ -376,6 +379,9 @@ impl Line {
             score += ((n - 5).max(0) as f64 * 1.35).min(13.)
         }
         for c in &s.hand {
+            if c.restriction() == Some(HandRestriction::Locked) {
+                continue;
+            }
             score += if c.minion() {
                 value(c, b, cat) * 0.36
             } else {
@@ -551,7 +557,11 @@ pub fn shredder_targets(s: &State) -> Vec<(&Card, f64)> {
     if slots == 0 {
         return vec![];
     }
-    let mut hand = s.hand.iter().filter(|c| c.minion()).collect::<Vec<_>>();
+    let mut hand = s
+        .hand
+        .iter()
+        .filter(|c| c.unlocked_minion())
+        .collect::<Vec<_>>();
     hand.sort_by_key(|c| std::cmp::Reverse(c.health));
     let mut out = vec![];
     let mut left = slots;
@@ -589,7 +599,7 @@ fn recruit_reveal(s: &State, id: &str, cat: &Catalog) -> Option<(f64, String)> {
     let outcome = |c: &Card| {
         let v = value(c, &s.board, cat);
         let mut worth = if s.board.len() < 7 { v } else { v * 0.36 };
-        if s.board.iter().any(Card::shredder) && s.hand.iter().all(|v| !v.minion()) {
+        if s.board.iter().any(Card::shredder) && s.hand.iter().all(|v| !v.unlocked_minion()) {
             let mut shielded = c.clone();
             shielded.divine_shield = true;
             let penalty = if cat.description(c).is_some_and(|d| d.has("BATTLECRY")) {
@@ -1105,6 +1115,9 @@ fn expand(
         }
     }
     for c in &s.hand {
+        if !c.safe_to_play() {
+            continue;
+        }
         if c.minion() {
             if !replacing && let Some(mut x) = partner.offer(line, c, cat) {
                 x.bonus += strategy.pass_bonus();
@@ -1149,7 +1162,7 @@ fn expand(
                 x.stop = true
             }
             out.push(x)
-        } else if !replacing && c.card_type != "LOCKED" {
+        } else if !replacing {
             for e in effects(c, cat) {
                 if e.target {
                     for i in 0..s.board.len() {
@@ -1238,7 +1251,7 @@ fn expand(
         }
     }
     if s.board.len() == 7
-        && s.hand.iter().any(Card::minion)
+        && s.hand.iter().any(|c| c.minion() && c.safe_to_play())
         && !line.actions.iter().any(|a| a.kind == "SELL")
     {
         let build = fit(&s.board, cat).map(|r| r.0);
@@ -1551,7 +1564,9 @@ fn search(
     {
         if first.kind == "PLAY"
             && let Some(card) = s.get(first.target_entity_id)
-            && winner.state.hand.iter().any(|c| c.name == card.name)
+            && shredder_targets(&winner.state)
+                .iter()
+                .any(|(c, weight)| c.name == card.name && *weight == 1.)
         {
             first.detail += &format!(" · Keep the other {} in hand for Shredder", card.name);
         } else {
@@ -1655,7 +1670,7 @@ pub fn power_option(
             if let Some(enemy) = seen.filter(|e| (1..=2).contains(&(s.turn - e.turn))) {
                 let copies = |c: &Card| {
                     s.owned()
-                        .filter(|v| v.minion() && !v.golden && v.name == c.name)
+                        .filter(|v| v.unlocked_minion() && !v.golden && v.name == c.name)
                         .count()
                 };
                 if let Some(c) = enemy

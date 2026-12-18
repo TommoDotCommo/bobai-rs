@@ -152,6 +152,28 @@ impl History {
                     params![session, r.start, serde_json::to_string(&r.tape)?],
                 )?;
                 if changed == 0 && !r.tape.engine.is_empty() {
+                    // Backfill Tomb Turning only when the exact decision and hand
+                    // entity match. Preserve the original advice and numeric precision.
+                    for (i, step) in r.tape.steps.iter().enumerate() {
+                        for (j, c) in step.state.hand.iter().enumerate() {
+                            if c.restriction() != Some(crate::model::HandRestriction::DiesOnPlay)
+                                || c.entity_id <= 0
+                                || step.time.is_empty()
+                                || c.card_id.is_empty()
+                            {
+                                continue;
+                            }
+                            tx.execute("UPDATE detailed SET tape=json_insert(tape,?1||'.handRestriction','diesOnPlay')
+                                WHERE session=?2 AND started=?3
+                                AND json_extract(tape,?4||'.time')=?5
+                                AND json_extract(tape,?4||'.state.turn')=?6
+                                AND json_extract(tape,?1||'.entityId')=?7
+                                AND json_extract(tape,?1||'.cardId')=?8
+                                AND json_type(tape,?1||'.handRestriction') IS NULL",
+                                params![format!("$.steps[{i}].state.hand[{j}]"),session,r.start,
+                                    format!("$.steps[{i}]"),step.time,step.state.turn,c.entity_id,c.card_id])?;
+                        }
+                    }
                     // Parse once per existing recording. Updating each card through
                     // json_set separately rewrote megabytes per combat in the live loop.
                     let original: String = tx.query_row(
@@ -424,6 +446,47 @@ mod tests {
         assert_eq!(t.waves[0].left.secrets, ["TB_Bacon_Secrets_15"]);
         assert_eq!(t.teams[&5][1].whelp, Some(5));
         assert_eq!(t.teams[&5][2].whelp, None);
+    }
+    #[test]
+    fn tomb_turning_backfill_requires_the_original_entity_and_preserves_advice() {
+        use crate::model::{Card, HandRestriction};
+        let mut db = History::init(Connection::open_in_memory().unwrap()).unwrap();
+        let path = Path::new("session/Power.log");
+        let mut r = Finish {
+            start: "12:01".into(),
+            place: 1,
+            ..Default::default()
+        };
+        r.tape.engine = "old".into();
+        let mut step = crate::coach::Step {
+            time: "12:03".into(),
+            suggested: "historical".into(),
+            ..Default::default()
+        };
+        step.state.turn = 10;
+        step.state.hand = vec![Card {
+            entity_id: 42,
+            card_id: "test".into(),
+            ..Default::default()
+        }];
+        r.tape.steps.push(step);
+        db.save(path, std::slice::from_ref(&r)).unwrap();
+        r.tape.steps[0].suggested = "new".into();
+        r.tape.steps[0].state.hand[0].hand_restriction = Some(HandRestriction::DiesOnPlay);
+        r.tape.steps[0].state.hand[0].entity_id = 43;
+        db.save(path, std::slice::from_ref(&r)).unwrap();
+        assert!(db.recordings().unwrap()[0].1.steps[0].state.hand[0].safe_to_play());
+        r.tape.steps[0].state.hand[0].entity_id = 42;
+        for _ in 0..2 {
+            db.save(path, std::slice::from_ref(&r)).unwrap();
+        }
+        let games = db.recordings().unwrap();
+        let saved = &games[0].1.steps[0];
+        assert_eq!(saved.suggested, "historical");
+        assert_eq!(
+            saved.state.hand[0].restriction(),
+            Some(HandRestriction::DiesOnPlay)
+        );
     }
     #[test]
     fn attack_backfill_preserves_original_advice_and_richer_timeline() {

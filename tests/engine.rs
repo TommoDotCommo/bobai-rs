@@ -393,3 +393,150 @@ fn playback_stops_only_on_the_local_final_result() {
     );
     assert!(p.displayed_state(&cat).is_none());
 }
+
+#[test]
+fn hand_restrictions_follow_entities_and_expire() {
+    let cat = Catalog::default();
+    let mut p = Parser::default();
+    for l in stream().lines() {
+        p.feed(l, &cat);
+    }
+    let power =
+        |p: &mut Parser, msg: &str| p.feed(&format!("GameState.DebugPrintPower() - {msg}"), &cat);
+    for msg in [
+        "FULL_ENTITY - Creating ID=61 CardID=Test",
+        "tag=CONTROLLER value=4",
+        "tag=ZONE value=HAND",
+        "tag=CARDTYPE value=MINION",
+        "tag=ZONE_POSITION value=1",
+        "tag=ATK value=20",
+        "tag=HEALTH value=20",
+        "tag=BACON_DUO_PASSABLE value=1",
+        "tag=BACON_DUO_NOTPASSABLE value=1",
+        "tag=LITERALLY_UNPLAYABLE value=1",
+        "tag=UNPLAYABLE_VISUALS value=1",
+    ] {
+        power(&mut p, msg);
+    }
+    let hand = |p: &Parser| p.snapshot(&cat).unwrap().hand.remove(0);
+    assert!(hand(&p).minion() && !hand(&p).passable);
+    assert_eq!(hand(&p).restriction(), Some(HandRestriction::Locked));
+    for msg in [
+        "TAG_CHANGE Entity=61 tag=LITERALLY_UNPLAYABLE value=0",
+        "TAG_CHANGE Entity=61 tag=UNPLAYABLE_VISUALS value=0",
+        "TAG_CHANGE Entity=61 tag=BACON_DUO_NOTPASSABLE value=0",
+        "FULL_ENTITY - Creating ID=62 CardID=BG34_888e",
+        "tag=CARDTYPE value=ENCHANTMENT",
+        "tag=ATTACHED value=61",
+        "tag=ZONE value=SETASIDE",
+    ] {
+        power(&mut p, msg);
+    }
+    assert!(hand(&p).safe_to_play() && hand(&p).passable);
+    power(&mut p, "TAG_CHANGE Entity=62 tag=ZONE value=PLAY");
+    assert_eq!(hand(&p).restriction(), Some(HandRestriction::DiesOnPlay));
+    let v = view::view(&p, &cat, false, None);
+    assert!(
+        v.notes
+            .iter()
+            .any(|(k, m)| k == "Hold" && m.contains("Dies if played"))
+    );
+    power(&mut p, "TAG_CHANGE Entity=61 tag=IMMOLATING value=1");
+    power(&mut p, "TAG_CHANGE Entity=62 tag=ZONE value=GRAVEYARD");
+    assert_eq!(hand(&p).restriction(), Some(HandRestriction::DiesOnPlay));
+    power(&mut p, "TAG_CHANGE Entity=61 tag=IMMOLATING value=0");
+    assert!(hand(&p).safe_to_play());
+    for (err, reason) in [
+        ("REQ_LITERALLY_UNPLAYABLE", HandRestriction::Locked),
+        ("REQ_TARGET_TO_PLAY", HandRestriction::NoTarget),
+    ] {
+        p.feed(&format!("GameState.DebugPrintOptions() - option 1 type=POWER mainEntity=[name=Test id=61 zone=HAND] error={err}"),&cat);
+        assert_eq!(hand(&p).restriction(), Some(reason));
+        p.feed("GameState.DebugPrintOptions() - id=2", &cat);
+        assert!(hand(&p).safe_to_play());
+    }
+}
+
+#[test]
+fn unsafe_hand_cards_never_enable_plays_passes_or_sales() {
+    let cat = Catalog::default();
+    let mut c = card("Pair", 100, 100);
+    c.passable = true;
+    let mut ally = team_board(c.clone());
+    ally.board.push(c.clone());
+    let mut s = State {
+        mode: "duos".into(),
+        phase: "recruit".into(),
+        turn: 6,
+        tavern_tier: 3,
+        health: 30,
+        gold: 1,
+        hand: vec![c],
+        ..Default::default()
+    };
+    for restriction in [
+        HandRestriction::Locked,
+        HandRestriction::DiesOnPlay,
+        HandRestriction::NoTarget,
+    ] {
+        s.hand[0].hand_restriction = Some(restriction);
+        for full in [false, true] {
+            s.board.clear();
+            if full {
+                for i in 1..=7 {
+                    let mut b = card("Weak", 1, 1);
+                    b.zone_position = i;
+                    b.entity_id = i + 10;
+                    s.board.push(b);
+                }
+            }
+            let partner = planner::Partner::new(&s, &cat, Some(&ally), None);
+            let result = planner::advise(&s, &cat, None, &partner, &mut vec![]);
+            assert!(
+                result
+                    .iter()
+                    .all(|a| !matches!(a.kind, "PLAY" | "PASS" | "SELL"))
+            );
+            let bad = planner::Action {
+                kind: "PLAY",
+                target_entity_id: 1,
+                ..Default::default()
+            };
+            assert!(bobai::validation::check_plan(&s, &cat, &[bad]).is_err());
+        }
+    }
+    s.board.clear();
+    s.hand[0].hand_restriction = None;
+    assert!(
+        planner::plan(&s, &cat, None)
+            .iter()
+            .any(|a| a.kind == "PLAY")
+    );
+}
+
+#[test]
+fn locked_spells_and_legacy_cards_remain_unavailable() {
+    let mut cat = Catalog::default();
+    cat.effects.insert(
+        "Coin".into(),
+        vec![Effect {
+            kind: "GAIN_GOLD".into(),
+            amount: 1,
+            ..Default::default()
+        }],
+    );
+    for mut c in [
+        Card {
+            card_id: "Coin".into(),
+            card_type: "SPELL".into(),
+            hand_restriction: Some(HandRestriction::Locked),
+            ..Default::default()
+        },
+        serde_json::from_value(json!({"cardId":"Coin","cardType":"LOCKED"})).unwrap(),
+    ] {
+        assert!(planner::effects(&c, &cat).is_empty());
+        c.hand_restriction = None;
+        c.card_type = "SPELL".into();
+        assert_eq!(planner::effects(&c, &cat).len(), 1);
+    }
+}

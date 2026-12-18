@@ -143,6 +143,9 @@ impl Art {
                                     ui.set_min_height(40.);
                                     ui.label(Text::new(&c.name).color(BLUE).size(15.).strong());
                                 });
+                                if let Some(reason) = c.restriction() {
+                                    ui.label(Text::new(reason.label()).strong().color(HONEY));
+                                }
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing.x = 3.;
                                     if c.minion() {

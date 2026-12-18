@@ -879,6 +879,13 @@ impl Ui {
                 py += a.text(16, py + 4, 346, 17, DIM, false, &v.advice.detail) + 6;
             }
             if s.focus {
+                for (label, msg) in &v.notes {
+                    match label.as_str() {
+                        "Hold" => py = a.insight(py, label, msg, RED),
+                        "Locked" => py = a.insight(py, label, msg, GOLD),
+                        _ => {}
+                    }
+                }
                 if let Some((label, msg)) = v.focus_hint() {
                     py += 3;
                     let color = if matches!(label.as_str(), "RISK" | "CLEAVE") {
@@ -918,8 +925,8 @@ impl Ui {
                         continue;
                     }
                     let color = match name.as_str() {
-                        "RISK" | "CLEAVE" => RED,
-                        "AHEAD" | "POWER" => GOLD,
+                        "Hold" | "RISK" | "CLEAVE" => RED,
+                        "Locked" | "AHEAD" | "POWER" => GOLD,
                         "DUOS" | "ALLY" | "TEAM" => MINT,
                         _ => HUD_LILAC,
                     };

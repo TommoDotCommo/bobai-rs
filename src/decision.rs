@@ -122,7 +122,10 @@ impl Pool {
             if core
                 || (pairs
                     && own == 2
-                    && s.owned().filter(|c| !c.golden && c.name == d.name).count() == 2)
+                    && s.owned()
+                        .filter(|c| c.unlocked_minion() && !c.golden && c.name == d.name)
+                        .count()
+                        == 2)
             {
                 out.held += known;
                 out.targets += left;
@@ -180,7 +183,7 @@ pub fn team_plan(s: &State, p: &Partner) -> Option<String> {
     let target = s
         .hand
         .iter()
-        .filter(|c| c.passable)
+        .filter(|c| c.passable && c.safe_to_play())
         .map(|c| (c, 1))
         .chain(
             s.shop

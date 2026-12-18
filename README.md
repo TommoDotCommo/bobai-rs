@@ -6,6 +6,12 @@ A standalone Battlegrounds advisor for Solo and Duos. It reads Hearthstone Power
 
 Download a Windows x64 ZIP from [Releases](https://github.com/TommoDotCommo/bobai-rs/releases). Extract both executables to the same folder and read START-HERE.md. Close both the tray process and Control Centre before replacing binaries between games.
 
+## Hand restrictions in v0.34.1
+
+The recruit panel shows **Locked** for unavailable cards and **Hold** for minions that would die if played this turn. H1 means the leftmost card in hand. BobAI waits for the game to clear the restriction before suggesting a play. It also avoids passing these cards or selling a minion to make room for one. It does not plan deliberate sacrifices to trigger Deathrattles.
+
+Combat treats a summon from hand separately from playing a card. Sneed’s New Shredder can use a Tomb Turned minion. The simulator assumes locked minions are unavailable to Shredder but still contribute to hand stat totals. Reimporting matching logs can add missing Tomb Turning warnings without changing the recorded advice.
+
 ## Checking saved combats in v0.34
 
 Open **Validation → Check saved combats** or run `bobai.exe combat-check`. The check reads up to 60 local recordings, including games whose raw logs have rotated out. It writes the latest report to `combat-review.json` in the local cache. Use **Import logs** to fill gaps in older combat snapshots when the matching Power logs still exist.

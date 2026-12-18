@@ -76,7 +76,8 @@ pub struct Comparisons {
 }
 
 pub(crate) fn eligible_pass(c: &Card, ally: &Seen) -> bool {
-    c.minion()
+    c.safe_to_play()
+        && c.minion()
         && !c.golden
         && !c.ally_triple
         && !c.name.is_empty()

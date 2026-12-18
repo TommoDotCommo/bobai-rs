@@ -86,7 +86,7 @@ pub struct Parser {
     picking: bool,
     choices: Vec<i32>,
     usable: HashMap<i32, i32>,
-    blocked: HashSet<i32>,
+    blocked: HashMap<i32, HandRestriction>,
     source: i32,
     targets: HashMap<i32, Vec<i32>>,
     shop_tribes: std::collections::BTreeSet<String>,
@@ -375,8 +375,14 @@ impl Parser {
                 *self.usable.entry(id).or_default() += 1;
                 self.source = id;
             }
-            if matches!(err, "REQ_LITERALLY_UNPLAYABLE" | "REQ_TARGET_TO_PLAY") {
-                self.blocked.insert(id);
+            match err {
+                "REQ_LITERALLY_UNPLAYABLE" => {
+                    self.blocked.insert(id, HandRestriction::Locked);
+                }
+                "REQ_TARGET_TO_PLAY" => {
+                    self.blocked.entry(id).or_insert(HandRestriction::NoTarget);
+                }
+                _ => {}
             }
         } else if msg.starts_with("target ") && self.source > 0 {
             let target = self.reference(
@@ -742,7 +748,7 @@ impl Parser {
             venomous: e.yes("VENOMOUS"),
             poisonous: e.yes("POISONOUS"),
             frozen: e.yes("FROZEN"),
-            passable: e.yes("BACON_DUO_PASSABLE"),
+            passable: e.yes("BACON_DUO_PASSABLE") && !e.yes("BACON_DUO_NOTPASSABLE"),
             pair: e.yes("BACON_PAIR_CANDIDATE"),
             ally_triple: e.yes("BACON_DUO_TRIPLE_CANDIDATE_TEAMMATE"),
             ally_pair: e.yes("BACON_DUO_PAIR_CANDIDATE_TEAMMATE"),
@@ -780,8 +786,14 @@ impl Parser {
         if c.tribes.is_empty() && !matches!(e.s("CARDRACE"), "" | "INVALID") {
             c.tribes.push(e.s("CARDRACE").into())
         }
-        if self.blocked.contains(&e.id) && e.s("ZONE") == "HAND" {
-            c.card_type = "LOCKED".into()
+        if e.s("ZONE") == "HAND" {
+            c.hand_restriction = if e.yes("LITERALLY_UNPLAYABLE") || e.yes("UNPLAYABLE_VISUALS") {
+                Some(HandRestriction::Locked)
+            } else if c.minion() && e.yes("IMMOLATING") {
+                Some(HandRestriction::DiesOnPlay)
+            } else {
+                self.blocked.get(&e.id).copied()
+            };
         }
         c
     }
@@ -871,6 +883,8 @@ impl Parser {
             s.phase = "recruit".into()
         }
         let button = format!("TB_BaconShopTechUp{:02}_Button", s.tavern_tier + 1);
+        let mut tomb_turned = HashSet::new();
+        let mut locks = HashSet::new();
         let mut attachments = HashMap::<i32, CombatTags>::new();
         let mut rituals = HashMap::<i32, u16>::new();
         let mut army = HashMap::new();
@@ -888,6 +902,20 @@ impl Parser {
             if active && kind == "ENCHANTMENT" && e.yes("ATTACHED") {
                 let id = e.n("ATTACHED");
                 match e.key.as_str() {
+                    "BG34_888e" => {
+                        tomb_turned.insert(id);
+                    }
+                    "BG22_HERO_201pe"
+                    | "BG26_350e2"
+                    | "BG27_HERO_801p2e"
+                    | "BG31_HERO_802pe"
+                    | "BG34_MidGameEffect_066e"
+                    | "BG34_MidGameEffect_067e"
+                    | "BG36_HERO_101pe"
+                    | "TB_BaconShop_HP_068e3"
+                    | "BG35_MagicItem_838te_lock" => {
+                        locks.insert(id);
+                    }
                     "BG32_172e" | "BG32_172_Ge" => {
                         let n = &mut attachments.entry(id).or_default().assemblers
                             [usize::from(e.key == "BG32_172_Ge")];
@@ -961,6 +989,15 @@ impl Parser {
                 if s.phase == "recruit" && matches!(kind, "MINION" | "BATTLEGROUND_SPELL") {
                     s.shop.push(self.card(e, cat))
                 }
+            }
+        }
+        for c in &mut s.hand {
+            if locks.contains(&c.entity_id) {
+                c.hand_restriction = Some(HandRestriction::Locked);
+            } else if tomb_turned.contains(&c.entity_id)
+                && c.restriction() != Some(HandRestriction::Locked)
+            {
+                c.hand_restriction = Some(HandRestriction::DiesOnPlay);
             }
         }
         for c in s

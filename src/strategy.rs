@@ -61,10 +61,9 @@ impl Strategy {
         let locked = current.is_some_and(|(b, _)| commitment(&s.board, b).committed);
         let mut best = score + if locked { 6 } else { 2 };
         for (hand, cards) in [(true, &s.hand), (false, &s.shop)] {
-            for c in cards
-                .iter()
-                .filter(|c| c.minion() && (hand || (s.hand.len() < 10 && c.cost <= s.gold)))
-            {
+            for c in cards.iter().filter(|c| {
+                c.minion() && c.safe_to_play() && (hand || (s.hand.len() < 10 && c.cost <= s.gold))
+            }) {
                 if !cat.builds.iter().any(|b| b.engines.contains(&c.name)) {
                     continue;
                 }

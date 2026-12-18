@@ -1163,6 +1163,24 @@ fn recruit(
     partner: &Partner,
     manual: Option<usize>,
 ) {
+    for (reason, label) in [
+        (HandRestriction::DiesOnPlay, "Hold"),
+        (HandRestriction::Locked, "Locked"),
+    ] {
+        let names = s
+            .hand
+            .iter()
+            .filter(|c| c.restriction() == Some(reason))
+            .map(|c| format!("{} (H{})", c.name, c.zone_position))
+            .collect::<Vec<_>>();
+        if !names.is_empty() {
+            let mut message = names.join(", ");
+            if reason == HandRestriction::DiesOnPlay {
+                message.push_str(" · Dies if played this turn");
+            }
+            v.note(label, message);
+        }
+    }
     let Some(first) = v.plan.first().cloned() else {
         return;
     };
@@ -1668,7 +1686,7 @@ fn dashboard(s: &State, cat: &Catalog) -> Page {
             let held = b
                 .engines
                 .iter()
-                .filter(|n| s.hand.iter().any(|c| &c.name == *n))
+                .filter(|n| s.hand.iter().any(|c| c.safe_to_play() && &c.name == *n))
                 .count();
             if held > 0 {
                 format!(
@@ -1694,7 +1712,11 @@ fn dashboard(s: &State, cat: &Catalog) -> Page {
                     .cards
                     .values()
                     .find(|d| d.is_pool_minion && &d.name == name)?;
-                let held = s.hand.iter().find(|c| &c.name == name);
+                let held = s
+                    .hand
+                    .iter()
+                    .filter(|c| &c.name == name)
+                    .min_by_key(|c| !c.safe_to_play());
                 let shop = s.shop.iter().find(|c| &c.name == name);
                 if held.is_none()
                     && shop.is_none()
@@ -1707,10 +1729,17 @@ fn dashboard(s: &State, cat: &Catalog) -> Page {
                 {
                     return None;
                 }
-                let (rank, loc) = if let Some(c) = held {
+                let (rank, loc) = if let Some(c) = held.filter(|c| c.safe_to_play()) {
                     (0, format!("Hand {}", c.zone_position))
                 } else if let Some(c) = shop {
                     (1, format!("Shop {} · {}g", c.zone_position, c.cost))
+                } else if let Some(c) = held {
+                    let label = if c.restriction() == Some(HandRestriction::Locked) {
+                        "Locked"
+                    } else {
+                        "Hold"
+                    };
+                    (2, format!("{label} · H{}", c.zone_position))
                 } else if d.tier > s.tavern_tier {
                     (
                         3,

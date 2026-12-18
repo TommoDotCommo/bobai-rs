@@ -2,9 +2,28 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum HandRestriction {
+    Locked,
+    NoTarget,
+    DiesOnPlay,
+}
+impl HandRestriction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Locked => "Locked",
+            Self::NoTarget => "No valid target",
+            Self::DiesOnPlay => "Dies if played this turn",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Card {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hand_restriction: Option<HandRestriction>,
     #[serde(skip_serializing_if = "CombatTags::empty")]
     pub combat: CombatTags,
     pub entity_id: i32,
@@ -65,6 +84,21 @@ impl CombatTags {
     }
 }
 impl Card {
+    pub fn restriction(&self) -> Option<HandRestriction> {
+        // Older recordings replaced the underlying card type with LOCKED.
+        if self.card_type == "LOCKED" || self.card_id == "BG36_520t" {
+            Some(HandRestriction::Locked)
+        } else {
+            self.hand_restriction
+        }
+    }
+    pub fn safe_to_play(&self) -> bool {
+        self.restriction().is_none()
+    }
+    pub fn unlocked_minion(&self) -> bool {
+        // Summoning isn't playing. Tomb Turned only triggers on play.
+        self.minion() && self.restriction() != Some(HandRestriction::Locked)
+    }
     pub fn shredder(&self) -> bool {
         self.card_id.trim_end_matches("_G") == "BG21_HERO_030t"
             || self.name == "Sneed's New Shredder"
@@ -174,11 +208,13 @@ impl State {
         self.board.iter().chain(&self.hand)
     }
     pub fn copies(&self, c: &Card) -> usize {
-        if !c.minion() || c.golden {
+        if !c.unlocked_minion() || c.golden {
             return 0;
         }
         self.owned()
-            .filter(|x| x.entity_id != c.entity_id && !x.golden && x.name == c.name)
+            .filter(|x| {
+                x.entity_id != c.entity_id && x.unlocked_minion() && !x.golden && x.name == c.name
+            })
             .count()
     }
     pub fn get(&self, id: i32) -> Option<&Card> {

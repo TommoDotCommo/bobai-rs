@@ -119,7 +119,7 @@ impl Profile {
         };
         if let Some(c) = s.board.iter().find(answer) {
             line += &format!(" Protect {} for a large trade.", c.name);
-        } else if let Some(c) = s.hand.iter().find(answer) {
+        } else if let Some(c) = s.hand.iter().filter(|c| c.safe_to_play()).find(answer) {
             line += &format!(" Consider {} in hand.", c.name);
         } else if s.hand.len() < 10
             && let Some(c) = s

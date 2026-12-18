@@ -202,7 +202,11 @@ pub fn check_plan(initial: &State, cat: &Catalog, plan: &[Action]) -> Result<Vec
                     .position(|v| v.entity_id == id)
                     .ok_or_else(|| anyhow::anyhow!("{} missing hand card", a.kind))?;
                 let card = s.hand.remove(i);
-                ensure!(card.card_type != "LOCKED", "locked card");
+                ensure!(
+                    card.safe_to_play(),
+                    "unsafe hand action: {:?}",
+                    card.restriction()
+                );
                 if a.kind == "PASS" {
                     ensure!(
                         s.mode == "duos" && a.cost == 1 && (card.passable || bought.contains(&id)),
