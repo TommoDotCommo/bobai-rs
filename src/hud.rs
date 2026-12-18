@@ -141,6 +141,12 @@ impl Surface {
             );
         }
         self.center(328, 6, 24, 20, LIGHT, if folded { "+" } else { "−" });
+        if tab == 4
+            && let Some(p) = pages.get(index)
+        {
+            self.meta_header(p);
+            return;
+        }
         if pages.len() > 1 {
             self.center(0, NAV, 32, 26, HUD_LILAC, "‹");
             self.center(320, NAV, 32, 26, HUD_LILAC, "›");
@@ -440,7 +446,7 @@ impl Surface {
             _ => self.run_row(y, item),
         }
     }
-    pub(super) unsafe fn resource(&self, x: i32, w: i32, label: &str, val: &str) {
+    pub(super) unsafe fn resource(&self, x: i32, y: i32, w: i32, label: &str, val: &str) {
         let (glyph, color) = match label {
             "HP" => ("♥", RED),
             "TURN" => ("◷", MINT),
@@ -451,15 +457,8 @@ impl Surface {
             "FREE" => ("↻", MINT),
             _ => ("✦", RED),
         };
-        self.round(x + 3, 4, w - 6, 58, 10, tint(color));
-        self.center(x + 3, 8, w - 6, 13, color, &format!("{glyph} {label}"));
-        self.center(
-            x + 4,
-            25,
-            w - 8,
-            if val.len() > 4 { 18 } else { 23 },
-            LIGHT,
-            val,
-        );
+        self.round(x + 2, y + 3, w - 4, 42, 9, tint(color));
+        self.center(x + 1, y + 4, w - 2, 13, color, &format!("{glyph} {label}"));
+        self.center(x + 2, y + 18, w - 4, 19, LIGHT, val);
     }
 }

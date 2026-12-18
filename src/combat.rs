@@ -1891,6 +1891,27 @@ mod trigger_tests {
         assert_eq!(side.units.len(), 6);
     }
     #[test]
+    fn reserve_wins_when_the_second_duel_clears_both_boards() {
+        let cat = Catalog::default();
+        let side = |a, h| crate::log::Seen {
+            board: vec![body("Unit", a, h)],
+            ..Default::default()
+        };
+        let lead = side(2, 3);
+        let mut reserve = side(1, 1);
+        reserve.unopposed = true;
+        let first = side(1, 1);
+        let last = side(2, 2);
+        assert_eq!(
+            duos([&lead, &reserve, &first, &last], &cat, true),
+            Some([100, 0, 0])
+        );
+        assert_eq!(
+            duos([&first, &last, &lead, &reserve], &cat, true),
+            Some([0, 0, 100])
+        );
+    }
+    #[test]
     fn captured_fights_and_teams_include_only_supported_secrets() {
         let cat = Catalog::default();
         let mut w = crate::log::Wave::default();

@@ -22,6 +22,11 @@ pub enum TrackerRow {
         remaining: i32,
         reserve: i32,
     },
+    Ranking {
+        rank: usize,
+        avg: f64,
+        games: i32,
+    },
     Results {
         mode: String,
         placements: Vec<i32>,
@@ -325,7 +330,11 @@ impl View {
             self.matchup = if known {
                 {
                     let mut label = format!("Both teams · All four boards · T{}", boards[0].turn);
-                    for b in boards {
+                    for (i, b) in boards.into_iter().enumerate() {
+                        if b.unopposed {
+                            let side = if i < 2 { "Friendly" } else { "Enemy" };
+                            label += &format!(" · {side} reserve included");
+                        }
                         for key in &b.secrets {
                             label += &format!(" · {}", combat::secret_name(key));
                         }
@@ -401,32 +410,63 @@ pub fn library(cat: &Catalog) -> [Vec<Page>; 6] {
         }
         tabs[3].push(page(&b.name, rows))
     }
-    for chunk in cat.tribes.chunks(8) {
-        tabs[4].push(page(
-            "Solo tribes · BattleBytes",
-            chunk
+    for (title, mode) in [
+        ("Duos heroes", "duos"),
+        ("Solo heroes", "solo"),
+        ("Solo tribes", "tribes"),
+    ] {
+        let mut ranked = if mode == "tribes" {
+            cat.tribes
                 .iter()
-                .map(|(t, a, n)| row(t, format!("{a:.2} avg · {n} games"), ""))
-                .collect(),
-        ))
-    }
-    for mode in ["solo", "duos"] {
-        let mut heroes: Vec<_> = cat.heroes.iter().filter(|((m, _), _)| m == mode).collect();
-        heroes.sort_by(|a, b| a.1.0.total_cmp(&b.1.0));
-        for (i, chunk) in heroes.chunks(8).enumerate() {
-            tabs[4].push(page(
-                format!("{mode} · Firestone · {}", i + 1),
-                chunk
-                    .iter()
-                    .map(|((_, key), (avg, n))| {
-                        row(
-                            cat.cards.get(key).map_or(key.clone(), |d| d.name.clone()),
-                            format!("{avg:.2} avg · {n} games"),
-                            key,
-                        )
-                    })
-                    .collect(),
-            ))
+                .filter(|(name, avg, n)| !name.is_empty() && (1.0..=8.0).contains(avg) && *n >= 30)
+                .map(|(name, avg, n)| {
+                    let label = if name == "MECHANICAL" {
+                        "Mech".to_owned()
+                    } else {
+                        let mut t = name.to_ascii_lowercase();
+                        if let Some(c) = t.get_mut(..1) {
+                            c.make_ascii_uppercase();
+                        }
+                        t
+                    };
+                    (label, String::new(), *avg, *n)
+                })
+                .collect::<Vec<_>>()
+        } else {
+            cat.heroes
+                .iter()
+                .filter(|((m, _), _)| m == mode)
+                .filter_map(|((_, key), (avg, n))| {
+                    let card = cat.cards.get(key)?;
+                    Some((card.name.clone(), key.clone(), *avg, *n))
+                })
+                .collect()
+        };
+        ranked.sort_by(|a, b| {
+            a.2.total_cmp(&b.2)
+                .then_with(|| b.3.cmp(&a.3))
+                .then_with(|| a.0.cmp(&b.0))
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        let rows = ranked
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, key, avg, games))| Row {
+                name,
+                art: key,
+                display: TrackerRow::Ranking {
+                    rank: i + 1,
+                    avg,
+                    games,
+                },
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        if rows.is_empty() {
+            tabs[4].push(page(title, vec![]));
+        }
+        for group in rows.chunks(8) {
+            tabs[4].push(page(title, group.to_vec()));
         }
     }
     tabs
@@ -1572,7 +1612,19 @@ fn dashboard(s: &State, cat: &Catalog) -> Page {
         let total = b.engines.len();
         let matches = s.board.iter().filter(|c| c.is(&b.tribe)).count();
         let reason = if count == 0 {
-            format!("{matches} matching minions, no key cards. Stay flexible.")
+            let held = b
+                .engines
+                .iter()
+                .filter(|n| s.hand.iter().any(|c| &c.name == *n))
+                .count();
+            if held > 0 {
+                format!(
+                    "Stay flexible. {matches} matching minions, {held} key {} in hand.",
+                    if held == 1 { "card" } else { "cards" }
+                )
+            } else {
+                format!("Stay flexible. {matches} matching minions, no key cards on board.")
+            }
         } else {
             format!("{count} of {total} key cards on your board")
         };
@@ -1878,9 +1930,38 @@ mod tests {
         cat.cards.get_mut("A").unwrap().tribes = vec!["DEMON".into()];
         let page = dashboard(&s, &cat);
         assert!(page.rows[0].detail.contains("2 matching minions"));
+        assert!(page.rows[0].detail.starts_with("Stay flexible."));
+        assert!(page.rows[0].detail.contains("1 key card in hand"));
         assert_eq!(page.rows[1].art, "B");
         assert!(page.rows[1].detail.contains("Hand 1"));
         assert!(!page.rows.iter().any(|r| r.art == "A"));
+    }
+    #[test]
+    fn meta_separates_modes_and_sorts_by_placement() {
+        let mut c = Catalog::default();
+        for i in 0..9 {
+            let id = format!("Hero {i}");
+            c.cards.insert(
+                id.clone(),
+                Def {
+                    name: id.clone(),
+                    ..Default::default()
+                },
+            );
+            c.heroes
+                .insert(("duos".into(), id), (3. - i as f64 / 10., 100));
+        }
+        c.tribes = vec![("DEMON".into(), 3.5, 29), ("MECHANICAL".into(), 3.3, 40)];
+        let pages = &library(&c)[4];
+        assert_eq!(pages[0].rows[0].name, "Hero 8");
+        assert!(matches!(
+            pages[1].rows[0].display,
+            TrackerRow::Ranking { rank: 9, .. }
+        ));
+        assert_eq!(pages[2].title, "Solo heroes");
+        assert!(pages[2].rows.is_empty());
+        assert_eq!(pages[3].rows.len(), 1);
+        assert_eq!(pages[3].rows[0].name, "Mech");
     }
     #[test]
     fn summary_separates_modes() {

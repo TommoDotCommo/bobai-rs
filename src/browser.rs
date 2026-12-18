@@ -276,7 +276,11 @@ impl Surface {
             if combat {
                 "BUILD   /   LAST SHOP"
             } else {
-                "LIVE BUILD"
+                if matches!(lead.progress, Some((0, _))) {
+                    "POSSIBLE BUILD"
+                } else {
+                    "LIVE BUILD"
+                }
             },
         );
         if let Some((n, total)) = lead.progress {
@@ -294,10 +298,16 @@ impl Surface {
         }
         self.line(14, 27, 348, 22, LIGHT, &lead.name);
         let mut y = 74;
-        let tactic = lead
-            .detail
-            .split_once('\n')
-            .map_or(lead.detail.as_str(), |v| v.1);
+        let (reason, tactic) = lead.detail.split_once('\n').unwrap_or(("", &lead.detail));
+        if !reason.is_empty() {
+            let height = self.text(400, 0, 346, 16, HUD_LILAC, true, reason);
+            if y + height + 6 <= available {
+                y += self.text(16, y, 346, 16, HUD_LILAC, true, reason) + 6;
+            } else if matches!(lead.progress, Some((0, _))) {
+                self.fill(9, 4, 224, 21, TEAL);
+                self.line(14, 6, 213, 15, GOLD, "STAY FLEXIBLE");
+            }
+        }
         let h = self.text(400, 0, 346, 16, DIM, false, tactic);
         let targets: Vec<_> = page
             .rows

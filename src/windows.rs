@@ -48,6 +48,8 @@ const TAB_WIDTH: i32 = 51;
 mod browser;
 #[path = "hud.rs"]
 mod hud;
+#[path = "meta.rs"]
+mod meta;
 #[path = "runs.rs"]
 mod runs;
 use hud::*;
@@ -773,12 +775,35 @@ impl Ui {
         let head = Surface::new(378, HEAD);
         head.advisor_header(v, s, self.align.is_some());
         self.right.show(&head, x, y, HEAD);
+        // Attach resources to the draggable advisor, moving below the header
+        // only when the saved position leaves no room above it.
+        let mut y = y;
+        let counters = s.counters && !v.counters.is_empty();
+        if counters {
+            let n = v.counters.len();
+            let rows = if n <= 4 { 1 } else { 2 };
+            let h = rows * 48 + 4;
+            let bar = Surface::new(378, h);
+            let per = n.div_ceil(rows as usize);
+            for (i, (label, val)) in v.counters.iter().enumerate() {
+                let row = i / per;
+                let w = 370 / (n - row * per).min(per) as i32;
+                bar.resource(4 + (i % per) as i32 * w, 2 + row as i32 * 48, w, label, val);
+            }
+            let top = if y - r.top >= h + 6 {
+                y - h - 6
+            } else {
+                let top = y + HEAD;
+                y += h;
+                top
+            };
+            self.counter.show(&bar, x, top, h);
+        } else {
+            self.counter.hide();
+        }
         let a = Surface::new(378, 2400);
         let mut py = 12;
-        if !s.compact
-            && (!v.in_combat || !s.counters)
-            && (!s.focus || !s.counters || v.counters.is_empty())
-        {
+        if !s.compact && !counters {
             py += a.text(16, py, 346, 16, MINT, true, &v.context) + 7;
         }
         for fight in &v.prior_fights {
@@ -968,6 +993,19 @@ impl Ui {
                 let first_hit = self.hits.len();
                 let mut yy = 0;
                 if let Some(page) = page
+                    && self.tab == 4
+                {
+                    let (height, links) =
+                        panel.rankings(pages, page, s.images.then_some(&mut self.images), short);
+                    yy = height;
+                    for (mut hit, id) in links {
+                        hit.left += x;
+                        hit.right += x;
+                        hit.top += y + TRACK_HEAD;
+                        hit.bottom += y + TRACK_HEAD;
+                        self.hits.push((hit, id));
+                    }
+                } else if let Some(page) = page
                     && self.tab == 2
                 {
                     for pair in page.rows.chunks(2) {
@@ -1164,18 +1202,6 @@ impl Ui {
         } else {
             self.left.hide();
             self.tracker.hide()
-        }
-        if s.counters && !v.counters.is_empty() {
-            let cell = if r.right - r.left < 1600 { 78 } else { 92 };
-            let w = cell * v.counters.len() as i32 + 4;
-            let bar = Surface::new(w, 66);
-            for (i, (label, val)) in v.counters.iter().enumerate() {
-                bar.resource(2 + i as i32 * cell, cell, label, val);
-            }
-            self.counter
-                .show(&bar, (r.left + r.right - w) / 2, r.top + 16, 66);
-        } else {
-            self.counter.hide()
         }
         let mut used = 0;
         let demo;
@@ -1789,7 +1815,9 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                     match msg.message {
                         WM_LBUTTONDOWN => {
                             if left && y >= NAV {
-                                if ui.browser.open && y >= TRACK_HEAD {
+                                if ui.tab == 4 {
+                                    ui.index = meta::select(&v.tabs[4], ui.index, x);
+                                } else if ui.browser.open && y >= TRACK_HEAD {
                                     if let Some(choice) = ui.browser.click(x, y) {
                                         ui.index = choice;
                                     }
@@ -1817,7 +1845,10 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                                 ui.tab = next;
                                 ui.index =
                                     ui.last_page[next].min(v.tabs[next].len().saturating_sub(1));
-                                if open && v.tabs[next].len() > 1 {
+                                if next == 4 && v.context.starts_with("solo") && ui.index == 0 {
+                                    ui.index = meta::select(&v.tabs[4], 0, 160);
+                                }
+                                if next != 4 && open && v.tabs[next].len() > 1 {
                                     ui.browser.toggle(next, ui.index, &v.tabs[next]);
                                 }
                                 ui.settings.folded = false
@@ -1880,7 +1911,15 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                             } else if ui.panel_scroll.limit > 0 && !ui.settings.folded {
                                 ui.panel_scroll.offset += delta * 90;
                             } else {
-                                ui.index = (ui.index as i32 + delta).rem_euclid(n as i32) as usize
+                                ui.index = if ui.tab == 4 {
+                                    meta::select(
+                                        &v.tabs[4],
+                                        ui.index,
+                                        if delta > 0 { 0 } else { 345 },
+                                    )
+                                } else {
+                                    (ui.index as i32 + delta).rem_euclid(n as i32) as usize
+                                }
                             }
                             dirty = true
                         }
@@ -2001,19 +2040,39 @@ unsafe fn preview(
 ) -> Result<()> {
     fs::create_dir_all(folder)?;
     let mut p = Parser::default();
+    let hand_count = env::var("BOBAI_PREVIEW_HAND")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok());
+    let focus_turn = env::var("BOBAI_PREVIEW_TURN")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok());
     let pass_preview = env::var_os("BOBAI_PREVIEW_PASS").is_some();
     let opening = env::var_os("BOBAI_PREVIEW_OPENING").is_some();
+    let mut options = false;
     for line in BufReader::new(File::open(path)?).split(10) {
         let line = line?;
         let l = String::from_utf8_lossy(&line);
-        if l.contains("GameState.SendOption()")
+        let listed = l.contains("GameState.DebugPrintOptions()");
+        let ready = options && !listed;
+        options = listed;
+        if (l.contains("GameState.SendOption()") || (focus_turn.is_some() && ready))
             && p.snapshot(cat).is_some_and(|s| {
                 s.phase == "recruit"
-                    && (opening && s.turn == 1 || pass_preview || s.turn >= 7 && s.shop.len() >= 5)
+                    && focus_turn.map_or(
+                        opening && s.turn == 1 || pass_preview || s.turn >= 7 && s.shop.len() >= 5,
+                        |turn| {
+                            s.turn == turn
+                                && s.gold == 0
+                                && hand_count.is_none_or(|n| s.hand.len() == n)
+                        },
+                    )
             })
         {
             let mut v = view(&p, cat, false, None);
-            if (pass_preview && v.passes.is_empty()) || (!pass_preview && v.advice.art.is_empty()) {
+            if focus_turn.is_none()
+                && ((pass_preview && v.passes.is_empty())
+                    || (!pass_preview && v.advice.art.is_empty()))
+            {
                 continue;
             }
             let x =
@@ -2030,6 +2089,22 @@ unsafe fn preview(
                 bottom: width * 9 / 16,
             };
             ui.settings = Settings::default();
+            if focus_turn.is_some() {
+                ui.paint(&v, &rect, true);
+                let parts = ["Counters", "BobAI Rust", "Advice", "Live build"]
+                    .map(|name| image::open(folder.join(format!("{name}.png"))))
+                    .into_iter()
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut panel =
+                    image::RgbaImage::new(378, parts.iter().map(|p| p.height()).sum::<u32>() + 12);
+                let mut y = 0;
+                for (i, part) in parts.iter().enumerate() {
+                    image::imageops::replace(&mut panel, part, 0, y);
+                    y += part.height() as i64 + if i == 0 || i == 2 { 6 } else { 0 };
+                }
+                panel.save(folder.join("Right.png"))?;
+                return Ok(());
+            }
             for (i, tab) in library(cat).iter().enumerate() {
                 v.tabs[i].extend_from_slice(tab);
             }
@@ -2095,6 +2170,17 @@ unsafe fn preview(
                 fs::copy(folder.join("Panel.png"), folder.join("History.png"))?;
                 ui.index = 0;
             }
+            ui.tab = 4;
+            for (x, name) in [(58, "MetaDuos"), (160, "MetaSolo"), (250, "MetaTribes")] {
+                ui.index = meta::select(&v.tabs[4], 0, x);
+                ui.paint(&v, &rect, true);
+                fs::copy(folder.join("Panel.png"), folder.join(format!("{name}.png")))?;
+                fs::copy(
+                    folder.join("BobAI Tracker.png"),
+                    folder.join(format!("{name}Header.png")),
+                )?;
+            }
+            ui.index = 0;
             ui.tab = 0;
             ui.paint(&v, &rect, true);
             fs::copy(folder.join("Live build.png"), folder.join("Pinned.png"))?;
@@ -2143,6 +2229,8 @@ unsafe fn preview(
                 ("BobAI Tracker", "Panel", "Tracker"),
                 ("BuildsHeader", "Builds", "BuildGuide"),
                 ("RunsHeader", "Runs", "RunOverview"),
+                ("MetaDuosHeader", "MetaDuos", "Meta"),
+                ("MetaTribesHeader", "MetaTribes", "Tribes"),
             ] {
                 if out == "RunOverview" && v.tabs[5].len() < 2 {
                     continue;

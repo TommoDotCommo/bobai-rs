@@ -42,6 +42,8 @@ fn field<'a>(s: &'a str, k: &str) -> &'a str {
 }
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Seen {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unopposed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<String>,
 
@@ -1063,18 +1065,39 @@ impl Parser {
         if self.wave_key == key {
             return;
         }
-        let Some(mut s) = self
-            .snapshot(cat)
-            .filter(|s| s.phase == "combat" && !s.opponent_board.is_empty() && !s.board.is_empty())
-        else {
+        let Some(mut s) = self.snapshot(cat).filter(|s| s.phase == "combat") else {
             return;
         };
+        // The final hero attack can reveal the fourth board without a minion
+        // duel. Accept only a new reserve facing a previously recorded opponent.
+        let enemy = e.n("PLAYER_ID");
+        let reserve = s.board.is_empty() || s.opponent_board.is_empty();
+        if reserve {
+            let [ours, theirs] = &self.first_boards;
+            let known =
+                |team: &[(i32, Seen)], id| team.iter().any(|(n, b)| *n == id && b.turn == turn);
+            if s.mode != "duos"
+                || enemy <= 0
+                || enemy == pid
+                || s.board.is_empty() == s.opponent_board.is_empty()
+                || known(ours, pid) != s.board.is_empty()
+                || known(theirs, enemy) != s.opponent_board.is_empty()
+                || ours
+                    .iter()
+                    .chain(theirs)
+                    .filter(|(_, b)| b.turn == turn)
+                    .count()
+                    != 3
+            {
+                return;
+            }
+        }
         // scout is invoked at the first attack, after start-of-combat buffs.
         for c in s.board.iter_mut().chain(&mut s.opponent_board) {
             c.after_opening = true
         }
-        let enemy = e.n("PLAYER_ID");
         let left = Seen {
+            unopposed: reserve && !s.board.is_empty(),
             secrets: self.secrets(local),
             whelp: self.whelp(hero),
             turn,
@@ -1084,6 +1107,7 @@ impl Parser {
             board: s.board,
         };
         let right = Seen {
+            unopposed: reserve && !s.opponent_board.is_empty(),
             secrets: self.secrets(dummy),
             whelp: self.whelp(e),
             turn,
@@ -1123,6 +1147,10 @@ impl Parser {
         }
         if pid != local && !self.ally.as_ref().is_some_and(|x| x.turn == turn) {
             self.ally = Some(left.clone())
+        }
+        if reserve {
+            // Keep the real second fight intact. There was no third 1v1.
+            return;
         }
         let wave = Wave {
             ours: pid == local,

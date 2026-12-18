@@ -102,6 +102,18 @@ impl History {
                     enrich(format!("$.waves[{i}].right"), &w.right)?;
                 }
                 for (turn, boards) in &r.tape.teams {
+                    if boards.iter().any(|b| b.unopposed)
+                        && boards
+                            .iter()
+                            .all(|b| b.turn == *turn && !b.board.is_empty())
+                    {
+                        tx.execute("UPDATE detailed SET tape=json_set(tape,?1,json(?2))
+                            WHERE session=?3 AND started=?4 AND json_extract(tape,?1) IS NULL
+                            AND EXISTS (SELECT 1 FROM json_each(tape,'$.waves') w
+                              WHERE json_extract(w.value,'$.left.turn')=?5
+                              AND json_extract(w.value,'$.left.hero')=?6 AND json_extract(w.value,'$.right.hero')=?7)",
+                            params![format!("$.teams.\"{turn}\""),serde_json::to_string(boards)?,session,r.start,turn,boards[0].hero,boards[2].hero])?;
+                    }
                     for (i, b) in boards.iter().enumerate() {
                         enrich(format!("$.teams.\"{turn}\"[{i}]"), b)?;
                     }
@@ -270,6 +282,35 @@ mod tests {
         assert_eq!(games[0].start, "2026-12-01 14:00:00");
     }
 
+    #[test]
+    fn unopposed_board_can_complete_an_existing_recording() {
+        let mut db = History::init(Connection::open_in_memory().unwrap()).unwrap();
+        let path = Path::new("session/Power.log");
+        let mut r = Finish {
+            start: "10:00".into(),
+            place: 1,
+            ..Default::default()
+        };
+        r.tape.engine = "old".into();
+        r.tape.steps.push(Default::default());
+        let side = crate::log::Seen {
+            turn: 1,
+            hero: "Hero".into(),
+            board: vec![Default::default()],
+            ..Default::default()
+        };
+        r.tape.waves.push(crate::log::Wave {
+            ours: true,
+            left: side.clone(),
+            right: side.clone(),
+        });
+        db.save(path, std::slice::from_ref(&r)).unwrap();
+        let mut team = std::array::from_fn(|_| side.clone());
+        team[1].unopposed = true;
+        r.tape.teams.insert(1, team);
+        db.save(path, &[r]).unwrap();
+        assert!(db.recordings().unwrap()[0].1.teams[&1][1].unopposed);
+    }
     #[test]
     fn backfill_power_only_on_matching_turn_and_hero() {
         let mut db = History::init(Connection::open_in_memory().unwrap()).unwrap();
