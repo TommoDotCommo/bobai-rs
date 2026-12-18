@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "bobai"
-version = "0.33.4"
+version = "0.33.5"
 dependencies = [
  "anyhow",
  "eframe",

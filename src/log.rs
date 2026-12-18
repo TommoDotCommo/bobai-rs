@@ -698,6 +698,10 @@ impl Parser {
                 .tags
                 .get("KEYWORD_RESILIENT")
                 .map(|_| e.yes("KEYWORD_RESILIENT")),
+            immune_while_attacking: e
+                .tags
+                .get("IMMUNE_WHILE_ATTACKING")
+                .map(|_| e.yes("IMMUNE_WHILE_ATTACKING")),
             stealth: e.tags.get("STEALTH").map(|_| e.yes("STEALTH")),
             script_stats: match (e.n("TAG_SCRIPT_DATA_NUM_1"), e.n("TAG_SCRIPT_DATA_NUM_2")) {
                 (a @ 1..=100000, h @ 1..=100000) => Some((a, h)),

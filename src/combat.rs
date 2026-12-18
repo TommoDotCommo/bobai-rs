@@ -18,6 +18,7 @@ struct Unit<'a> {
     mech: bool,
     undead: bool,
     boar: bool,
+    attack_immune: bool,
     printed: u8,
     dragon: bool,
     elemental: bool,
@@ -40,7 +41,10 @@ impl<'a> Unit<'a> {
         Self::from_fields(c, &c.name, cat.cards.get(&c.card_id))
     }
     fn from_fields(c: &Card, name: &'a str, def: Option<&Def>) -> Self {
+        let natural_immunity = matches!(name, "Warpwing" | "Viper" | "Timewarped Viper")
+            || def.is_some_and(|d| d.has("IMMUNE_WHILE_ATTACKING"));
         let mut u = Self {
+            attack_immune: c.immune_while_attacking.unwrap_or(natural_immunity),
             name,
             base_health: def.map_or(c.health, |d| d.health),
             base_reborn: def.is_some_and(|d| d.has("REBORN")),
@@ -90,7 +94,7 @@ impl<'a> Unit<'a> {
             mech: c.is("MECHANICAL") || c.is("MECH"),
             undead: c.is("UNDEAD"),
             boar: c.is("QUILBOAR"),
-            printed: 0,
+            printed: if natural_immunity { 128 } else { 0 },
             dragon: c.is("DRAGON"),
             tier: c.tier.max(1),
         };
@@ -139,6 +143,7 @@ impl<'a> Unit<'a> {
             poison: k & 16 != 0,
             resilient: k & 32 != 0,
             stealth: k & 64 != 0,
+            attack_immune: k & 128 != 0,
             ..self
         }
     }
@@ -881,6 +886,7 @@ impl<'a> Side<'a> {
                     poison: k & 16 != 0,
                     resilient: k & 32 != 0,
                     stealth: k & 64 != 0,
+                    attack_immune: k & 128 != 0,
                     ..c
                 },
                 1,
@@ -987,7 +993,9 @@ impl<'a> Side<'a> {
         let before_a = (a.shield, a.h);
         let before_d = (d.shield, d.h);
         let damage = a.strike(d);
-        d.hit(a);
+        if !a.attack_immune {
+            d.hit(a);
+        }
         if a.h <= 0 && a.name == "Leeroy the Reckless" {
             d.h = 0
         }
@@ -1869,6 +1877,35 @@ mod trigger_tests {
             health: h,
             ..Default::default()
         }
+    }
+    #[test]
+    fn invulnerability_blocks_retaliation_only() {
+        let mut rng = StdRng::seed_from_u64(9);
+        let cat = Catalog::default();
+        let mut watcher = body("Wave Watcher", 5, 3);
+        watcher.immune_while_attacking = Some(true);
+        watcher.divine_shield = true;
+        let mut snake = body("Enemy", 10, 20);
+        snake.venomous = true;
+        let left = [watcher];
+        let right = [snake];
+        let mut a = Side::new(&left, &cat, (1, 1));
+        let mut b = Side::new(&right, &cat, (1, 1));
+        assert!(!a.units[0].plain_copy().attack_immune);
+        assert!(
+            Unit::from(&body("Warpwing", 2, 2), &cat)
+                .plain_copy()
+                .attack_immune
+        );
+        for _ in 0..2 {
+            a.exchange(0, &mut b, 0, &mut rng);
+        }
+        assert_eq!(b.units[0].h, 10);
+        assert!(a.units[0].shield && b.units[0].venom);
+        b.exchange(0, &mut a, 0, &mut rng);
+        assert!(!a.units[0].shield);
+        b.exchange(0, &mut a, 0, &mut rng);
+        assert!(a.units.is_empty());
     }
     #[test]
     fn pack_waits_for_room_copies_before_damage_and_triggers_once() {

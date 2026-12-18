@@ -490,6 +490,10 @@ pub fn scout_keywords(c: &Card) -> String {
         (c.golden, "Golden"),
         (c.taunt, "Taunt"),
         (c.divine_shield, "Shield"),
+        (
+            c.immune_while_attacking == Some(true),
+            "Immune while attacking",
+        ),
         (c.reborn, "Reborn"),
         (c.windfury, "Windfury"),
         (c.venomous, "Venomous"),

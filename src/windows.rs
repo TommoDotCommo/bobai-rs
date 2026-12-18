@@ -4,7 +4,9 @@
 use super::*;
 #[path = "centre.rs"]
 pub mod centre;
-fn launch(mode: &str) -> std::io::Result<()> {
+#[path = "tray.rs"]
+pub mod tray;
+pub fn launch(mode: &str) -> std::io::Result<()> {
     std::process::Command::new(env::current_exe()?.with_file_name("bobai-overlay.exe"))
         .arg(mode)
         .spawn()
@@ -1692,18 +1694,9 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             return preview(&mut ui, &cat, &logs, Path::new(&folder), root);
         }
         recover(cat.clone(), root, &logs);
-        let mut tray: NOTIFYICONDATAW = std::mem::zeroed();
-        tray.cbSize = std::mem::size_of_val(&tray) as u32;
-        tray.hWnd = ui.right.0;
-        tray.uID = 1;
-        tray.uCallbackMessage = WM_APP + 42;
-        tray.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-        tray.hIcon = app_icon(GetSystemMetrics(SM_CXSMICON));
-        let tip = wide("BobAI · Control centre");
-        tray.szTip[..tip.len()].copy_from_slice(&tip);
-        Shell_NotifyIconW(NIM_ADD, &tray);
         let mut paused = false;
-        let wait_game = env::args().nth(1).as_deref() == Some("wait-game");
+        let supervised = env::args().nth(1).as_deref() == Some("game-worker");
+        let mut supervisor_check = Instant::now();
         let (tx, rx) = mpsc::channel();
         let (send, commands) = mpsc::channel::<Option<usize>>();
         let worker = cat.clone();
@@ -1832,44 +1825,19 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
         let mut last_check = Instant::now();
         let mut last_art = Instant::now();
         'app: loop {
+            if supervised && supervisor_check.elapsed() >= Duration::from_secs(3) {
+                if tray::status() == "Tracker off" {
+                    break;
+                }
+                supervisor_check = Instant::now();
+            }
             let mut msg: MSG = std::mem::zeroed();
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_QUIT {
                     break 'app;
                 }
-                if msg.message == tray.uCallbackMessage {
-                    match msg.lParam as u32 {
-                        WM_LBUTTONUP => {
-                            let _ = launch("centre");
-                        }
-                        WM_RBUTTONUP => {
-                            let mut pt = POINT { x: 0, y: 0 };
-                            GetCursorPos(&mut pt);
-                            SetForegroundWindow(ui.right.0);
-                            match menu(
-                                ui.right.0,
-                                pt,
-                                &[
-                                    "Control centre",
-                                    if paused {
-                                        "Resume overlay"
-                                    } else {
-                                        "Pause overlay"
-                                    },
-                                    "Exit BobAI",
-                                ]
-                                .map(String::from),
-                            ) {
-                                1 => {
-                                    let _ = launch("centre");
-                                }
-                                2 => paused = !paused,
-                                3 => break 'app,
-                                _ => {}
-                            }
-                        }
-                        _ => {}
-                    }
+                if msg.message == tray::PAUSE {
+                    paused = msg.wParam != 0;
                     continue;
                 }
                 let left = msg.hwnd == ui.left.0;
@@ -2055,7 +2023,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             let game = FindWindowW(null(), wide("Hearthstone").as_ptr());
             let show = !paused
                 && if game.is_null() {
-                    !wait_game
+                    !supervised
                 } else {
                     IsWindowVisible(game) != 0
                         && IsIconic(game) == 0
@@ -2090,7 +2058,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             }
             thread::sleep(Duration::from_millis(if drag.is_some() { 12 } else { 40 }));
         }
-        Shell_NotifyIconW(NIM_DELETE, &tray);
+
         CloseHandle(lock);
         Ok(())
     }

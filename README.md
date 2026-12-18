@@ -37,7 +37,11 @@ On a first launch with no cache the Windows app downloads its data. Run bobai.ex
 
 ## Control centre
 
-Launch bobai-overlay.exe centre or choose Control centre from the overlay header or tray icon. Right-click the tray icon to pause, resume or exit the overlay. The control centre runs separately. Its Start overlay button uses the installed Windows executable.
+Open **BobAI** (bobai-overlay.exe) to open or focus Control centre and start the tray tracker. Closing Control centre leaves tracking enabled. Click the tray icon to reopen it or right-click for status and controls.
+
+- **Moon · Sleeping** checks for the Hearthstone window every three seconds. The tray process does no log scanning, database work, downloads or simulation. Opening Control centre loads its own data.
+- **BobAI · Tracking** starts the overlay and recording when Hearthstone opens. After Hearthstone closes, the tracker gives the log a few seconds to finish and releases the game process resources.
+- **Pause bars · Overlay paused** hides the panels while recording continues. Resume from the tray or Control centre. Exit tracker stops automatic recording until the next launch. Enable sign-in under Data & learning to start directly in the tray.
 
 - Overview charts the last 30 placements by mode and groups results by hero and inferred build.
 - Live game reads the current log and shows recommendations, board, hand, shop and available combat estimates.

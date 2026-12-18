@@ -72,14 +72,18 @@ impl History {
                 let enrich = |base: String, b: &crate::log::Seen| -> Result<()> {
                     for (i, c) in b.board.iter().enumerate() {
                         for (key, value) in [
-                            ("rituals", c.rituals.map(i32::from)),
-                            ("undeadBonus", c.undead_bonus),
+                            (
+                                "immuneWhileAttacking",
+                                c.immune_while_attacking.map(serde_json::Value::from),
+                            ),
+                            ("rituals", c.rituals.map(serde_json::Value::from)),
+                            ("undeadBonus", c.undead_bonus.map(serde_json::Value::from)),
                         ] {
                             if let Some(n) = value {
-                                tx.execute("UPDATE detailed SET tape=json_set(tape,?1,?2)
+                                tx.execute("UPDATE detailed SET tape=json_set(tape,?1,json(?2))
                                 WHERE session=?3 AND started=?4 AND json_extract(tape,?5||'.turn')=?6
                                 AND json_extract(tape,?5||'.hero')=?7 AND json_extract(tape,?8||'.entityId')=?9
-                                AND json_extract(tape,?1) IS NULL",params![format!("{base}.board[{i}].{key}"),n,session,r.start,base,b.turn,b.hero,format!("{base}.board[{i}]"),c.entity_id])?;
+                                AND json_extract(tape,?1) IS NULL",params![format!("{base}.board[{i}].{key}"),n.to_string(),session,r.start,base,b.turn,b.hero,format!("{base}.board[{i}]"),c.entity_id])?;
                             }
                         }
                     }
@@ -323,9 +327,11 @@ mod tests {
         r.tape.engine = "old".into();
         r.tape.steps.push(Default::default());
         r.tape.waves.push(Default::default());
+        r.tape.waves[0].left.board.push(Default::default());
         r.tape.teams.insert(5, Default::default());
         db.save(path, std::slice::from_ref(&r)).unwrap();
         r.tape.engine = "new".into();
+        r.tape.waves[0].left.board[0].immune_while_attacking = Some(true);
         r.tape.waves[0].left.whelp = Some(9);
         r.tape.waves[0]
             .left
@@ -339,6 +345,7 @@ mod tests {
         let saved = db.recordings().unwrap();
         let t = &saved[0].1;
         assert_eq!(t.engine, "old");
+        assert_eq!(t.waves[0].left.board[0].immune_while_attacking, Some(true));
         assert_eq!(t.waves[0].left.whelp, Some(9));
         assert_eq!(t.waves[0].left.secrets, ["TB_Bacon_Secrets_15"]);
         assert_eq!(t.teams[&5][1].whelp, Some(5));

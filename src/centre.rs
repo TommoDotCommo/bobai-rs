@@ -566,7 +566,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "BobAI  •  Control centre",
+        tray::CENTRE,
         options,
         Box::new(move |cc| {
             fonts(&cc.egui_ctx);
@@ -2008,6 +2008,22 @@ impl eframe::App for Desk {
                 self.status = e.to_string()
             }
         }
+        let tracker = tray::status();
+        let action = match tracker.as_str() {
+            "Tracker off" => "Start tracker",
+            "Tracker error" => "Retry tracker",
+            "Tracking" => "Pause overlay",
+            "Overlay paused" => "Resume overlay",
+            _ => "Overlay settings",
+        };
+        let activate = || {
+            if action == "Overlay settings" {
+                Some(5)
+            } else {
+                tray::control();
+                None
+            }
+        };
         let narrow = ctx.screen_rect().width() < 960.;
         egui::SidePanel::left("nav")
             .resizable(false)
@@ -2030,13 +2046,22 @@ impl eframe::App for Desk {
                             if ui
                                 .add_sized(
                                     [40., 34.],
-                                    egui::Button::new(Text::new("+").size(20.).color(INK))
-                                        .fill(HONEY),
+                                    egui::Button::new(
+                                        Text::new(match action {
+                                            "Pause overlay" => "Ⅱ",
+                                            "Overlay settings" => "⚙",
+                                            _ => "▶",
+                                        })
+                                        .size(20.)
+                                        .color(INK),
+                                    )
+                                    .fill(HONEY),
                                 )
-                                .on_hover_text("Start overlay")
+                                .on_hover_text(format!("{tracker} · {action}"))
                                 .clicked()
+                                && let Some(page) = activate()
                             {
-                                let _ = launch("overlay");
+                                self.page = page;
                             }
                             return;
                         }
@@ -2058,7 +2083,7 @@ impl eframe::App for Desk {
                         ui.add_space(16.);
                         ui.separator();
                         ui.horizontal(|ui| {
-                            let active = self.snapshot.1.is_some();
+                            let active = tracker == "Tracking";
                             let (r, _) =
                                 ui.allocate_exact_size(vec2(12., 12.), egui::Sense::hover());
                             ui.painter().circle_filled(
@@ -2067,10 +2092,10 @@ impl eframe::App for Desk {
                                 if active { AQUA } else { HONEY },
                             );
                             ui.label(
-                                Text::new(if active {
-                                    "Game connected"
+                                Text::new(if tracker == "Sleeping" {
+                                    "Sleeping · Auto-wake"
                                 } else {
-                                    "Waiting for game"
+                                    &tracker
                                 })
                                 .size(14.)
                                 .color(MUTED),
@@ -2078,10 +2103,11 @@ impl eframe::App for Desk {
                             .on_hover_text(&self.capture);
                         });
                         if ui
-                            .add_sized([ui.available_width(), 38.], primary("Start overlay"))
+                            .add_sized([ui.available_width(), 38.], primary(action))
                             .clicked()
+                            && let Some(page) = activate()
                         {
-                            let _ = launch("overlay");
+                            self.page = page;
                         }
                     });
             });

@@ -31,6 +31,8 @@ pub struct Card {
     pub resilient: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stealth: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub immune_while_attacking: Option<bool>,
     pub deathrattle: bool,
     pub taunt: bool,
     pub divine_shield: bool,

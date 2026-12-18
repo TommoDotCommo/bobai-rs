@@ -122,7 +122,7 @@ fn replay(path: &Path, cat: &Catalog, verbose: bool) -> Result<Value> {
 fn run_app() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let cmd = args.first().map_or(
-        if cfg!(windows) { "overlay" } else { "check" },
+        if cfg!(windows) { "centre" } else { "check" },
         String::as_str,
     );
     if matches!(cmd, "--help" | "help" | "-h") {
@@ -130,6 +130,21 @@ fn run_app() -> Result<()> {
             "bobai check | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
         );
         return Ok(());
+    }
+    #[cfg(windows)]
+    if env::var_os("BOBAI_PREVIEW_DIR").is_none() && env::var_os("BOBAI_CENTRE_TEST").is_none() {
+        if matches!(cmd, "overlay" | "wait-game") {
+            return windows::tray::run();
+        }
+        if cmd == "centre" {
+            if !windows::tray::singleton("Local\\BobAI.Centre")? {
+                windows::tray::focus_centre();
+                return Ok(());
+            }
+            if windows::tray::status() == "Tracker off" {
+                windows::launch("wait-game")?;
+            }
+        }
     }
     let root = data::cache();
     if cmd == "refresh-turns" {
@@ -144,7 +159,7 @@ fn run_app() -> Result<()> {
         println!("Data updated in {}", root.display());
         return Ok(());
     }
-    if matches!(cmd, "overlay" | "centre" | "wait-game")
+    if matches!(cmd, "overlay" | "centre" | "game-worker")
         && env::var_os("BOBAI_PREVIEW_DIR").is_none()
         && env::var_os("BOBAI_CENTRE_TEST").is_none()
     {
@@ -162,7 +177,7 @@ fn run_app() -> Result<()> {
         #[cfg(windows)]
         "centre" => windows::centre::open(cat, &root, logs)?,
         #[cfg(windows)]
-        "wait-game" => windows::run(cat, logs, &root)?,
+        "game-worker" | "wait-game" => windows::run(cat, logs, &root)?,
         "recheck" => {
             let games = bobai::history::History::open(&root)?.recordings()?;
             let mut counts = std::collections::BTreeMap::new();
