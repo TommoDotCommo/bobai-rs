@@ -104,6 +104,42 @@ fn enrich_tape(saved: &mut serde_json::Value, t: &crate::coach::Tape) -> bool {
             changed = true;
         }
     }
+    for (turn, stages) in &t.stages {
+        let key = turn.to_string();
+        // Keep attachment indices paired with the original wave entities. A
+        // partial log can start after a handoff and number the waves differently.
+        let Some(old_waves) = saved["waves"].as_array() else {
+            continue;
+        };
+        let mut old = old_waves.iter().filter(|w| w["left"]["turn"] == *turn);
+        let fresh = t.waves.iter().filter(|w| w.left.turn == *turn);
+        if fresh.clone().count() != old.clone().count()
+            || !fresh.zip(&mut old).all(|(w, v)| {
+                v["ours"] == w.ours
+                    && [("left", &w.left), ("right", &w.right)]
+                        .iter()
+                        .all(|(side, b)| {
+                            v[*side]["hero"] == b.hero
+                                && v[*side]["board"].as_array().is_some_and(|cards| {
+                                    cards.len() == b.board.len()
+                                        && cards.iter().zip(&b.board).all(|(a, c)| {
+                                            a["entityId"] == c.entity_id && a["cardId"] == c.card_id
+                                        })
+                                })
+                        })
+            })
+        {
+            continue;
+        }
+        let dst = &mut saved["stages"][&key];
+        let src = serde_json::json!(stages);
+        for field in ["recruit", "opening", "finish", "damage_taken", "effects"] {
+            if dst[field].is_null() && !src[field].is_null() {
+                dst[field] = src[field].clone();
+                changed = true;
+            }
+        }
+    }
     if saved["attacks"].as_array().map_or(0, Vec::len) < t.attacks.len() {
         saved["attacks"] = serde_json::json!(&t.attacks);
         changed = true;
@@ -187,6 +223,7 @@ impl History {
                     let original: String = tx.query_row(
                         "SELECT json_object('waves',COALESCE(tape->'$.waves',json('[]')),
                         'teams',COALESCE(tape->'$.teams',json('{}')),
+                        'stages',COALESCE(tape->'$.stages',json('{}')),
                         'attacks',COALESCE(tape->'$.attacks',json('[]')))
                         FROM detailed WHERE session=? AND started=?",
                         params![session, r.start],
@@ -195,9 +232,9 @@ impl History {
                     let mut saved: serde_json::Value = serde_json::from_str(&original)?;
                     if enrich_tape(&mut saved, &r.tape) {
                         tx.execute(
-                            "UPDATE detailed SET tape=json_set(tape,'$.waves',json(?),'$.teams',json(?),'$.attacks',json(?))
+                            "UPDATE detailed SET tape=json_set(tape,'$.waves',json(?),'$.teams',json(?),'$.attacks',json(?),'$.stages',json(?))
                             WHERE session=? AND started=?",
-                            params![saved["waves"].to_string(),saved["teams"].to_string(),saved["attacks"].to_string(),session,r.start],
+                            params![saved["waves"].to_string(),saved["teams"].to_string(),saved["attacks"].to_string(),saved["stages"].to_string(),session,r.start],
                         )?;
                     }
                 }
@@ -387,6 +424,42 @@ mod tests {
         r.tape.teams.insert(1, team);
         db.save(path, &[r]).unwrap();
         assert!(db.recordings().unwrap()[0].1.teams[&1][1].unopposed);
+    }
+    #[test]
+    fn stage_import_requires_matching_wave_order_and_preserves_history() {
+        let mut db = History::init(Connection::open_in_memory().unwrap()).unwrap();
+        let path = Path::new("session/Power.log");
+        let mut r = Finish {
+            start: "13:31".into(),
+            place: 2,
+            ..Default::default()
+        };
+        r.tape.engine = "old".into();
+        r.tape.steps.push(Default::default());
+        let mut wave = crate::log::Wave::default();
+        wave.left.turn = 1;
+        wave.right.turn = 1;
+        wave.left.board.push(crate::model::Card {
+            entity_id: 33,
+            card_id: "test".into(),
+            ..Default::default()
+        });
+        r.tape.waves.push(wave.clone());
+        db.save(path, std::slice::from_ref(&r)).unwrap();
+        r.tape.engine = "new".into();
+        let stages = r.tape.stages.entry(1).or_default();
+        stages.opening = Some(wave);
+        stages.damage_taken = Some(6);
+        r.tape.waves[0].left.board[0].entity_id = 34;
+        db.save(path, std::slice::from_ref(&r)).unwrap();
+        assert!(db.recordings().unwrap()[0].1.stages.is_empty());
+        r.tape.waves[0].left.board[0].entity_id = 33;
+        db.save(path, std::slice::from_ref(&r)).unwrap();
+        r.tape.stages.get_mut(&1).unwrap().damage_taken = Some(7);
+        db.save(path, &[r]).unwrap();
+        let records = db.recordings().unwrap();
+        assert_eq!(records[0].1.engine, "old");
+        assert_eq!(records[0].1.stages[&1].damage_taken, Some(6));
     }
     #[test]
     fn combat_backfill_is_idempotent_and_rejects_changed_entities() {

@@ -12,6 +12,14 @@ The recruit panel shows **Locked** for unavailable cards and **Hold** for minion
 
 Combat treats a summon from hand separately from playing a card. Sneed’s New Shredder can use a Tomb Turned minion. The simulator assumes locked minions are unavailable to Shredder but still contribute to hand stat totals. Reimporting matching logs can add missing Tomb Turning warnings without changing the recorded advice.
 
+## Combat timeline in v0.35
+
+In **Replay**, select a turn, then choose a stage in the combat strip. Select it again to collapse the boards. **Recruit end** shows your board and hand at the end of shopping. **Opening** shows the first visible matchup when the battle-starting marker clears. **First attack** and subsequent waves show the boards at attack time, including damaged survivors. **Final hit** shows the boards at the hero attack when observed. The damage taken is the change in your combined health and armor over combat.
+
+Open **Changes before the first attack** to compare the opening with the first attack. A partner may already have taken over an empty board. Open **Attached enchantments** to inspect effects grouped under their host cards. Hover an effect for its card ID and observed script values. These values have different meanings for different cards.
+
+Only recorded stages appear. Use **Data & learning → Import logs** to add matching stages to older games while the original logs are available. Combat odds still use the first attack and handoff boards. The earlier snapshots are for review and do not cause opening effects to run twice.
+
 ## Combat updates in v0.34.2
 
 Battlecruiser uses the observed upgrade values for its opening shot, Rally and Deathrattle. Captured waves already include opening damage. Timewarped Converter uses the recorded Deity buff on each trigger. Import matching logs to recover Battlecruiser upgrades for older recordings.

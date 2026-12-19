@@ -114,6 +114,7 @@ pub struct Parser {
     attacking: Option<i32>,
     exchange: Option<(i32, i32)>,
     fight_start: Option<(i32, i32, i32)>,
+    starting_turn: Option<i32>,
     started: String,
     pub completed: Vec<crate::history::Finish>,
     finished: bool,
@@ -444,6 +445,20 @@ impl Parser {
         if msg.starts_with("BLOCK_START BlockType=ATTACK") {
             self.attacking = None;
             self.exchange = None;
+            if self.recording && self.fight_start.is_some() {
+                let source = msg
+                    .split_once(" Entity=")
+                    .map(|(_, v)| v.split(" EffectCardId=").next().unwrap_or(v))
+                    .unwrap_or("");
+                let id = self.reference(source);
+                if self
+                    .entities
+                    .get(&id)
+                    .is_some_and(|e| e.s("CARDTYPE") == "HERO" && e.s("ZONE") == "PLAY")
+                {
+                    self.capture_pair(cat, false);
+                }
+            }
             self.scout(cat);
             return;
         }
@@ -607,10 +622,40 @@ impl Parser {
         let Some(e) = self.entities.get_mut(&id) else {
             return;
         };
+        let previous = e.s(tag) == "1";
         if e.s(tag) == val {
             return;
         }
         e.tags.insert(tag.into(), val.into());
+        if self.recording && id == self.game && !self.finished {
+            match (tag, val) {
+                ("STEP", "MAIN_END") if !e.yes("BACON_IN_COMBAT_PHASE") && e.n("TURN") % 2 == 1 => {
+                    if let Some(s) = self
+                        .snapshot(cat)
+                        .filter(|s| s.turn > 0 && s.valid() && s.health > 0)
+                    {
+                        let effects = self.attachments(s.board.iter().chain(&s.hand));
+                        let stages = self.tape.stages.entry(s.turn).or_default();
+                        if stages.recruit.is_none() {
+                            stages.recruit = Some(crate::coach::RecruitEnd {
+                                board: s.board,
+                                hand: s.hand,
+                            });
+                            stages.effects.insert("recruit".into(), effects);
+                        }
+                    }
+                }
+                ("2022" | "BG_BATTLE_STARTING", "1") => {
+                    self.starting_turn = self.fight_start.map(|f| f.0);
+                }
+                ("2022" | "BG_BATTLE_STARTING", "0")
+                    if previous && self.starting_turn.take() == Some(self.turn()) =>
+                {
+                    self.capture_pair(cat, true);
+                }
+                _ => {}
+            }
+        }
         if self.recording && matches!(tag, "ATTACKING" | "DEFENDING") {
             self.attack_event(id, tag, val, cat);
         }
@@ -687,6 +732,7 @@ impl Parser {
         }
     }
     fn finish_fight(&mut self) {
+        self.starting_turn = None;
         self.attacking = None;
         self.exchange = None;
         if let Some((turn, id, hp)) = self.fight_start.take()
@@ -702,6 +748,10 @@ impl Parser {
             } else {
                 "Unresolved"
             };
+            if self.recording && h.yes("HEALTH") {
+                self.tape.stages.entry(turn).or_default().damage_taken =
+                    Some((hp - h.hp() - h.n("ARMOR")).max(0));
+            }
             self.tape.fights.insert(turn, result.into());
         }
     }
@@ -1171,26 +1221,120 @@ impl Parser {
             && power.n("TAG_SCRIPT_DATA_NUM_3") == n - 1)
             .then_some(n)
     }
-    fn scout(&mut self, cat: &Catalog) {
-        let Some((local, p)) = self.local() else {
-            return;
-        };
-        let Some(hero) = self.entities.get(&p.n("HERO_ENTITY")) else {
-            return;
-        };
+    fn attachments<'a>(
+        &self,
+        cards: impl Iterator<Item = &'a Card>,
+    ) -> Vec<crate::coach::Attachment> {
+        let hosts = cards.map(|c| c.entity_id).collect::<HashSet<_>>();
+        self.entities
+            .values()
+            .filter(|e| {
+                !e.key.is_empty()
+                    && e.s("ZONE") == "PLAY"
+                    && e.s("CARDTYPE") == "ENCHANTMENT"
+                    && hosts.contains(&e.n("ATTACHED"))
+            })
+            .map(|e| crate::coach::Attachment {
+                host: e.n("ATTACHED"),
+                card: e.key.clone(),
+                values: ["TAG_SCRIPT_DATA_NUM_1", "TAG_SCRIPT_DATA_NUM_2"]
+                    .map(|k| e.s(k).parse().ok()),
+            })
+            .collect()
+    }
+    fn fighters(&self) -> Option<(i32, &Entity, &Entity)> {
+        let (local, p) = self.local()?;
+        let hero = self.entities.get(&p.n("HERO_ENTITY"))?;
         let pid = hero.n("PLAYER_ID");
         if pid == 0 || !(pid == local || pid == p.n("BACON_DUO_TEAMMATE_PLAYER_ID")) {
-            return;
+            return None;
         }
         let dummy = self.dummy();
-        let Some(e) = self.entities.values().find(|e| {
+        let enemy = self.entities.values().find(|e| {
             e.s("CARDTYPE") == "HERO"
                 && e.s("ZONE") == "PLAY"
                 && e.n("CONTROLLER") == dummy
                 && e.yes("PLAYER_ID")
-        }) else {
+        })?;
+        Some((local, hero, enemy))
+    }
+    fn pair(
+        &self,
+        cat: &Catalog,
+        s: State,
+        fighters: (i32, &Entity, &Entity),
+        reserve: bool,
+    ) -> Wave {
+        let (local, hero, e) = fighters;
+        let dummy = self.dummy();
+        let turn = s.turn;
+        let left = Seen {
+            unopposed: reserve && !s.board.is_empty(),
+            secrets: self.secrets(local),
+            deity: s.deity,
+            whelp: self.whelp(hero),
+            turn,
+            hero: self.card(hero, cat).name,
+            tier: hero.n("PLAYER_TECH_LEVEL"),
+            gems: s.gems,
+            board: s.board,
+        };
+        let right = Seen {
+            unopposed: reserve && !s.opponent_board.is_empty(),
+            secrets: self.secrets(dummy),
+            deity: self.deity(dummy),
+            whelp: self.whelp(e),
+            turn,
+            hero: self.card(e, cat).name,
+            tier: e.n("PLAYER_TECH_LEVEL"),
+            gems: s.enemy_gems,
+            board: s.opponent_board,
+        };
+        Wave {
+            ours: hero.n("PLAYER_ID") == local,
+            left,
+            right,
+        }
+    }
+    fn capture_pair(&mut self, cat: &Catalog, opening: bool) {
+        let turn = self.turn();
+        if self.fight_start.map(|v| v.0) != Some(turn)
+            || self.tape.stages.get(&turn).is_some_and(|v| {
+                if opening {
+                    v.opening.is_some()
+                } else {
+                    v.finish.is_some()
+                }
+            })
+        {
+            return;
+        }
+        let Some(fighters) = self.fighters() else {
             return;
         };
+        let Some(s) = self
+            .snapshot(cat)
+            .filter(|s| s.phase == "combat" && s.valid())
+        else {
+            return;
+        };
+        let wave = self.pair(cat, s, fighters, false);
+        let effects = self.attachments(wave.left.board.iter().chain(&wave.right.board));
+        let stages = self.tape.stages.entry(turn).or_default();
+        let key = if opening {
+            stages.opening = Some(wave);
+            "opening"
+        } else {
+            stages.finish = Some(wave);
+            "finish"
+        };
+        stages.effects.insert(key.into(), effects);
+    }
+    fn scout(&mut self, cat: &Catalog) {
+        let Some((local, hero, e)) = self.fighters() else {
+            return;
+        };
+        let pid = hero.n("PLAYER_ID");
         let turn = self.turn();
         let key = (turn, hero.id, e.id);
         if self.wave_key == key {
@@ -1227,31 +1371,11 @@ impl Parser {
         for c in s.board.iter_mut().chain(&mut s.opponent_board) {
             c.after_opening = true
         }
-        let left = Seen {
-            unopposed: reserve && !s.board.is_empty(),
-            secrets: self.secrets(local),
-            deity: s.deity,
-            whelp: self.whelp(hero),
-            turn,
-            hero: self.card(hero, cat).name,
-            tier: hero.n("PLAYER_TECH_LEVEL"),
-            gems: s.gems,
-            board: s.board,
-        };
-        let right = Seen {
-            unopposed: reserve && !s.opponent_board.is_empty(),
-            secrets: self.secrets(dummy),
-            deity: self.deity(dummy),
-            whelp: self.whelp(e),
-            turn,
-            hero: self.card(e, cat).name,
-            tier: e.n("PLAYER_TECH_LEVEL"),
-            gems: s.enemy_gems,
-            board: s.opponent_board,
-        };
+        let duos = s.mode == "duos";
+        let Wave { left, right, .. } = self.pair(cat, s, (local, hero, e), reserve);
         self.wave_key = key;
         self.changes += 1;
-        if s.mode == "duos" && enemy > 0 && enemy != pid {
+        if duos && enemy > 0 && enemy != pid {
             let [our, their] = &mut self.first_boards;
             for (team, id, board) in [(&mut *our, pid, &left), (&mut *their, enemy, &right)] {
                 team.retain(|(_, b)| b.turn == turn);
@@ -1294,6 +1418,21 @@ impl Parser {
             self.history.push(wave.clone())
         }
         if self.recording {
+            let n = self
+                .tape
+                .waves
+                .iter()
+                .rev()
+                .take_while(|w| w.left.turn == turn)
+                .count()
+                + 1;
+            let effects = self.attachments(wave.left.board.iter().chain(&wave.right.board));
+            self.tape
+                .stages
+                .entry(turn)
+                .or_default()
+                .effects
+                .insert(format!("wave{n}"), effects);
             self.tape.waves.push(wave.clone());
         }
         // Later waves contain damaged survivors. Never label them as the opener.

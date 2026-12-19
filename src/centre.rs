@@ -1,5 +1,7 @@
 //! Native control centre. Rendering stays independent of log parsing and network work.
 use super::*;
+#[path = "stages.rs"]
+mod stages;
 #[path = "tavern.rs"]
 mod tavern;
 #[path = "centre_ui.rs"]
@@ -967,6 +969,7 @@ impl Desk {
                 }
             }
         });
+        stages::show(ui, &mut self.art, &self.cat, tape, self.game, s.turn);
         for (name, cards) in [
             ("OFFERS", &s.choices),
             ("SHOP", &s.shop),

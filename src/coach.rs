@@ -7,11 +7,95 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Extra observations only. Never feed the opening marker into the
+/// post-opening simulator or infer a missing partner from a different stage.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CombatStages {
+    pub recruit: Option<RecruitEnd>,
+    pub opening: Option<crate::log::Wave>,
+    pub finish: Option<crate::log::Wave>,
+    pub damage_taken: Option<i32>,
+    // Named checkpoints and numbered waves share the same attachment format.
+    pub effects: BTreeMap<String, Vec<Attachment>>,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct RecruitEnd {
+    pub board: Vec<Card>,
+    pub hand: Vec<Card>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Attachment {
+    pub host: i32,
+    pub card: String,
+    pub values: [Option<i32>; 2],
+}
+
+impl CombatStages {
+    /// Match by entity within one fighter only. Replacements can occupy the
+    /// same slot and identical minions can have different effects.
+    pub fn opening_changes(&self, first: &crate::log::Wave) -> Vec<String> {
+        let Some(start) = &self.opening else {
+            return vec![];
+        };
+        if start.left.turn != first.left.turn || start.right.turn != first.right.turn {
+            return vec![];
+        }
+        let mut changes = Vec::new();
+        for (friendly, old, new) in [
+            (true, &start.left, &first.left),
+            (false, &start.right, &first.right),
+        ] {
+            let role = if friendly {
+                if first.ours { "You" } else { "Partner" }
+            } else {
+                "Enemy"
+            };
+            if old.hero != new.hero || (friendly && start.ours != first.ours) {
+                changes.push(format!("{role} · {} → {}", old.hero, new.hero));
+                continue;
+            }
+            for a in &old.board {
+                let Some(b) = new.board.iter().find(|b| a.entity_id == b.entity_id) else {
+                    changes.push(format!("{role} · {} left the board", a.name));
+                    continue;
+                };
+                if a.card_id != b.card_id {
+                    changes.push(format!("{role} · {} → {}", a.name, b.name));
+                } else if a.stats() != b.stats() {
+                    changes.push(format!(
+                        "{role} {} · {}   {} → {}",
+                        b.zone_position,
+                        b.name,
+                        a.stats(),
+                        b.stats()
+                    ));
+                }
+            }
+            for b in new
+                .board
+                .iter()
+                .filter(|b| !old.board.iter().any(|a| a.entity_id == b.entity_id))
+            {
+                changes.push(format!(
+                    "{role} {} · {} joined   {}",
+                    b.zone_position,
+                    b.name,
+                    b.stats()
+                ));
+            }
+        }
+        changes
+    }
+}
+
 #[derive(Default, Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Tape {
     pub engine: String,
     pub waves: Vec<crate::log::Wave>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub stages: BTreeMap<i32, CombatStages>,
     #[serde(default)]
     pub attacks: Vec<crate::log::Attack>,
     pub teams: BTreeMap<i32, [crate::log::Seen; 4]>,

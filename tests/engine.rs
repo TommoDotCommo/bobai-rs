@@ -604,3 +604,64 @@ fn active_battlecruiser_upgrades_use_attached_values() {
         0
     );
 }
+
+#[test]
+fn recorded_stages_follow_game_state_not_playback() {
+    let cat = Catalog::default();
+    let mut p = Parser::default();
+    p.recording = true;
+    for l in stream().lines() {
+        p.feed_live(l, &cat);
+    }
+    for m in [
+        "FULL_ENTITY - Creating ID=61 CardID=Body",
+        "tag=ZONE value=PLAY",
+        "tag=CONTROLLER value=4",
+        "tag=CARDTYPE value=MINION",
+        "tag=ZONE_POSITION value=1",
+        "tag=ATK value=2",
+        "tag=HEALTH value=4",
+        "FULL_ENTITY - Creating ID=62 CardID=Buff",
+        "tag=ZONE value=PLAY",
+        "tag=CARDTYPE value=ENCHANTMENT",
+        "tag=ATTACHED value=61",
+        "tag=TAG_SCRIPT_DATA_NUM_1 value=5",
+        "TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_END",
+        "TAG_CHANGE Entity=GameEntity tag=TURN value=6",
+        "TAG_CHANGE Entity=GameEntity tag=BACON_IN_COMBAT_PHASE value=1",
+        "FULL_ENTITY - Creating ID=70 CardID=Rival",
+        "tag=CARDTYPE value=HERO",
+        "tag=PLAYER_ID value=6",
+        "tag=CONTROLLER value=12",
+        "tag=ZONE value=PLAY",
+        "TAG_CHANGE Entity=GameEntity tag=2022 value=1",
+        "TAG_CHANGE Entity=61 tag=ATK value=3",
+        "TAG_CHANGE Entity=GameEntity tag=2022 value=0",
+        "TAG_CHANGE Entity=61 tag=ATK value=8",
+        "TAG_CHANGE Entity=62 tag=ZONE value=GRAVEYARD",
+        "BLOCK_START BlockType=ATTACK Entity=61 EffectCardId=0",
+        "TAG_CHANGE Entity=61 tag=ZONE value=GRAVEYARD",
+        "BLOCK_START BlockType=ATTACK Entity=70 EffectCardId=0",
+        "TAG_CHANGE Entity=40 tag=DAMAGE value=5",
+        "TAG_CHANGE Entity=GameEntity tag=BACON_IN_COMBAT_PHASE value=0",
+        "TAG_CHANGE Entity=40 tag=PLAYER_LEADERBOARD_PLACE value=3",
+        "TAG_CHANGE Entity=11 tag=PLAYSTATE value=LOST",
+    ] {
+        p.feed_live(&format!("GameState.DebugPrintPower() - {m}"), &cat);
+        p.feed_live(&format!("PowerTaskList.DebugPrintPower() - {m}"), &cat);
+    }
+    let t = &p.completed[0].tape;
+    let r = &t.stages[&3];
+    assert_eq!(r.recruit.as_ref().unwrap().board[0].attack, 2);
+    assert_eq!(r.opening.as_ref().unwrap().left.board[0].attack, 3);
+    assert_eq!(t.waves.len(), 1);
+    assert_eq!(t.waves[0].left.board[0].attack, 8);
+    let changes = r.opening_changes(&t.waves[0]);
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].contains("3/4 → 8/4"));
+    assert!(r.finish.as_ref().unwrap().left.board.is_empty());
+    assert_eq!(r.damage_taken, Some(5));
+    assert_eq!(r.effects["opening"][0].values, [Some(5), None]);
+    assert!(r.effects["wave1"].is_empty());
+    assert_eq!(t.fights[&3], "Loss");
+}
