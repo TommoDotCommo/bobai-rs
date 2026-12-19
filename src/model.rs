@@ -78,6 +78,10 @@ pub struct CombatTags {
     pub avenge_progress: u8,
     pub assemblers: [u8; 2],
     pub golem: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub jaws_of_death: bool,
+    #[serde(skip_serializing_if = "CombatTags::no_menace")]
+    pub menace: [u8; 2],
     pub builder_ready: Option<bool>,
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -87,6 +91,9 @@ pub struct Cruiser {
     pub death: i32,
 }
 impl CombatTags {
+    fn no_menace(v: &[u8; 2]) -> bool {
+        *v == [0, 0]
+    }
     pub fn empty(&self) -> bool {
         *self == Self::default()
     }

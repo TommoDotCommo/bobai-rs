@@ -1,5 +1,34 @@
 //! Deterministic Solo and Duos trials, including summons, Reborn and Rally.
 use crate::model::*;
+use std::{collections::VecDeque, sync::Mutex};
+
+#[derive(Clone, Copy)]
+enum DamageSource {
+    Warden,
+    Baneling,
+    Battlecruiser,
+}
+
+#[derive(Clone, Copy)]
+struct DamageEvent {
+    source: DamageSource,
+    actor: u32,
+    amount: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CombatEvent {
+    pub friendly: bool,
+    pub kind: &'static str,
+    pub detail: String,
+}
+
+#[derive(Clone, Copy)]
+struct Recorder<'a> {
+    friendly: bool,
+    events: &'a Mutex<Vec<CombatEvent>>,
+}
+
 use rand::{Rng, SeedableRng, rngs::StdRng};
 #[derive(Clone, Copy, Default)]
 struct Unit<'a> {
@@ -37,9 +66,12 @@ struct Unit<'a> {
     opened: bool,
     piper_hits: u8,
     rituals: u16,
-    rush: bool,
+    serial: u32,
 }
 impl<'a> Unit<'a> {
+    fn aberration(&self) -> bool {
+        self.tribes & (1 << 10) != 0 && !matches!(self.name, "Y'Shaarj" | "C'Thun" | "N'Zoth")
+    }
     fn from(c: &'a Card, cat: &Catalog) -> Self {
         Self::from_fields(c, &c.name, cat.cards.get(&c.card_id))
     }
@@ -85,7 +117,7 @@ impl<'a> Unit<'a> {
             opened: c.after_opening,
             piper_hits: 0,
             rituals: c.rituals.unwrap_or_default().min(100),
-            rush: false,
+            serial: 0,
             a: c.attack,
             h: c.health,
             base: def.map_or(c.attack, |d| d.attack),
@@ -208,10 +240,12 @@ struct Side<'a> {
     undead: i32,
     whelp: Option<i32>,
     secrets: Vec<Trap>,
-    shots: Vec<(i32, bool)>,
+    damage: VecDeque<DamageEvent>,
+    immediate_attacks: VecDeque<u32>,
+    next_serial: u32,
+    recorder: Option<Recorder<'a>>,
     partner_deity: i32,
     deaths: u32,
-    pending: bool,
 }
 impl<'a> Side<'a> {
     fn new(board: &'a [Card], cat: &'a Catalog, g: Gems) -> Self {
@@ -271,7 +305,11 @@ impl<'a> Side<'a> {
             units: board
                 .iter()
                 .filter(|c| c.health > 0)
-                .map(|c| Unit::from(c, cat))
+                .enumerate()
+                .map(|(i, c)| Unit {
+                    serial: i as u32 + 1,
+                    ..Unit::from(c, cat)
+                })
                 .collect(),
             g,
             automata: board
@@ -295,10 +333,12 @@ impl<'a> Side<'a> {
                 .unwrap_or(0),
             whelp: None,
             secrets: vec![],
-            shots: vec![],
+            damage: VecDeque::new(),
+            immediate_attacks: VecDeque::new(),
+            next_serial: board.len() as u32 + 1,
+            recorder: None,
             partner_deity: 0,
             deaths: 0,
-            pending: false,
         }
     }
     fn from_seen(s: &'a crate::log::Seen, cat: &'a Catalog) -> Self {
@@ -308,15 +348,33 @@ impl<'a> Side<'a> {
         side.secrets = traps(&s.secrets);
         side
     }
-    fn casualty(&mut self, i: usize, c: Unit<'a>, rng: &mut StdRng) {
-        let aberration =
-            c.tribes & (1 << 10) != 0 && !matches!(c.name, "Y'Shaarj" | "C'Thun" | "N'Zoth");
-        if aberration && self.fallen_aberrations.len() < 4 {
+    fn record(&self, kind: &'static str, detail: impl FnOnce() -> String) {
+        if let Some(r) = self.recorder {
+            r.events.lock().unwrap().push(CombatEvent {
+                friendly: r.friendly,
+                kind,
+                detail: detail(),
+            });
+        }
+    }
+    fn slot(&self, serial: u32) -> Option<usize> {
+        self.units.iter().position(|u| u.serial == serial)
+    }
+    fn remember_death(&mut self, c: Unit<'a>) {
+        self.record("Death", || c.name.into());
+        if c.aberration() && self.fallen_aberrations.len() < 4 {
             self.fallen_aberrations.push(c);
         }
         if c.mech && self.dead_mechs.len() < 4 {
             self.dead_mechs.push(c.plain_copy());
         }
+    }
+    fn casualty(&mut self, i: usize, c: Unit<'a>, rng: &mut StdRng) {
+        self.remember_death(c);
+        self.death_effects(i, c, rng);
+    }
+    fn death_effects(&mut self, i: usize, c: Unit<'a>, rng: &mut StdRng) {
+        let aberration = c.aberration();
         let mut blessings = 0;
         let mut deity = 0;
         for u in &mut self.units {
@@ -339,7 +397,11 @@ impl<'a> Side<'a> {
                 if u.avenge >= 4 {
                     u.avenge = 0;
                     for _ in 0..u.mult() {
-                        self.shots.push((u.a, true));
+                        self.damage.push_back(DamageEvent {
+                            source: DamageSource::Warden,
+                            actor: u.serial,
+                            amount: u.a,
+                        });
                     }
                 }
             }
@@ -384,7 +446,7 @@ impl<'a> Side<'a> {
             &mut slot,
             Unit {
                 name: "Onyxian Whelp",
-                rush: true,
+
                 a: size,
                 h: size,
                 base: size,
@@ -394,26 +456,30 @@ impl<'a> Side<'a> {
             },
             1,
         );
-        self.pending |= fits;
+        if fits {
+            self.immediate_attacks
+                .push_back(self.units.last().unwrap().serial);
+        }
     }
     // Whelps are inserted on the right. Their immediate attack must not
     // spend the next regular minion's turn.
     fn immediate(&mut self, other: &mut Self, rng: &mut StdRng) {
-        if !std::mem::take(&mut self.pending) || self.units.is_empty() || other.units.is_empty() {
-            return;
-        }
-        let next = self.cursor;
-        let Some(i) = self.units.iter().position(|u| u.rush) else {
+        let Some(serial) = self.immediate_attacks.pop_front() else {
             return;
         };
-        self.units[i].rush = false;
+        let Some(i) = self.slot(serial) else { return };
+        if other.units.is_empty() {
+            return;
+        }
+        let next = self.units.get(self.cursor).map(|u| u.serial);
+        let fallback = self.cursor;
         self.cursor = i;
+        self.record("Immediate", || self.units[i].name.into());
         self.attack(other, rng);
-        self.cursor = next;
-        self.pending = self.units.iter().any(|u| u.rush);
+        self.cursor = next
+            .and_then(|id| self.slot(id))
+            .unwrap_or(fallback.min(self.units.len()));
     }
-    // Assign each body to at most one type. Resolve flexible dual-type
-    // and all-type cards after single-type minions.
     fn type_targets(&self, rng: &mut StdRng) -> Vec<usize> {
         use rand::seq::SliceRandom;
         let mut ids: Vec<_> = (0..self.units.len()).collect();
@@ -514,6 +580,7 @@ impl<'a> Side<'a> {
                 copy.base_health *= 2;
             }
             copy.opened = true;
+            copy.serial = u.serial;
             *u = copy;
         }
     }
@@ -541,12 +608,29 @@ impl<'a> Side<'a> {
             }
             self.resolve_fallen(rng);
         }
-        // Only the local recruit board is pre-combat. Scouted snapshots already include triggers.
-        for i in 0..self.units.len() {
+        // Snapshot identities before opening summons can move later sources.
+        let mut order = [0; 7];
+        for (slot, u) in order.iter_mut().zip(&self.units) {
+            *slot = u.serial;
+        }
+        for serial in order.into_iter().take_while(|id| *id != 0) {
+            let Some(i) = self.slot(serial) else { continue };
             let source = self.units[i];
             let m = source.mult();
             if source.opened {
                 continue;
+            }
+            if source.tags.jaws_of_death {
+                self.record("Opening", || format!("Jaws of Death → {}", source.name));
+                self.trigger(
+                    i + 1,
+                    Unit {
+                        reborn: false,
+                        ..source
+                    },
+                    true,
+                    rng,
+                );
             }
             match source.name {
                 "Timewarped Bubblebot" => {
@@ -687,6 +771,7 @@ impl<'a> Side<'a> {
                 }
             }
             if self.units.len() >= 7 {
+                self.record("Overflow", || format!("{} · board full", c.name));
                 let triggers = self
                     .units
                     .iter()
@@ -768,6 +853,11 @@ impl<'a> Side<'a> {
                 self.cursor += 1
             }
             c.last_health = c.h;
+            c.serial = self.next_serial;
+            self.next_serial += 1;
+            self.record("Summon", || {
+                format!("{} {}/{} · slot {}", c.name, c.a, c.h, *i + 1)
+            });
             self.units.insert(*i, c);
             if self.units.len() == 7 {
                 // The first script tag falls from 1 to 0 on mission completion.
@@ -881,6 +971,16 @@ impl<'a> Side<'a> {
             ..Default::default()
         };
         for _ in 0..times {
+            if self.recorder.is_some()
+                && (scripted_death(c.name)
+                    || c.tags.menace != [0, 0]
+                    || c.tags.assemblers != [0, 0]
+                    || c.tags.golem
+                    || c.rituals > 0
+                    || c.tags.cruiser.is_some_and(|v| v.death > 0))
+            {
+                self.record("Deathrattle", || c.name.into());
+            }
             match c.name {
                 "N'Zoth" => {
                     if let Some(d) = &mut self.deity {
@@ -1003,7 +1103,11 @@ impl<'a> Side<'a> {
                 ),
                 "Baneling" => {
                     for _ in 0..m {
-                        self.shots.push((c.a, false));
+                        self.damage.push_back(DamageEvent {
+                            source: DamageSource::Baneling,
+                            actor: c.serial,
+                            amount: c.a,
+                        });
                     }
                 }
                 "Manasaber" => self.summon(
@@ -1035,14 +1139,14 @@ impl<'a> Side<'a> {
                     },
                     2 * m,
                 ),
-                "Cord Puller" => self.summon(
+                "Cord Puller" | "Replicating Menace" => self.summon(
                     rng,
                     &mut i,
                     Unit {
                         mech: true,
                         ..plain("Microbot", m, m)
                     },
-                    1,
+                    if c.name == "Cord Puller" { 1 } else { 3 },
                 ),
                 "Underrot Spawn" => {
                     self.summon(
@@ -1135,6 +1239,20 @@ impl<'a> Side<'a> {
                 }
                 _ => {}
             }
+            for (gold, count) in c.tags.menace.into_iter().enumerate() {
+                if count > 0 {
+                    let n = gold as i32 + 1;
+                    self.summon(
+                        rng,
+                        &mut i,
+                        Unit {
+                            mech: true,
+                            ..plain("Microbot", n, n)
+                        },
+                        3 * i32::from(count),
+                    );
+                }
+            }
             for (gold, count) in c.tags.assemblers.into_iter().enumerate() {
                 for _ in 0..count {
                     self.automaton(rng, &mut i, gold == 1, None);
@@ -1163,6 +1281,13 @@ impl<'a> Side<'a> {
             }
         }
         if c.reborn {
+            self.record("Reborn", || {
+                if self.units.len() < 7 {
+                    c.name.into()
+                } else {
+                    format!("{} · board full", c.name)
+                }
+            });
             let k = c.printed;
             self.summon(
                 rng,
@@ -1210,6 +1335,7 @@ impl<'a> Side<'a> {
         if !shield || hit.shield {
             return;
         }
+        self.record("Shield lost", || source.name.into());
         let (a, h) = self
             .units
             .iter()
@@ -1234,11 +1360,17 @@ impl<'a> Side<'a> {
                 fallen.push((k, self.units.remove(k)));
             }
         }
+        // Kangor and deity triggers can see every casualty in this damage batch.
+        for &(_, c) in fallen.iter().rev() {
+            self.remember_death(c);
+        }
         let mut offset = 0;
         for (removed, (k, c)) in fallen.into_iter().rev().enumerate() {
             let before = self.units.len();
-            self.casualty(k - removed + offset, c, rng);
-            offset += self.units.len() - before;
+            let waiting = self.immediate_attacks.len();
+            self.death_effects(k - removed + offset, c, rng);
+            // Onyxia appends her Whelp on the right, outside the death slot.
+            offset += self.units.len() - before - (self.immediate_attacks.len() - waiting);
         }
     }
     fn effect_damage(&mut self, targets: &[usize], amount: i32, rng: &mut StdRng) {
@@ -1258,11 +1390,12 @@ impl<'a> Side<'a> {
     }
     // Resolve damage triggered by deaths before the next attacker is chosen.
     fn fire(&mut self, other: &mut Self, rng: &mut StdRng) {
-        for (amount, highest) in std::mem::take(&mut self.shots) {
+        while let Some(event) = self.damage.pop_front() {
             if other.units.is_empty() {
+                self.damage.clear();
                 break;
             }
-            let k = if highest {
+            let k = if !matches!(event.source, DamageSource::Baneling) {
                 let hp = other.units.iter().map(|u| u.h).max().unwrap();
                 let choices = other.units.iter().enumerate().filter(|(_, u)| u.h == hp);
                 let n = choices.clone().count();
@@ -1270,8 +1403,36 @@ impl<'a> Side<'a> {
             } else {
                 rng.gen_range(0..other.units.len())
             };
-            other.effect_damage(&[k], amount, rng);
+            let target = other.units[k];
+            self.record("Effect", || {
+                format!(
+                    "{} → {} · {} damage{}",
+                    match event.source {
+                        DamageSource::Baneling => "Baneling",
+                        DamageSource::Warden => "Merciless Warden",
+                        DamageSource::Battlecruiser => "Battlecruiser",
+                    },
+                    target.name,
+                    event.amount,
+                    if target.shield { " · shield" } else { "" }
+                )
+            });
+            other.effect_damage(&[k], event.amount, rng);
+            if target.name == "Leeroy the Reckless"
+                && other.units[k].h <= 0
+                && let Some(actor) = self.slot(event.actor)
+            {
+                self.units[actor].h = 0;
+                self.resolve_fallen(rng);
+            }
             other.resolve_fallen(rng);
+        }
+    }
+    // Complete chains of damage before advancing to the next strike.
+    fn settle(&mut self, other: &mut Self, rng: &mut StdRng) {
+        while !self.damage.is_empty() || !other.damage.is_empty() {
+            self.fire(other, rng);
+            other.fire(self, rng);
         }
     }
     fn bombs(&mut self, other: &mut Self, rng: &mut StdRng) {
@@ -1281,10 +1442,14 @@ impl<'a> Side<'a> {
                 && let Some(v) = u.tags.cruiser
                 && v.shot > 0
             {
-                self.shots.push((v.shot, true));
+                self.damage.push_back(DamageEvent {
+                    source: DamageSource::Battlecruiser,
+                    actor: u.serial,
+                    amount: v.shot,
+                });
             }
         }
-        if !self.shots.is_empty() {
+        if !self.damage.is_empty() {
             self.fire(other, rng);
         }
         if !self
@@ -1312,6 +1477,17 @@ impl<'a> Side<'a> {
     // which must neither reroll Taunt nor spend the next regular attack.
     fn exchange(&mut self, i: usize, other: &mut Self, j: usize, rng: &mut StdRng) -> (bool, bool) {
         let name = self.units[i].name;
+        self.record("Strike", || {
+            format!(
+                "{} {}/{} → {} {}/{}",
+                name,
+                self.units[i].a,
+                self.units[i].h,
+                other.units[j].name,
+                other.units[j].a,
+                other.units[j].h
+            )
+        });
         if other.units[j].name == "Defense Mechanism" {
             let mut eligible = (0..other.units.len())
                 .filter(|&k| k != j && !other.units[k].shield)
@@ -1382,7 +1558,7 @@ impl<'a> Side<'a> {
             let c = self.units.remove(i);
             self.casualty(i, c, rng)
         }
-        if killed || cleave || spill > 0 || name == "Obsidian Ravager" {
+        if killed || cleave || spill > 0 {
             other.resolve_fallen(rng);
         }
         (dead, killed)
@@ -1396,6 +1572,9 @@ impl<'a> Side<'a> {
                 if self.units[j].shield {
                     self.secrets.push(trap);
                 } else {
+                    self.record("Secret", || {
+                        format!("Autodefense Matrix → {}", self.units[j].name)
+                    });
                     self.units[j].shield = true;
                 }
                 continue;
@@ -1404,6 +1583,19 @@ impl<'a> Side<'a> {
                 self.secrets.push(trap);
                 continue;
             }
+            self.record("Secret", || {
+                format!(
+                    "{} → {}",
+                    match trap {
+                        Trap::Pack => "Pack Tactics",
+                        Trap::Copy => "Copy",
+                        Trap::Snake => "Snake Trap",
+                        Trap::Cobra | Trap::RebornCobra => "Venomstrike Trap",
+                        Trap::Shield => unreachable!(),
+                    },
+                    self.units[j].name
+                )
+            });
             let mut copy = self.units[j];
             let mut slot = self.units.len();
             match trap {
@@ -1460,10 +1652,24 @@ impl<'a> Side<'a> {
             return;
         }
         self.cursor = i;
+        let attacker = self.units[i].serial;
         for _ in 0..if self.units[i].wind { 2 } else { 1 } {
-            if other.units.iter().all(|u| u.stealth) {
+            let Some(i) = self.slot(attacker) else { return };
+            self.cursor = i;
+            let taunts = other.units.iter().any(|u| !u.stealth && u.taunt);
+            let visible = other
+                .units
+                .iter()
+                .enumerate()
+                .filter(|(_, u)| !u.stealth && (!taunts || u.taunt));
+            let count = visible.clone().count();
+            if count == 0 {
                 break;
             }
+            let j = visible.clone().nth(rng.gen_range(0..count)).unwrap().0;
+            other.attacked(j, rng);
+            self.units[i].stealth = false;
+            let target = other.units[j].serial;
             let greenskeeper = self.units[self.cursor].name == "Timewarped Greenskeeper";
             if greenskeeper || self.units[self.cursor].name == "Monstrous Macaw" {
                 for _ in 0..self.units[self.cursor].mult() {
@@ -1491,6 +1697,7 @@ impl<'a> Side<'a> {
                         *j != self.cursor
                             && (scripted_death(u.name)
                                 || u.rituals > 0
+                                || u.tags.menace != [0, 0]
                                 || u.tags.assemblers != [0, 0]
                                 || u.tags.cruiser.is_some_and(|v| v.death > 0)
                                 || u.tags.golem)
@@ -1502,30 +1709,22 @@ impl<'a> Side<'a> {
                     } {
                         let mut trigger = self.units[j];
                         trigger.reborn = false;
-                        // A Rally trigger keeps the original attacker in play, even when
-                        // a summon lands precisely at the attacker's old index.
-                        let (attacker, before) = (self.cursor, self.units.len());
+                        self.record("Rally", || {
+                            format!("{} → {}", self.units[self.cursor].name, trigger.name)
+                        });
                         self.trigger(j + 1, trigger, true, rng);
-                        if j < attacker {
-                            self.cursor = attacker + self.units.len() - before;
-                        }
+                        self.settle(other, rng);
+                        let Some(pos) = self.slot(attacker) else {
+                            return;
+                        };
+                        self.cursor = pos;
                     }
                 }
             }
             let i = self.cursor;
-            let taunts = other.units.iter().any(|u| !u.stealth && u.taunt);
-            let visible = other
-                .units
-                .iter()
-                .enumerate()
-                .filter(|(_, u)| !u.stealth && (!taunts || u.taunt));
-            let count = visible.clone().count();
-            if count == 0 {
-                break;
-            }
-            let j = visible.clone().nth(rng.gen_range(0..count)).unwrap().0;
-            other.attacked(j, rng);
-            self.units[i].stealth = false;
+            let Some(j) = other.slot(target) else {
+                continue;
+            };
             let m = self.units[i].mult();
             let name = self.units[i].name;
             let rally = self.units[i].tags.cruiser.map_or(0, |v| v.rally);
@@ -1594,6 +1793,13 @@ impl<'a> Side<'a> {
                 if m == 1 && targets.len() == 3 {
                     targets.swap_remove(rng.gen_range(1..3));
                 }
+                self.record("Rally", || {
+                    format!(
+                        "Obsidian Ravager · {} damage to {} minions",
+                        self.units[i].a,
+                        targets.len()
+                    )
+                });
                 other.effect_damage(&targets, self.units[i].a, rng);
                 if targets
                     .iter()
@@ -1604,13 +1810,8 @@ impl<'a> Side<'a> {
                     other.resolve_fallen(rng);
                     return;
                 }
-                if other.units[j].h <= 0 {
-                    other.resolve_fallen(rng);
-                    if other.units.is_empty() {
-                        break;
-                    }
-                    continue;
-                }
+                other.resolve_fallen(rng);
+                other.settle(self, rng);
             }
             if name == "Jailbird Juggernaut" {
                 let golem = Unit {
@@ -1622,22 +1823,24 @@ impl<'a> Side<'a> {
                 };
                 let mut slot = i + 1;
                 self.summon(rng, &mut slot, golem, 1);
-                if slot > i + 1 && self.exchange(i + 1, other, j, rng).1 {
-                    if other.units.is_empty() {
-                        break;
-                    }
-                    continue;
+                if slot > i + 1 {
+                    self.exchange(i + 1, other, j, rng);
+                    self.settle(other, rng);
                 }
             }
-            let (dead, _) = self.exchange(i, other, j, rng);
-            if dead {
-                return;
-            }
-            if other.units.is_empty() {
-                break;
-            }
+            // Damage may have killed either participant, moved a neighbor,
+            // or placed a Reborn copy into the old slot.
+            let Some(i) = self.slot(attacker) else { return };
+            self.cursor = i;
+            let Some(j) = other.slot(target) else {
+                continue;
+            };
+            self.exchange(i, other, j, rng);
+            self.settle(other, rng);
         }
-        self.cursor += 1;
+        if let Some(i) = self.slot(attacker) {
+            self.cursor = i + 1;
+        }
     }
 }
 // These consume a Rally even when the only reward arrives in hand or
@@ -1698,6 +1901,7 @@ fn scripted_death(name: &str) -> bool {
                 | "Handless Forsaken"
                 | "Harmless Bonehead"
                 | "Cord Puller"
+                | "Replicating Menace"
                 | "Underrot Spawn"
                 | "Underrot Infestor"
                 | "Plaguerunner"
@@ -1773,6 +1977,7 @@ pub fn unsupported(cards: &[Card]) -> impl Iterator<Item = &str> {
             _ if c.deathrattle
                 && !scripted_death(&c.name)
                 && c.rituals.unwrap_or(0) == 0
+                && c.combat.menace == [0, 0]
                 && c.combat.assemblers == [0, 0]
                 && c.combat.cruiser.is_none_or(|v| v.death <= 0)
                 && !c.combat.golem =>
@@ -1908,9 +2113,8 @@ fn fight<'a>(us: &mut Side<'a>, them: &mut Side<'a>, rng: &mut StdRng) {
         us.units.len() > them.units.len()
     };
     for _ in 0..300 {
-        if !us.shots.is_empty() || !them.shots.is_empty() {
-            us.fire(them, rng);
-            them.fire(us, rng);
+        if !us.damage.is_empty() || !them.damage.is_empty() {
+            us.settle(them, rng);
             continue;
         }
         us.builders(rng);
@@ -1921,11 +2125,11 @@ fn fight<'a>(us: &mut Side<'a>, them: &mut Side<'a>, rng: &mut StdRng) {
         if !can_attack(us, them) && !can_attack(them, us) {
             break;
         }
-        if us.pending {
+        if !us.immediate_attacks.is_empty() {
             us.immediate(them, rng);
             continue;
         }
-        if them.pending {
+        if !them.immediate_attacks.is_empty() {
             them.immediate(us, rng);
             continue;
         }
@@ -1947,6 +2151,9 @@ pub struct Estimate {
     // Wave ties split into simultaneous elimination and surviving stalemates.
     pub stalled: i32,
 }
+fn trial_rng(samples: i32, i: i32) -> StdRng {
+    StdRng::seed_from_u64(samples as u64 * 1000 + i as u64)
+}
 fn trials(
     samples: i32,
     hp: i32,
@@ -1956,7 +2163,7 @@ fn trials(
     use rayon::prelude::*;
     let samples = samples.max(1);
     let trial = |i: i32| {
-        let mut rng = StdRng::seed_from_u64(samples as u64 * 1000 + i as u64);
+        let mut rng = trial_rng(samples, i);
         let (a, b, d) = run(&mut rng, i);
         let loss = !a && b;
         let hit = if !loss {
@@ -2058,15 +2265,64 @@ fn wave_estimate(
     }
     trials(samples, 0, 0, |rng, _| {
         let (mut us, mut them) = (base.clone(), rival.clone());
-        us.start(rng);
-        us.bombs(&mut them, rng);
-        fight(&mut us, &mut them, rng);
+        run_wave(&mut us, &mut them, rng);
         let both_alive = !us.units.is_empty() && !them.units.is_empty();
         // A simulation that hit its attack limit cannot prove a handoff.
         if both_alive && (can_attack(&us, &them) || can_attack(&them, &us)) {
             return (false, false, 0);
         }
         (!us.units.is_empty(), !them.units.is_empty(), 0)
+    })
+}
+
+fn run_wave<'a>(us: &mut Side<'a>, them: &mut Side<'a>, rng: &mut StdRng) {
+    us.start(rng);
+    us.bombs(them, rng);
+    fight(us, them, rng);
+}
+
+#[derive(Clone)]
+pub struct ExampleFight {
+    pub events: Vec<CombatEvent>,
+    pub outcome: &'static str,
+}
+
+/// Re-run one of the actual 320 wave trials without retaining a trace for
+/// any other simulation. Trace collection must never consume randomness.
+pub fn example_fight(w: &crate::log::Wave, cat: &Catalog, trial: usize) -> Option<ExampleFight> {
+    if trial >= 320
+        || w.left.board.is_empty()
+        || w.right.board.is_empty()
+        || wave_blockers(&w.left)
+            .chain(wave_blockers(&w.right))
+            .next()
+            .is_some()
+    {
+        return None;
+    }
+    let events = Mutex::new(Vec::new());
+    let mut us = Side::from_seen(&w.left, cat);
+    let mut them = Side::from_seen(&w.right, cat);
+    us.recorder = Some(Recorder {
+        friendly: true,
+        events: &events,
+    });
+    them.recorder = Some(Recorder {
+        friendly: false,
+        events: &events,
+    });
+    let mut rng = trial_rng(320, trial as i32);
+    run_wave(&mut us, &mut them, &mut rng);
+    let outcome = match (us.units.is_empty(), them.units.is_empty()) {
+        (true, true) => "Tie",
+        (false, true) => "Win",
+        (true, false) => "Loss",
+        _ if !can_attack(&us, &them) && !can_attack(&them, &us) => "Stalemate",
+        _ => "Attack limit",
+    };
+    Some(ExampleFight {
+        events: events.into_inner().unwrap(),
+        outcome,
     })
 }
 
@@ -3555,14 +3811,14 @@ mod trigger_tests {
         for _ in 0..3 {
             side.casualty(0, Unit::default(), &mut rng);
         }
-        assert!(!side.pending);
+        assert!(side.immediate_attacks.is_empty());
         side.casualty(0, Unit::default(), &mut rng);
-        assert!(side.pending);
+        assert!(!side.immediate_attacks.is_empty());
         assert_eq!(side.units[1].h, 3);
         side.immediate(&mut other, &mut rng);
         assert_eq!(other.units[0].h, 17);
         assert_eq!(side.cursor, 0);
-        assert!(!side.pending);
+        assert!(side.immediate_attacks.is_empty());
         for _ in 0..4 {
             side.casualty(0, Unit::default(), &mut rng);
         }
@@ -3586,12 +3842,12 @@ mod trigger_tests {
         a.deaths = 3;
         a.casualty(0, Unit::default(), &mut rng);
         assert_eq!(a.units.len(), 7);
-        assert!(!a.pending);
+        assert!(a.immediate_attacks.is_empty());
         a.units.clear();
         a.deaths = 7;
         a.casualty(0, Unit::default(), &mut rng);
         assert_eq!(a.units.len(), 1);
-        assert!(a.pending);
+        assert!(!a.immediate_attacks.is_empty());
     }
     #[test]
     fn known_power_keeps_overflow_guard() {
@@ -3635,6 +3891,136 @@ mod trigger_tests {
         let mut enemy = Side::new(&cards[..1], &cat, (1, 1));
         side.attack(&mut enemy, &mut StdRng::seed_from_u64(7));
         assert_eq!(side.g, (1, 1));
+    }
+    #[test]
+    fn jaws_of_death_triggers_once_before_the_first_attack() {
+        let cat = Catalog::default();
+        let mut source = body("Land Upheaver", 8, 7);
+        source.tribes = vec!["ELEMENTAL".into()];
+        source.script_stats = Some((21, 14));
+        source.reborn = true;
+        source.combat.jaws_of_death = true;
+        let mut cards = [source];
+        for opened in [true, false] {
+            cards[0].after_opening = opened;
+            let mut s = Side::new(&cards, &cat, (1, 1));
+            s.start(&mut StdRng::seed_from_u64(5));
+            assert_eq!(s.units.len(), 1);
+            assert!(s.units[0].reborn);
+            assert_eq!(s.units[0].a, if opened { 8 } else { 29 });
+        }
+    }
+    #[test]
+    fn windfury_stops_when_an_intervening_deathrattle_kills_the_attacker() {
+        let cat = Catalog::default();
+        let mut striker = body("Attacker", 5, 5);
+        striker.windfury = true;
+        let mut bomb = body("Baneling", 3, 1);
+        bomb.taunt = true;
+        let left = [striker];
+        let right = [bomb, body("Other", 1, 9)];
+        let mut a = Side::new(&left, &cat, (1, 1));
+        let mut b = Side::new(&right, &cat, (1, 1));
+        a.attack(&mut b, &mut StdRng::seed_from_u64(1));
+        assert!(a.units.is_empty());
+        assert_eq!(b.units[0].h, 9);
+    }
+    #[test]
+    fn magnetic_menace_summons_mechs_before_reborn_and_does_not_transfer() {
+        let cat = Catalog::default();
+        let mut host = body("Host", 3, 2);
+        host.combat.menace = [0, 1];
+        host.reborn = true;
+        host.deathrattle = true;
+        let board = [host, body("Deflect-o-Bot", 3, 2)];
+        assert!(unsupported(&board).next().is_none());
+        let mut a = Side::new(&board, &cat, (1, 1));
+        let victim = a.units.remove(0);
+        a.death(0, victim, &mut StdRng::seed_from_u64(3));
+        assert_eq!(a.units.len(), 5);
+        assert!(a.units[..3].iter().all(|u| u.mech && u.a == 2 && u.h == 2));
+        assert_eq!(a.units[3].tags.menace, [0, 0]);
+        assert_eq!(a.units[4].a, 9);
+    }
+    #[test]
+    fn rally_damage_precedes_contact_and_never_hits_the_reborn_replacement() {
+        let cat = Catalog::default();
+        let board = [body("Monstrous Macaw", 5, 2), body("Baneling", 9, 1)];
+        let mut defender = body("Body", 10, 3);
+        defender.reborn = true;
+        let targets = [defender];
+        let mut us = Side::new(&board, &cat, (1, 1));
+        let mut them = Side::new(&targets, &cat, (1, 1));
+        let original = them.units[0].serial;
+        us.attack(&mut them, &mut StdRng::seed_from_u64(10));
+        assert_eq!(us.units[0].h, 2);
+        assert_eq!(them.units.len(), 1);
+        assert_ne!(them.units[0].serial, original);
+        assert_eq!(them.units[0].h, 1);
+        assert_eq!(us.cursor, 1);
+    }
+    #[test]
+    fn warden_killing_leeroy_destroys_the_source_even_if_its_slot_changes() {
+        let cat = Catalog::default();
+        let mut w = body("Merciless Warden", 4, 7);
+        w.combat.avenge_progress = 3;
+        let board = [w];
+        let rival = [body("Leeroy the Reckless", 6, 2)];
+        let mut a = Side::new(&board, &cat, (1, 1));
+        let mut b = Side::new(&rival, &cat, (1, 1));
+        let mut rng = StdRng::seed_from_u64(9);
+        a.casualty(
+            0,
+            Unit {
+                name: "Manasaber",
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        a.settle(&mut b, &mut rng);
+        assert!(b.units.is_empty());
+        assert_eq!(
+            a.units.iter().map(|u| u.name).collect::<Vec<_>>(),
+            ["Cubling", "Cubling"]
+        );
+    }
+    #[test]
+    fn simultaneous_mech_deaths_are_available_to_kangor() {
+        let mut mech = body("Mech", 4, 2);
+        mech.tribes = vec!["MECHANICAL".into()];
+        let board = [body("Kangor's Apprentice", 1, 1), mech];
+        let cat = Catalog::default();
+        let mut a = Side::new(&board, &cat, (1, 1));
+        let mut rng = StdRng::seed_from_u64(5);
+        a.effect_damage(&[0, 1], 10, &mut rng);
+        a.resolve_fallen(&mut rng);
+        assert_eq!(a.units.len(), 1);
+        assert_eq!(a.units[0].name, "Mech");
+    }
+    #[test]
+    fn recorded_example_uses_the_same_rng_and_rules_as_forecast() {
+        let cat = Catalog::default();
+        let mut wave = crate::log::Wave::default();
+        wave.left.board = vec![body("Monstrous Macaw", 4, 2), body("Baneling", 8, 3)];
+        wave.right.board = vec![body("Small", 3, 3), body("Large", 8, 9)];
+        let mut counts = [0; 3];
+        for i in 0..320 {
+            let trial = example_fight(&wave, &cat, i).unwrap();
+            assert!(!trial.events.is_empty());
+            counts[match trial.outcome {
+                "Win" => 0,
+                "Loss" => 2,
+                _ => 1,
+            }] += 1;
+        }
+        let odds = captured_odds(&wave, &cat, 320).unwrap();
+        for i in 0..3 {
+            assert!((odds[i] * 320 - counts[i] * 100).abs() <= 320);
+        }
+        assert!(example_fight(&wave, &cat, 320).is_none());
+        wave.left.board[0].name = "Unknown".into();
+        wave.left.board[0].deathrattle = true;
+        assert!(example_fight(&wave, &cat, 0).is_none());
     }
     #[test]
     fn macaw_triggers_leftmost_without_consuming_reborn() {

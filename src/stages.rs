@@ -197,3 +197,132 @@ fn modifiers(ui: &mut Panel, cat: &Catalog, role: &str, c: &Card, effects: &[Att
         }
     });
 }
+
+// Run just the selected sample. All earlier games with captured waves can
+// use this, even when the original log and opening markers are gone.
+pub(super) fn examples(
+    ui: &mut Panel,
+    cat: &Catalog,
+    tape: &Tape,
+    game: &str,
+    turn: i32,
+    preview: bool,
+) {
+    let waves = tape
+        .waves
+        .iter()
+        .filter(|w| w.left.turn == turn)
+        .collect::<Vec<_>>();
+    if waves.is_empty() {
+        return;
+    }
+    let key = ui.id().with((game, turn, "wave samples"));
+    egui::CollapsingHeader::new("Explore simulated fights")
+        .id_salt(key)
+        .default_open(preview)
+        .show(ui, |ui| example_ui(ui, cat, &waves, key));
+}
+fn example_ui(ui: &mut Panel, cat: &Catalog, waves: &[&Wave], key: egui::Id) {
+    let (mut index, mut sample) = ui
+        .data(|d| d.get_temp::<(usize, usize)>(key))
+        .unwrap_or_default();
+    index = index.min(waves.len() - 1);
+    ui.horizontal_wrapped(|ui| {
+        for (i, w) in waves.iter().enumerate() {
+            ui.selectable_value(
+                &mut index,
+                i,
+                format!(
+                    "Wave {} · {}",
+                    i + 1,
+                    if w.ours { "You" } else { "Partner" }
+                ),
+            );
+        }
+    });
+    let w = waves[index];
+    if let Some(reason) = bobai::combat::wave_blockers(&w.left)
+        .chain(bobai::combat::wave_blockers(&w.right))
+        .next()
+    {
+        styled(
+            ui,
+            format!("Unavailable · {}", bobai::combat::blocker_detail(reason)),
+            16.,
+            HONEY,
+        );
+        ui.data_mut(|d| d.insert_temp(key, (index, sample)));
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Previous trial").clicked() {
+            sample = (sample + 319) % 320;
+        }
+        let mut number = sample + 1;
+        ui.add(egui::Slider::new(&mut number, 1..=320).text("of 320"));
+        sample = number - 1;
+        if ui.button("Next trial").clicked() {
+            sample = (sample + 1) % 320;
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(key, (index, sample)));
+    let output_id = egui::Id::new("latest wave example");
+    let trial_key = key.with((index, sample));
+    let cached = ui.data(|d| d.get_temp::<(egui::Id, Arc<bobai::combat::ExampleFight>)>(output_id));
+    let sim = if let Some((_, cached)) = cached.filter(|(k, _)| *k == trial_key) {
+        cached
+    } else {
+        let Some(example) = bobai::combat::example_fight(w, cat, sample) else {
+            ui.small("Both boards are required.");
+            return;
+        };
+        let result = Arc::new(example);
+        ui.data_mut(|d| d.insert_temp(output_id, (trial_key, result.clone())));
+        result
+    };
+    ui.horizontal_wrapped(|ui| {
+        tag(ui, "SIMULATION");
+        styled(
+            ui,
+            sim.outcome,
+            18.,
+            match sim.outcome {
+                "Win" => AQUA,
+                "Loss" => ROSE,
+                _ => HONEY,
+            },
+        );
+        rich(ui, format!("{} vs {}", w.left.hero, w.right.hero));
+    });
+    ui.small(
+        "One possible outcome for this wave. See Recorded attacks for what happened in the game.",
+    );
+    egui::ScrollArea::vertical()
+        .max_height(310.)
+        .id_salt(trial_key)
+        .show(ui, |ui| {
+            for (i, e) in sim.events.iter().enumerate() {
+                ui.horizontal_top(|ui| {
+                    let side = if e.friendly {
+                        if w.ours { "You" } else { "Partner" }
+                    } else {
+                        "Enemy"
+                    };
+                    ui.add_sized(
+                        [36., 20.],
+                        egui::Label::new(Text::new(format!("{:02}", i + 1)).color(MUTED)),
+                    );
+                    ui.add_sized(
+                        [70., 20.],
+                        egui::Label::new(
+                            Text::new(side)
+                                .color(if e.friendly { AQUA } else { ROSE })
+                                .strong(),
+                        ),
+                    );
+                    ui.add_sized([99., 20.], egui::Label::new(Text::new(e.kind).color(LILAC)));
+                    rich(ui, &e.detail);
+                });
+            }
+        });
+}

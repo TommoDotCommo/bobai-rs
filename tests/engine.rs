@@ -665,3 +665,61 @@ fn recorded_stages_follow_game_state_not_playback() {
     assert!(r.effects["wave1"].is_empty());
     assert_eq!(t.fights[&3], "Loss");
 }
+
+#[test]
+fn active_dark_gifts_and_magnetic_effects_follow_the_host() {
+    let cat = Catalog::default();
+    let mut p = Parser::default();
+    for line in stream().lines() {
+        p.feed(line, &cat);
+    }
+    let power =
+        |p: &mut Parser, msg: &str| p.feed(&format!("GameState.DebugPrintPower() - {msg}"), &cat);
+    for line in [
+        "FULL_ENTITY - Creating ID=61 CardID=Host",
+        "tag=CONTROLLER value=4",
+        "tag=ZONE value=PLAY",
+        "tag=CARDTYPE value=MINION",
+        "tag=ZONE_POSITION value=1",
+        "tag=ATK value=5",
+        "tag=HEALTH value=4",
+    ] {
+        power(&mut p, line);
+    }
+    for (id, key) in [
+        (62, "BG36_MidGameEffect_000t16e"),
+        (63, "BG36_MidGameEffect_000t60e"),
+        (64, "BG_BOT_312e"),
+        (65, "TB_BaconUps_032e"),
+    ] {
+        power(
+            &mut p,
+            &format!("FULL_ENTITY - Creating ID={id} CardID={key}"),
+        );
+        for line in [
+            "tag=CARDTYPE value=ENCHANTMENT",
+            "tag=ATTACHED value=61",
+            "tag=ZONE value=PLAY",
+        ] {
+            power(&mut p, line);
+        }
+    }
+    let board = |p: &Parser| p.snapshot(&cat).unwrap().board.remove(0);
+    let c = board(&p);
+    assert!(c.combat.jaws_of_death);
+    assert_eq!(c.immune_while_attacking, Some(true));
+    assert_eq!(c.combat.menace, [1, 1]);
+    power(
+        &mut p,
+        "TAG_CHANGE Entity=61 tag=IMMUNE_WHILE_ATTACKING value=0",
+    );
+    assert_eq!(board(&p).immune_while_attacking, Some(false));
+    for id in 62..=65 {
+        power(
+            &mut p,
+            &format!("TAG_CHANGE Entity={id} tag=ZONE value=GRAVEYARD"),
+        );
+    }
+    assert!(!board(&p).combat.jaws_of_death);
+    assert_eq!(board(&p).combat.menace, [0, 0]);
+}

@@ -6,6 +6,14 @@ A standalone Battlegrounds advisor for Solo and Duos. It reads Hearthstone Power
 
 Download a Windows x64 ZIP from [Releases](https://github.com/TommoDotCommo/bobai-rs/releases). Extract both executables to the same folder and read START-HERE.md. Close both the tray process and Control Centre before replacing binaries between games.
 
+## Combat events in v0.36
+
+Open **Replay → Explore simulated fights** and select a wave. Choose a trial from 1 to 320 to see a possible sequence of strikes, triggered damage, shield losses, deaths, summons and Reborn. The trial uses the same starting boards and random seed as the corresponding sample in the wave estimate. Only the selected example collects events. The result is for that wave alone. **Recorded attacks** shows the original game log separately.
+
+The simulator tracks individual minions through summons and replacements, resolves triggered damage before the next strike, and tracks immediate Whelp attacks separately from the regular attack order. Simultaneous deaths enter the resurrection pool together. Recruit projections can trigger Jaws of Death and recognize magnetic Replicating Menace effects when the log supplies them. Captured boards skip previously resolved opening effects.
+
+Event traces show modeled actions and omit some stat changes. Hidden effects, trigger ordering and random summons remain sources of uncertainty. A missing required effect can still block a simulation.
+
 ## Hand restrictions in v0.34.1
 
 The recruit panel shows **Locked** for unavailable cards and **Hold** for minions that would die if played this turn. H1 means the leftmost card in hand. BobAI waits for the game to clear the restriction before suggesting a play. It also avoids passing these cards or selling a minion to make room for one. It does not plan deliberate sacrifices to trigger Deathrattles.

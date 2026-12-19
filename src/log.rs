@@ -933,6 +933,7 @@ impl Parser {
             s.phase = "recruit".into()
         }
         let button = format!("TB_BaconShopTechUp{:02}_Button", s.tavern_tier + 1);
+        let mut immune = HashSet::new();
         let mut tomb_turned = HashSet::new();
         let mut locks = HashSet::new();
         let mut attachments = HashMap::<i32, CombatTags>::new();
@@ -989,6 +990,17 @@ impl Parser {
                     "BG32_172e" | "BG32_172_Ge" => {
                         let n = &mut attachments.entry(id).or_default().assemblers
                             [usize::from(e.key == "BG32_172_Ge")];
+                        *n = n.saturating_add(1);
+                    }
+                    "BG36_MidGameEffect_000t16e" => {
+                        attachments.entry(id).or_default().jaws_of_death = true
+                    }
+                    "BG36_MidGameEffect_000t60e" => {
+                        immune.insert(id);
+                    }
+                    "BG_BOT_312e" | "BOT_312e" | "TB_BaconUps_032e" => {
+                        let n = &mut attachments.entry(id).or_default().menace
+                            [usize::from(e.key == "TB_BaconUps_032e")];
                         *n = n.saturating_add(1);
                     }
                     "BG36_MidGameEffect_000t61e" => attachments.entry(id).or_default().golem = true,
@@ -1081,6 +1093,11 @@ impl Parser {
                 c.combat.assemblers = tags.assemblers;
                 c.combat.golem = tags.golem;
                 c.combat.cruiser = tags.cruiser;
+                c.combat.jaws_of_death = tags.jaws_of_death;
+                c.combat.menace = tags.menace;
+            }
+            if immune.contains(&c.entity_id) {
+                c.immune_while_attacking.get_or_insert(true);
             }
             c.rituals = rituals.get(&c.entity_id).copied();
             c.undead_bonus = army.get(&c.entity_id).copied();

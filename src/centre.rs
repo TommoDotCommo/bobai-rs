@@ -970,6 +970,14 @@ impl Desk {
             }
         });
         stages::show(ui, &mut self.art, &self.cat, tape, self.game, s.turn);
+        stages::examples(
+            ui,
+            &self.cat,
+            tape,
+            &self.records[self.game].0,
+            s.turn,
+            self.shot.is_some() && env::var_os("BOBAI_TEST_TRACE").is_some(),
+        );
         for (name, cards) in [
             ("OFFERS", &s.choices),
             ("SHOP", &s.shop),
