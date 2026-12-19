@@ -127,7 +127,7 @@ fn run_app() -> Result<()> {
     );
     if matches!(cmd, "--help" | "help" | "-h") {
         println!(
-            "bobai check | combat-check | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
+            "bobai check | combat-check | combat-auto | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
         );
         return Ok(());
     }
@@ -178,14 +178,15 @@ fn run_app() -> Result<()> {
         "centre" => windows::centre::open(cat, &root, logs)?,
         #[cfg(windows)]
         "game-worker" | "wait-game" => windows::run(cat, logs, &root)?,
-        "combat-check" => {
-            let games = bobai::history::History::open(&root)?.recordings()?;
-            let r = bobai::combat_review::Review::run(&games, &cat);
-            fs::write(
-                root.join("combat-review.json"),
-                serde_json::to_vec_pretty(&r)?,
-            )?;
+        "combat-check" | "combat-auto" => {
+            let r = bobai::regression::run(&root, &cat, cmd == "combat-check")?;
             println!("{}", r.summary());
+            println!("{}", r.calibration.summary());
+            let c = r.regression;
+            println!(
+                "{} games reused · {} cases reproduced · {} unmatched · {} blocked · {} regressions",
+                c.reused, c.passed, c.unresolved, c.blocked, c.regressed
+            );
         }
         "recheck" => {
             let games = bobai::history::History::open(&root)?.recordings()?;
@@ -248,6 +249,9 @@ fn run_app() -> Result<()> {
         "recover" => {
             let mut db = bobai::history::History::open(&root)?;
             let count = db.catch_up(&logs, &cat)?;
+            if db.take_review_request() || bobai::regression::due(&root) {
+                bobai::regression::run(&root, &cat, false)?;
+            }
             let tapes = db.recordings()?;
             println!(
                 "{} new games · {} recordings · {} decisions · {} combat waves · {} four-board rounds",
@@ -304,6 +308,9 @@ fn run_app() -> Result<()> {
                     total += db.import(&path, &cat)?
                 }
                 println!("Added {total} completed matches");
+                if db.take_review_request() || bobai::regression::due(&root) {
+                    println!("{}", bobai::regression::run(&root, &cat, false)?.summary());
+                }
                 return Ok(());
             }
             for path in paths {
@@ -355,6 +362,20 @@ fn run_app() -> Result<()> {
 
 fn main() -> Result<()> {
     let result = run_app();
+    if matches!(
+        env::args().nth(1).as_deref(),
+        Some("combat-auto" | "combat-check")
+    ) {
+        let path = data::cache().join("combat-check-error.txt");
+        match &result {
+            Ok(()) => {
+                let _ = fs::remove_file(path);
+            }
+            Err(err) => {
+                let _ = fs::write(path, format!("{err:#}"));
+            }
+        }
+    }
     #[cfg(windows)]
     if let Err(err) = &result
         && (env::args().len() == 1 || env::args().nth(1).as_deref() == Some("centre"))

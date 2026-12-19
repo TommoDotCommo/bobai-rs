@@ -6,6 +6,14 @@ A standalone Battlegrounds advisor for Solo and Duos. It reads Hearthstone Power
 
 Download a Windows x64 ZIP from [Releases](https://github.com/TommoDotCommo/bobai-rs/releases). Extract both executables to the same folder and read START-HERE.md. Close both the tray process and Control Centre before replacing binaries between games.
 
+## Automatic combat checks in v0.37
+
+BobAI checks saved combats after a match is recorded or imported. The background checker exits when finished. It reuses unchanged results from the latest 60 recordings and rechecks them when BobAI or its card data changes. Open **Validation** to see the latest report. **Check saved combats** forces a full rerun. The equivalent commands are `bobai.exe combat-auto` for incremental checks and `bobai.exe combat-check` for a full rerun.
+
+The win comparison covers recorded wins and losses where the simulator produced at least one decisive outcome. It excludes ties from both sides of the comparison. The Brier score measures the mean squared error of those win probabilities. Lower is better. These are retrospective checks of recorded boards. They can include information that was unavailable during live play.
+
+BobAI saves the report in `combat-review.json` and per-game summaries and flagged combat inputs in `combat-checks.json` in the local cache. Flagged cases survive rotation of the source recordings. **Still unmatched** means the simulation has yet to reproduce the outcome. **Regressed** means it previously reproduced the outcome and now misses it. **Missing inputs** means the check could not run. A rare result can be absent from a finite set of simulations even when the mechanics are correct.
+
 ## Combat events in v0.36
 
 Open **Replay → Explore simulated fights** and select a wave. Choose a trial from 1 to 320 to see a possible sequence of strikes, triggered damage, shield losses, deaths, summons and Reborn. The trial uses the same starting boards and random seed as the corresponding sample in the wave estimate. Only the selected example collects events. The result is for that wave alone. **Recorded attacks** shows the original game log separately.

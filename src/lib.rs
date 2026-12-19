@@ -12,6 +12,7 @@ pub mod log;
 pub mod mentions;
 pub mod model;
 pub mod planner;
+pub mod regression;
 pub mod replacement;
 pub mod scorecard;
 pub mod strategy;

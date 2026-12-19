@@ -146,7 +146,7 @@ fn enrich_tape(saved: &mut serde_json::Value, t: &crate::coach::Tape) -> bool {
     }
     changed
 }
-pub struct History(Connection);
+pub struct History(Connection, bool);
 impl History {
     pub fn open(cache: &Path) -> Result<Self> {
         std::fs::create_dir_all(cache)?;
@@ -162,7 +162,10 @@ impl History {
         CREATE TABLE IF NOT EXISTS scanned(session TEXT,name TEXT,stamp TEXT,PRIMARY KEY(session,name));
         CREATE TABLE IF NOT EXISTS recordings(session TEXT,started TEXT,tape TEXT,PRIMARY KEY(session,started))",
         )?;
-        Ok(Self(db))
+        Ok(Self(db, false))
+    }
+    pub fn take_review_request(&mut self) -> bool {
+        std::mem::take(&mut self.1)
     }
     pub fn save(&mut self, path: &Path, records: &[Finish]) -> Result<usize> {
         if records.is_empty() {
@@ -173,6 +176,7 @@ impl History {
             .and_then(Path::file_name)
             .and_then(|s| s.to_str())
             .unwrap_or("local");
+        let before = self.0.total_changes();
         let tx = self.0.transaction()?;
         let mut count = 0;
         for r in records {
@@ -241,6 +245,7 @@ impl History {
             }
         }
         tx.commit()?;
+        self.1 |= self.0.total_changes() != before;
         Ok(count)
     }
     pub fn import(&mut self, path: &Path, cat: &Catalog) -> Result<usize> {
@@ -324,6 +329,33 @@ impl History {
         Ok(count)
     }
     pub fn recordings(&self) -> Result<Vec<(String, crate::coach::Tape)>> {
+        self.read_recordings(|raw| serde_json::from_str(raw))
+    }
+    pub(crate) fn combat_recordings(&self) -> Result<Vec<(String, crate::coach::Tape)>> {
+        // Skip recruit decisions, hand history and timeline snapshots in the worker.
+        #[derive(serde::Deserialize, Default)]
+        #[serde(default)]
+        struct CombatOnly {
+            waves: Vec<crate::log::Wave>,
+            teams: std::collections::BTreeMap<i32, [crate::log::Seen; 4]>,
+            fights: std::collections::BTreeMap<i32, String>,
+            attacks: Vec<crate::log::Attack>,
+        }
+        self.read_recordings(|raw| {
+            let t: CombatOnly = serde_json::from_str(raw)?;
+            Ok(crate::coach::Tape {
+                waves: t.waves,
+                teams: t.teams,
+                fights: t.fights,
+                attacks: t.attacks,
+                ..Default::default()
+            })
+        })
+    }
+    fn read_recordings(
+        &self,
+        decode: impl Fn(&str) -> serde_json::Result<crate::coach::Tape>,
+    ) -> Result<Vec<(String, crate::coach::Tape)>> {
         let mut stmt=self.0.prepare("SELECT started,hero,place,COALESCE(detailed.tape,recordings.tape),session FROM matches
         LEFT JOIN detailed USING(session,started) LEFT JOIN recordings USING(session,started)
         WHERE detailed.tape IS NOT NULL OR recordings.tape IS NOT NULL ORDER BY session DESC,started DESC LIMIT 60")?;
@@ -343,7 +375,7 @@ impl History {
                 r.get::<_, i32>(2)?,
                 r.get::<_, String>(1)?
             );
-            games.push((name, serde_json::from_str(&r.get::<_, String>(3)?)?));
+            games.push((name, decode(&r.get::<_, String>(3)?)?));
         }
         Ok(games)
     }
@@ -384,11 +416,14 @@ mod tests {
         };
         let path = Path::new("Hearthstone_2026_12_01_13_00_00/Power.log");
         assert_eq!(db.save(path, &[r.clone(), r.clone()]).unwrap(), 1);
+        assert!(db.take_review_request());
+        assert!(!db.take_review_request());
         assert_eq!(
             db.save(&path.with_file_name("Power_old.log"), &[r.clone()])
                 .unwrap(),
             0
         );
+        assert!(!db.take_review_request());
         r.start = "14:00:00.010".into();
         assert_eq!(db.save(path, &[r]).unwrap(), 1);
         let games = db.recent().unwrap();

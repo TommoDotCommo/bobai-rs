@@ -1649,6 +1649,12 @@ impl Ui {
         }
     }
 }
+// Detached helper exits after publishing its report, even if the game closes.
+fn schedule_review(root: &Path) {
+    if let Err(err) = launch("combat-auto") {
+        let _ = fs::write(root.join("combat-check-error.txt"), err.to_string());
+    }
+}
 pub fn recover(cat: Arc<Catalog>, root: &Path, logs: &Path) {
     if env::var_os("BOBAI_CENTRE_TEST").is_some() || env::var_os("BOBAI_PREVIEW_DIR").is_some() {
         return;
@@ -1657,8 +1663,13 @@ pub fn recover(cat: Arc<Catalog>, root: &Path, logs: &Path) {
     let logs = logs.to_owned();
     thread::spawn(move || {
         loop {
-            let result =
-                bobai::history::History::open(&root).and_then(|mut db| db.catch_up(&logs, &cat));
+            let result = bobai::history::History::open(&root).and_then(|mut db| {
+                let result = db.catch_up(&logs, &cat);
+                if db.take_review_request() || bobai::regression::due(&root) {
+                    schedule_review(&root);
+                }
+                result
+            });
             if let Err(err) = result {
                 let _ = fs::write(root.join("recovery-error.txt"), err.to_string());
             } else if root.join("recovery-error.txt").exists() {
@@ -1737,7 +1748,12 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                         if synced.as_ref() != Some(&key) {
                             let result = db.as_mut().map_err(|e| e.to_string()).and_then(|db| {
                                 db.save(tail.path(), &p.completed)
-                                    .and_then(|_| db.recent())
+                                    .and_then(|_| {
+                                        if db.take_review_request() {
+                                            schedule_review(&cache);
+                                        }
+                                        db.recent()
+                                    })
                                     .map_err(|e| e.to_string())
                             });
                             match result {

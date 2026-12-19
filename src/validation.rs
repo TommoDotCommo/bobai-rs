@@ -55,7 +55,7 @@ pub struct Report {
     pub solo_estimated: usize,
     pub moves: BTreeMap<String, String>,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Calibration {
     #[serde(default)]
     pub bins: [(usize, usize); 5],
@@ -66,7 +66,7 @@ pub struct Calibration {
     pub surprises: Vec<String>,
 }
 impl Calibration {
-    fn observe(&mut self, key: &str, turn: i32, [w, _, l]: [i32; 3], result: &str) {
+    pub(crate) fn observe(&mut self, key: &str, turn: i32, [w, _, l]: [i32; 3], result: &str) {
         if w + l == 0 || !matches!(result, "Win" | "Loss") {
             return;
         }

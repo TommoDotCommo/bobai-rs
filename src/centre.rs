@@ -419,6 +419,7 @@ struct Desk {
     live: mpsc::Receiver<(View, Option<State>, String)>,
     capture: String,
     history_stamp: Option<std::time::SystemTime>,
+    review_stamp: Option<std::time::SystemTime>,
     snapshot: (View, Option<State>),
     task: Option<mpsc::Receiver<String>>,
     status: String,
@@ -476,8 +477,13 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
                     let result = if preview || tail.parser.completed.is_empty() {
                         Ok(0)
                     } else {
-                        History::open(&cache)
-                            .and_then(|mut db| db.save(tail.path(), &tail.parser.completed))
+                        History::open(&cache).and_then(|mut db| {
+                            let n = db.save(tail.path(), &tail.parser.completed)?;
+                            if db.take_review_request() {
+                                schedule_review(&cache);
+                            }
+                            Ok(n)
+                        })
                     };
                     match result {
                         Ok(n) => {
@@ -555,6 +561,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
         task: None,
         snapshot: Default::default(),
         capture: "Checking logs…".into(),
+        review_stamp: None,
         history_stamp: fs::metadata(root.join("matches.sqlite3"))
             .and_then(|m| m.modified())
             .ok(),
@@ -1659,6 +1666,10 @@ impl Desk {
                     self.job("combat-check");
                 }
             });
+            ui.small("Completed games are checked automatically on this computer.");
+            if let Ok(err) = fs::read_to_string(self.root.join("combat-check-error.txt")) {
+                ui.colored_label(ROSE, format!("Last check failed · {err}"));
+            }
             let Some(check) = &self.combat_review else {
                 ui.small("Compare simulated outcomes with saved matches, including games without Power logs.");
                 return;
@@ -1679,6 +1690,33 @@ impl Desk {
                     ("Review", check.flags.len().to_string()),
                 ],
             );
+            let reg = &check.regression;
+            if check.calibration.rounds > 0 {
+                ui.collapsing("Duos win calibration",|ui|{
+                    rich(ui,check.calibration.summary());
+                    ui.small("Only decided team fights with nonzero win or loss odds. Estimated win rate excludes ties. Lower Brier scores are better.");
+                    ui.horizontal_wrapped(|ui|{
+                        for (i,&(wins,n)) in check.calibration.bins.iter().enumerate(){
+                            if n>0 {chip(ui,"Wins",format!("{}–{}% · {wins}/{n} won",20*i,20*i+20));}
+                        }
+                    });
+                });
+            }
+            if !reg.cases.is_empty() {
+                if reg.regressed > 0 {
+                    ui.colored_label(
+                        ROSE,
+                        format!(
+                            "Previously reproduced cases now failing · {}",
+                            reg.regressed
+                        ),
+                    );
+                }
+                ui.collapsing(format!("Saved regression cases · {} reproduced of {}",reg.passed,reg.cases.len()),|ui|{
+                    ui.small("A case passes when at least one trial matches the observed result or handoff. Missing inputs are tracked separately.");
+                    for line in &reg.cases { rich(ui,line); }
+                });
+            }
             if check.stalemates > 0 {
                 ui.small(format!(
                     "Handoffs consistent with a stalemate and one remaining partner · {}",
@@ -2101,7 +2139,18 @@ impl eframe::App for Desk {
             self.snapshot = (v, state);
             self.capture = capture;
         }
-        if self.page == 0 {
+        if self.page == 7 {
+            let stamp = fs::metadata(self.root.join("combat-review.json"))
+                .and_then(|m| m.modified())
+                .ok();
+            if stamp != self.review_stamp
+                && let Some(review) = load_combat_review(&self.root)
+            {
+                self.combat_review = Some(review);
+                self.review_stamp = stamp;
+            }
+        }
+        if matches!(self.page, 0 | 7) {
             let stamp = fs::metadata(self.root.join("matches.sqlite3"))
                 .and_then(|m| m.modified())
                 .ok();

@@ -4,7 +4,7 @@ use crate::{coach::Tape, combat, model::Catalog};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Review {
     pub version: String,
     pub games: usize,
@@ -17,20 +17,30 @@ pub struct Review {
     pub checked: usize,
     pub blockers: BTreeMap<String, usize>,
     pub flags: Vec<Flag>,
+    #[serde(default)]
+    pub calibration: crate::validation::Calibration,
+    #[serde(default)]
+    pub regression: crate::regression::Summary,
+    // Kept only on cached single-game reports, never combined across matches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) reproduced: Vec<(i32, Option<usize>)>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Flag {
     pub game: String,
     pub turn: i32,
     pub detail: String,
+    #[serde(default)]
+    pub wave: Option<usize>,
 }
 // Older tapes store display strings, e.g. "Enemy 3 · Wintergrasp Ghoul 129/32 T S R".
 // Report what appeared later without assuming whether it was summoned or omitted.
 fn later_card(t: &Tape, wave: &crate::log::Wave, number: usize) -> Option<String> {
-    for hit in t
+    for (n, hit) in t
         .attacks
         .iter()
         .filter(|a| a.turn == wave.left.turn && a.wave == number && a.ours == wave.ours)
+        .enumerate()
     {
         for (friendly, description) in [
             (hit.friendly, &hit.attacker),
@@ -49,7 +59,8 @@ fn later_card(t: &Tape, wave: &crate::log::Wave, number: usize) -> Option<String
             let side = if friendly { &wave.left } else { &wave.right };
             if !name.is_empty() && !side.board.iter().any(|c| c.name == name) {
                 return Some(format!(
-                    "{} · {name} appears during combat, absent at wave start",
+                    "Exchange {} · {} · {name} appears during combat, absent at wave start",
+                    n + 1,
                     side.hero
                 ));
             }
@@ -58,11 +69,16 @@ fn later_card(t: &Tape, wave: &crate::log::Wave, number: usize) -> Option<String
     None
 }
 
+pub(crate) fn stall_explains(stalls: i32, ours: bool, enemy: bool, outcome: usize) -> bool {
+    stalls > 0 && matches!((ours, enemy, outcome), (true, false, 2) | (false, true, 0))
+}
+
 impl Review {
     fn check(&mut self, game: &str, turn: i32, kind: &str, odds: [i32; 3], result: usize) {
         if odds[result] == 0 {
             self.flags.push(Flag {
                 game: game.to_owned(),
+                wave: None,
                 turn,
                 detail: format!(
                     "{kind} · {} · model {}% win / {}% tie / {}% loss",
@@ -90,6 +106,15 @@ impl Review {
                 r.teams += 1;
                 if let Some(e) = combat::team_forecast(boards.each_ref(), cat, true, 800, 0, 0) {
                     r.checked += 1;
+                    r.calibration.observe(
+                        game,
+                        turn,
+                        e.odds,
+                        if result == 0 { "Win" } else { "Loss" },
+                    );
+                    if e.odds[result] > 0 {
+                        r.reproduced.push((turn, None));
+                    }
                     r.check(game, turn, "Team result", e.odds, result);
                 }
             }
@@ -132,17 +157,16 @@ impl Review {
                 // The same pairing change can also follow a conventional defeat.
                 let ours_ready = !earlier.clone().any(|v| v.ours != w.ours);
                 let enemy_ready = !earlier.clone().any(|v| v.right.hero != w.right.hero);
-                if estimate.stalled > 0
-                    && estimate.odds[outcome] == 0
-                    && matches!(
-                        (ours_ready, enemy_ready, outcome),
-                        (true, false, 2) | (false, true, 0)
-                    )
+                if estimate.odds[outcome] == 0
+                    && stall_explains(estimate.stalled, ours_ready, enemy_ready, outcome)
                 {
                     r.stalemates += 1;
+                    r.reproduced.push((turn, Some(number)));
                     continue;
                 }
-                if estimate.odds[outcome] == 0 {
+                if estimate.odds[outcome] > 0 {
+                    r.reproduced.push((turn, Some(number)));
+                } else {
                     let mut detail = format!(
                         "Wave {number} · {} vs {} · {} · simulated {}% win / {}% tie / {}% loss",
                         w.left.hero,
@@ -161,6 +185,7 @@ impl Review {
                     }
                     r.flags.push(Flag {
                         game: game.clone(),
+                        wave: Some(number),
                         turn,
                         detail,
                     });
@@ -168,6 +193,30 @@ impl Review {
             }
         }
         r
+    }
+    pub(crate) fn merge(&mut self, mut other: Self) {
+        self.games += other.games;
+        self.waves += other.waves;
+        self.simulated += other.simulated;
+        self.transitions += other.transitions;
+        self.stalemates += other.stalemates;
+        self.teams += other.teams;
+        self.checked += other.checked;
+        for (k, n) in other.blockers {
+            *self.blockers.entry(k).or_default() += n;
+        }
+        self.flags.append(&mut other.flags);
+        let a = &mut self.calibration;
+        let b = other.calibration;
+        a.rounds += b.rounds;
+        a.wins += b.wins;
+        a.expected += b.expected;
+        a.squared_error += b.squared_error;
+        a.surprises.extend(b.surprises);
+        for (dst, src) in a.bins.iter_mut().zip(b.bins) {
+            dst.0 += src.0;
+            dst.1 += src.1;
+        }
     }
     pub fn summary(&self) -> String {
         format!(
