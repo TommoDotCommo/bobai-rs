@@ -72,11 +72,19 @@ pub struct Card {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CombatTags {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cruiser: Option<Cruiser>,
     pub extra_shields: u8,
     pub avenge_progress: u8,
     pub assemblers: [u8; 2],
     pub golem: bool,
     pub builder_ready: Option<bool>,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Cruiser {
+    pub shot: i32,
+    pub rally: i32,
+    pub death: i32,
 }
 impl CombatTags {
     pub fn empty(&self) -> bool {

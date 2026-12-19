@@ -1668,8 +1668,14 @@ impl Desk {
                     ("Review", check.flags.len().to_string()),
                 ],
             );
+            if check.stalemates > 0 {
+                ui.small(format!(
+                    "Handoffs consistent with a stalemate and one remaining partner · {}",
+                    check.stalemates
+                ));
+            }
             if !check.flags.is_empty() {
-                ui.small("No trial produced these outcomes. A teammate taking over can also mean a stalemate. Select a match to inspect the turn.");
+                ui.small("No trial reproduced these results or board changes. Cards appearing later may be summons. Select a match to inspect the turn.");
                 for flag in &check.flags {
                     if link_button(ui, format!("{} · T{}", flag.game, flag.turn)).clicked()
                         && let Some(game) =

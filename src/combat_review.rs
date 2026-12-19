@@ -11,6 +11,8 @@ pub struct Review {
     pub waves: usize,
     pub simulated: usize,
     pub transitions: usize,
+    #[serde(default)]
+    pub stalemates: usize,
     pub teams: usize,
     pub checked: usize,
     pub blockers: BTreeMap<String, usize>,
@@ -22,6 +24,40 @@ pub struct Flag {
     pub turn: i32,
     pub detail: String,
 }
+// Older tapes store display strings, e.g. "Enemy 3 · Wintergrasp Ghoul 129/32 T S R".
+// Report what appeared later without assuming whether it was summoned or omitted.
+fn later_card(t: &Tape, wave: &crate::log::Wave, number: usize) -> Option<String> {
+    for hit in t
+        .attacks
+        .iter()
+        .filter(|a| a.turn == wave.left.turn && a.wave == number && a.ours == wave.ours)
+    {
+        for (friendly, description) in [
+            (hit.friendly, &hit.attacker),
+            (!hit.friendly, &hit.defender),
+        ] {
+            let Some((_, body)) = description.split_once(" · ") else {
+                continue;
+            };
+            let Some(name) = body.match_indices(' ').rev().find_map(|(i, _)| {
+                let stats = body[i + 1..].split_whitespace().next()?;
+                let (a, h) = stats.split_once('/')?;
+                (a.parse::<i32>().is_ok() && h.parse::<i32>().is_ok()).then_some(&body[..i])
+            }) else {
+                continue;
+            };
+            let side = if friendly { &wave.left } else { &wave.right };
+            if !name.is_empty() && !side.board.iter().any(|c| c.name == name) {
+                return Some(format!(
+                    "{} · {name} appears during combat, absent at wave start",
+                    side.hero
+                ));
+            }
+        }
+    }
+    None
+}
+
 impl Review {
     fn check(&mut self, game: &str, turn: i32, kind: &str, odds: [i32; 3], result: usize) {
         if odds[result] == 0 {
@@ -59,7 +95,7 @@ impl Review {
             }
             for (i, w) in t.waves.iter().enumerate() {
                 r.waves += 1;
-                let Some(odds) = combat::captured_odds(w, cat, 320) else {
+                let Some(estimate) = combat::captured_estimate(w, cat, 320) else {
                     let reason = combat::wave_blockers(&w.left)
                         .chain(combat::wave_blockers(&w.right))
                         .next()
@@ -89,7 +125,46 @@ impl Review {
                     _ => continue,
                 };
                 r.transitions += 1;
-                r.check(game, turn, "Inferred handoff", odds, outcome);
+                let prior = &t.waves[..i];
+                let earlier = prior.iter().rev().take_while(|v| v.left.turn == turn);
+                let number = 1 + earlier.clone().count();
+                // If only one reserve remains, a stall replaces that side alone.
+                // The same pairing change can also follow a conventional defeat.
+                let ours_ready = !earlier.clone().any(|v| v.ours != w.ours);
+                let enemy_ready = !earlier.clone().any(|v| v.right.hero != w.right.hero);
+                if estimate.stalled > 0
+                    && estimate.odds[outcome] == 0
+                    && matches!(
+                        (ours_ready, enemy_ready, outcome),
+                        (true, false, 2) | (false, true, 0)
+                    )
+                {
+                    r.stalemates += 1;
+                    continue;
+                }
+                if estimate.odds[outcome] == 0 {
+                    let mut detail = format!(
+                        "Wave {number} · {} vs {} · {} · simulated {}% win / {}% tie / {}% loss",
+                        w.left.hero,
+                        w.right.hero,
+                        [
+                            "opponent’s partner took over",
+                            "both partners took over",
+                            "our partner took over"
+                        ][outcome],
+                        estimate.odds[0],
+                        estimate.odds[1],
+                        estimate.odds[2]
+                    );
+                    if let Some(card) = later_card(t, w, number) {
+                        detail.push_str(&format!(" · {card}"));
+                    }
+                    r.flags.push(Flag {
+                        game: game.clone(),
+                        turn,
+                        detail,
+                    });
+                }
             }
         }
         r
@@ -114,6 +189,102 @@ mod tests {
         log::{Seen, Wave},
         model::Card,
     };
+    #[test]
+    fn single_reserve_handoffs_require_a_real_stalemate() {
+        let side = |hero: &str, name: &str, attack, health| Seen {
+            turn: 2,
+            hero: hero.into(),
+            board: vec![Card {
+                name: name.into(),
+                attack,
+                health,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let saber = |hero| side(hero, "Manasaber", 4, 1);
+        let cub = |hero| side(hero, "Cubling", 0, 1);
+        let mut t = Tape::default();
+        t.waves = vec![
+            Wave {
+                ours: true,
+                left: saber("A"),
+                right: side("B", "Small", 0, 1),
+            },
+            Wave {
+                ours: true,
+                left: saber("A"),
+                right: saber("C"),
+            },
+            Wave {
+                ours: false,
+                left: side("D", "Camper", 2, 3),
+                right: cub("C"),
+            },
+        ];
+        let review = |t: &Tape| Review::run(&[("game".into(), t.clone())], &Catalog::default());
+        let result = review(&t);
+        assert_eq!(
+            (result.transitions, result.stalemates, result.flags.len()),
+            (2, 1, 0)
+        );
+        for w in &mut t.waves {
+            std::mem::swap(&mut w.left, &mut w.right);
+            w.ours = w.left.hero == "B";
+        }
+        let result = review(&t);
+        assert_eq!(
+            (result.transitions, result.stalemates, result.flags.len()),
+            (2, 1, 0)
+        );
+        // A mutual kill without surviving tokens is not a stalemate.
+        let w = &mut t.waves[1];
+        for c in [&mut w.left, &mut w.right] {
+            c.board[0].name = "Plain".into();
+        }
+        let result = review(&t);
+        assert_eq!((result.stalemates, result.flags.len()), (0, 1));
+    }
+    #[test]
+    fn flagged_wave_identifies_later_cards_only_in_its_own_attack_log() {
+        let side = |hero: &str, n| Seen {
+            turn: 11,
+            hero: hero.into(),
+            board: vec![Card {
+                name: "Body".into(),
+                attack: n,
+                health: n,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut t = Tape::default();
+        t.waves.push(Wave {
+            ours: true,
+            left: side("A", 8),
+            right: side("B", 1),
+        });
+        t.waves.push(Wave {
+            ours: false,
+            left: side("C", 5),
+            right: side("B", 1),
+        });
+        for (wave, name) in [(2, "Other"), (1, "Wintergrasp Ghoul")] {
+            t.attacks.push(crate::log::Attack {
+                wave,
+                turn: 11,
+                ours: true,
+                friendly: true,
+                attacker: "You 1 · Body 8/8".into(),
+                defender: format!("Enemy 3 · {name} 129/32 T S R"),
+                ..Default::default()
+            });
+        }
+        let r = Review::run(&[("game".into(), t)], &Catalog::default());
+        assert_eq!(r.flags.len(), 1);
+        assert!(r.flags[0].detail.contains("Wintergrasp Ghoul"));
+        assert!(!r.flags[0].detail.contains("Other"));
+    }
     #[test]
     fn team_outcome_is_not_the_opening_duel() {
         let side = |hero: &str, n| Seen {

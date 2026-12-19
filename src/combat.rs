@@ -905,6 +905,12 @@ impl<'a> Side<'a> {
                 }
                 "C'Thrax Wrecker" => self.wrecker(m),
                 "Drifting Sacrifice" => self.deity_buff(2 * m, m),
+                "Timewarped Converter" => {
+                    // The live script includes discard scaling and golden multipliers.
+                    if let Some((a, h)) = c.script {
+                        self.deity_buff(a, h);
+                    }
+                }
                 "Kangor's Apprentice" => {
                     for k in 0..self.dead_mechs.len().min(2 * m as usize) {
                         self.summon(rng, &mut i, self.dead_mechs[k], 1);
@@ -1134,6 +1140,13 @@ impl<'a> Side<'a> {
                     self.automaton(rng, &mut i, gold == 1, None);
                 }
             }
+            if let Some(upgrade) = c.tags.cruiser
+                && upgrade.death > 0
+                && let Some(left) = self.units.first_mut()
+            {
+                left.a += upgrade.death;
+                left.h += upgrade.death;
+            }
             if c.tags.golem {
                 self.summon(rng, &mut i, plain("Golem", c.a, c.last_health.max(1)), 1);
             }
@@ -1262,6 +1275,18 @@ impl<'a> Side<'a> {
         }
     }
     fn bombs(&mut self, other: &mut Self, rng: &mut StdRng) {
+        // Captured boards already include start-of-combat damage.
+        for u in &self.units {
+            if !u.opened
+                && let Some(v) = u.tags.cruiser
+                && v.shot > 0
+            {
+                self.shots.push((v.shot, true));
+            }
+        }
+        if !self.shots.is_empty() {
+            self.fire(other, rng);
+        }
         if !self
             .units
             .iter()
@@ -1467,6 +1492,7 @@ impl<'a> Side<'a> {
                             && (scripted_death(u.name)
                                 || u.rituals > 0
                                 || u.tags.assemblers != [0, 0]
+                                || u.tags.cruiser.is_some_and(|v| v.death > 0)
                                 || u.tags.golem)
                     });
                     if let Some((j, _)) = if greenskeeper {
@@ -1502,7 +1528,15 @@ impl<'a> Side<'a> {
             self.units[i].stealth = false;
             let m = self.units[i].mult();
             let name = self.units[i].name;
-            if self.units[i].rally {
+            let rally = self.units[i].tags.cruiser.map_or(0, |v| v.rally);
+            if rally > 0 {
+                for (k, u) in self.units.iter_mut().enumerate() {
+                    if k != i {
+                        u.a += rally;
+                    }
+                }
+            }
+            if self.units[i].rally || rally > 0 {
                 let gems = self
                     .units
                     .iter()
@@ -1672,6 +1706,7 @@ fn scripted_death(name: &str) -> bool {
                 | "Land Upheaver"
                 | "C'Thrax Wrecker"
                 | "Drifting Sacrifice"
+                | "Timewarped Converter"
                 | "Kangor's Apprentice"
                 | "Timewarped Tide Razor"
                 | "Ghastcoiler"
@@ -1729,10 +1764,17 @@ pub fn unsupported(cards: &[Card]) -> impl Iterator<Item = &str> {
             _ if c.rituals.is_some_and(|n| n > 100) => true,
             "Fire-forged Evoker" => !c.after_opening && c.script_stats.is_none(),
             "U'cha the Mighty" | "Hammer Hero" => c.script_stats.is_none(),
+            _ if c.combat.cruiser.is_some_and(|v| {
+                v.rally < 0 || v.death < 0 || (!c.after_opening && v.shot < 0)
+            }) =>
+            {
+                true
+            }
             _ if c.deathrattle
                 && !scripted_death(&c.name)
                 && c.rituals.unwrap_or(0) == 0
                 && c.combat.assemblers == [0, 0]
+                && c.combat.cruiser.is_none_or(|v| v.death <= 0)
                 && !c.combat.golem =>
             {
                 true
@@ -1748,7 +1790,9 @@ pub fn unsupported(cards: &[Card]) -> impl Iterator<Item = &str> {
                     && !matches!(v.name.as_str(), "Sanguine Champion" | "Moon-Bacon Jazzer")
             }),
             "Timewarped Festergut" => true,
-            "Land Upheaver" | "Tainted Tormentor" => c.script_stats.is_none(),
+            "Land Upheaver" | "Tainted Tormentor" | "Timewarped Converter" => {
+                c.script_stats.is_none()
+            }
 
             "Auto Assembler" => c.automaton_count.is_none(),
             "Choral Mrrrglr" | "Costume Enthusiast" => {
@@ -1833,6 +1877,8 @@ pub fn blocker_detail(name: &str) -> String {
         "Choral Mrrrglr" | "Costume Enthusiast" => "hand stats unknown",
         "Timewarped Rylak" => "unknown adjacent Battlecry",
         "Stitched Salvager" => "stored minions unknown",
+        "Battlecruiser" => "upgrade values unknown",
+        "Timewarped Converter" => "Deity buff unknown",
         "Auto Assembler" => "Automaton count unknown",
         "Timewarped Greenskeeper" => "unmodeled Battlecry",
         "Timewarped Festergut" => "Undead Creation pool unknown",
@@ -1898,6 +1944,8 @@ pub struct Estimate {
     pub damage: f64,
     pub lethal: i32,
     pub samples: i32,
+    // Wave ties split into simultaneous elimination and surviving stalemates.
+    pub stalled: i32,
 }
 fn trials(
     samples: i32,
@@ -1923,18 +1971,19 @@ fn trials(
             i32::from(loss),
             hit,
             i32::from(hp > 0 && hit >= hp),
+            i32::from(a && b),
         ]
     };
-    let sum = |a: [i32; 4], b: [i32; 4]| std::array::from_fn(|i| a[i] + b[i]);
+    let sum = |a: [i32; 5], b: [i32; 5]| std::array::from_fn(|i| a[i] + b[i]);
     let n = samples;
     let totals = if n >= 320 {
         (0..n)
             .into_par_iter()
             .with_min_len(96)
             .map(trial)
-            .reduce(|| [0; 4], sum)
+            .reduce(|| [0; 5], sum)
     } else {
-        (0..n).map(trial).fold([0; 4], sum)
+        (0..n).map(trial).fold([0; 5], sum)
     };
     let pct = |x: i32| (x * 100 + n / 2) / n;
     // Apportion all three bins together. Independent rounding used to
@@ -1954,12 +2003,16 @@ fn trials(
         damage: totals[2] as f64 / n as f64,
         lethal: pct(totals[3]),
         samples: n,
+        stalled: totals[4],
     }
 }
 pub fn odds(a: &[Card], b: &[Card], cat: &Catalog, g: (Gems, Gems), samples: i32) -> [i32; 3] {
     wave_odds(a, b, cat, g, samples, (None, None))
 }
 pub fn captured_odds(w: &crate::log::Wave, cat: &Catalog, n: i32) -> Option<[i32; 3]> {
+    captured_estimate(w, cat, n).map(|e| e.odds)
+}
+pub(crate) fn captured_estimate(w: &crate::log::Wave, cat: &Catalog, n: i32) -> Option<Estimate> {
     let (a, b) = (&w.left, &w.right);
     if a.board.is_empty()
         || b.board.is_empty()
@@ -1967,7 +2020,7 @@ pub fn captured_odds(w: &crate::log::Wave, cat: &Catalog, n: i32) -> Option<[i32
     {
         return None;
     }
-    Some(wave_odds(
+    Some(wave_estimate(
         &a.board,
         &b.board,
         cat,
@@ -1984,6 +2037,16 @@ pub(crate) fn wave_odds(
     samples: i32,
     boards: (Option<&crate::log::Seen>, Option<&crate::log::Seen>),
 ) -> [i32; 3] {
+    wave_estimate(a, b, cat, g, samples, boards).odds
+}
+fn wave_estimate(
+    a: &[Card],
+    b: &[Card],
+    cat: &Catalog,
+    g: (Gems, Gems),
+    samples: i32,
+    boards: (Option<&crate::log::Seen>, Option<&crate::log::Seen>),
+) -> Estimate {
     let mut base = Side::new(a, cat, g.0);
     let mut rival = Side::new(b, cat, g.1);
     for (side, seen) in [(&mut base, boards.0), (&mut rival, boards.1)] {
@@ -1998,9 +2061,13 @@ pub(crate) fn wave_odds(
         us.start(rng);
         us.bombs(&mut them, rng);
         fight(&mut us, &mut them, rng);
+        let both_alive = !us.units.is_empty() && !them.units.is_empty();
+        // A simulation that hit its attack limit cannot prove a handoff.
+        if both_alive && (can_attack(&us, &them) || can_attack(&them, &us)) {
+            return (false, false, 0);
+        }
         (!us.units.is_empty(), !them.units.is_empty(), 0)
     })
-    .odds
 }
 
 pub fn solo_forecast(s: &State, enemy: &crate::log::Seen, cat: &Catalog) -> Estimate {
@@ -2871,6 +2938,85 @@ mod trigger_tests {
             (us.units[0].a, us.units[0].h, us.units[0].shield),
             (2, 4, false)
         );
+    }
+    #[test]
+    fn raynor_upgrades_apply_once_and_drop_on_plain_copies() {
+        let cat = Catalog::default();
+        let mut rng = StdRng::seed_from_u64(3);
+        let mut ship = Card {
+            name: "Battlecruiser".into(),
+            attack: 26,
+            health: 15,
+            deathrattle: true,
+            ..Default::default()
+        };
+        assert!(unsupported(std::slice::from_ref(&ship)).next().is_some());
+        ship.combat.cruiser = Some(Cruiser {
+            shot: 9,
+            rally: 16,
+            death: 15,
+        });
+        let body = Card {
+            attack: 3,
+            health: 8,
+            ..Default::default()
+        };
+        let boards = [ship, body.clone()];
+        assert!(unsupported(&boards).next().is_none());
+        let enemy = [
+            body,
+            Card {
+                attack: 20,
+                health: 50,
+                ..Default::default()
+            },
+        ];
+        let mut them = Side::new(&enemy, &cat, (1, 1));
+        let mut us = Side::new(&boards, &cat, (1, 1));
+        us.bombs(&mut them, &mut rng);
+        assert_eq!((them.units[0].h, them.units[1].h), (8, 41));
+        let original = us.units[0];
+        assert!(original.plain_copy().tags.cruiser.is_none());
+        them.units.remove(0);
+        us.attack(&mut them, &mut rng);
+        assert_eq!((us.units[0].a, us.units[0].h), (34, 23));
+        let mut boards = boards.clone();
+        boards[0].after_opening = true;
+        let mut captured = Side::new(&boards, &cat, (1, 1));
+        captured.bombs(&mut them, &mut rng);
+        assert_eq!(them.units[0].h, 15);
+        boards[0].combat.cruiser.as_mut().unwrap().rally = -1;
+        assert!(unsupported(&boards).next().is_some());
+    }
+    #[test]
+    fn converter_uses_observed_scaling_for_each_death() {
+        let cat = Catalog::default();
+        let mut cards = [Card {
+            name: "Timewarped Converter".into(),
+            attack: 16,
+            health: 14,
+            deathrattle: true,
+            reborn: true,
+            golden: true,
+            ..Default::default()
+        }];
+        assert!(unsupported(&cards).next().is_some());
+        cards[0].script_stats = Some((66, 66));
+        assert!(unsupported(&cards).next().is_none());
+        let mut side = Side::new(&cards, &cat, (1, 1));
+        side.deity = Some(Deity {
+            dbid: 130610,
+            remaining: 4,
+            attack: 59,
+            health: 35,
+        });
+        let mut rng = StdRng::seed_from_u64(1);
+        for (a, h) in [(125, 101), (191, 167)] {
+            let c = side.units.remove(0);
+            side.death(0, c, &mut rng);
+            let deity = side.deity.unwrap();
+            assert_eq!((deity.attack, deity.health), (a, h));
+        }
     }
     #[test]
     fn hand_stats_and_summons_are_distinct_from_playing() {

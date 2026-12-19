@@ -902,6 +902,26 @@ impl Parser {
             if active && kind == "ENCHANTMENT" && e.yes("ATTACHED") {
                 let id = e.n("ATTACHED");
                 match e.key.as_str() {
+                    "BG31_HERO_801ptce" | "BG31_HERO_801ptde" | "BG31_HERO_801ptee" => {
+                        let upgrades = attachments
+                            .entry(id)
+                            .or_default()
+                            .cruiser
+                            .get_or_insert_default();
+                        let slot = match e.key.as_str() {
+                            "BG31_HERO_801ptce" => &mut upgrades.shot,
+                            "BG31_HERO_801ptde" => &mut upgrades.rally,
+                            _ => &mut upgrades.death,
+                        };
+                        // Each enchantment holds the cumulative upgrade value.
+                        // Duplicate or unresolved values cannot be added safely.
+                        let n = e.n("TAG_SCRIPT_DATA_NUM_1");
+                        *slot = if *slot == 0 && (1..=100000).contains(&n) {
+                            n
+                        } else {
+                            -1
+                        };
+                    }
                     "BG34_888e" => {
                         tomb_turned.insert(id);
                     }
@@ -1010,6 +1030,7 @@ impl Parser {
             if let Some(tags) = attachments.get(&c.entity_id) {
                 c.combat.assemblers = tags.assemblers;
                 c.combat.golem = tags.golem;
+                c.combat.cruiser = tags.cruiser;
             }
             c.rituals = rituals.get(&c.entity_id).copied();
             c.undead_bonus = army.get(&c.entity_id).copied();

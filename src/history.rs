@@ -46,6 +46,14 @@ fn enrich_board(saved: &mut serde_json::Value, b: &crate::log::Seen) -> bool {
         changed = true;
     }
     for i in 0..b.board.len() {
+        if let Some(cruiser) = b.board[i].combat.cruiser
+            && let Some(tags) = saved["board"][i].get_mut("combat")
+            && tags.is_object()
+            && tags["cruiser"].is_null()
+        {
+            tags["cruiser"] = json!(cruiser);
+            changed = true;
+        }
         for key in [
             "combat",
             "scriptStats",

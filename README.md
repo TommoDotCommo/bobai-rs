@@ -12,6 +12,12 @@ The recruit panel shows **Locked** for unavailable cards and **Hold** for minion
 
 Combat treats a summon from hand separately from playing a card. Sneed’s New Shredder can use a Tomb Turned minion. The simulator assumes locked minions are unavailable to Shredder but still contribute to hand stat totals. Reimporting matching logs can add missing Tomb Turning warnings without changing the recorded advice.
 
+## Combat updates in v0.34.2
+
+Battlecruiser uses the observed upgrade values for its opening shot, Rally and Deathrattle. Captured waves already include opening damage. Timewarped Converter uses the recorded Deity buff on each trigger. Import matching logs to recover Battlecruiser upgrades for older recordings.
+
+Validation now reports when a single partner taking over is consistent with a stalemate. Flagged handoffs show the wave, heroes and which side changed. Where an attack log exists, the report can also identify a card that appeared after the opening snapshot. This may be a normal summon.
+
 ## Checking saved combats in v0.34
 
 Open **Validation → Check saved combats** or run `bobai.exe combat-check`. The check reads up to 60 local recordings, including games whose raw logs have rotated out. It writes the latest report to `combat-review.json` in the local cache. Use **Import logs** to fill gaps in older combat snapshots when the matching Power logs still exist.

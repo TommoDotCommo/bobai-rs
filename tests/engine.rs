@@ -540,3 +540,67 @@ fn locked_spells_and_legacy_cards_remain_unavailable() {
         assert_eq!(planner::effects(&c, &cat).len(), 1);
     }
 }
+
+#[test]
+fn active_battlecruiser_upgrades_use_attached_values() {
+    let cat = Catalog::default();
+    let mut p = Parser::default();
+    for line in stream().lines() {
+        p.feed(line, &cat);
+    }
+    let power =
+        |p: &mut Parser, msg: &str| p.feed(&format!("GameState.DebugPrintPower() - {msg}"), &cat);
+    for m in [
+        "FULL_ENTITY - Creating ID=61 CardID=BG31_HERO_801pt",
+        "tag=CONTROLLER value=4",
+        "tag=ZONE value=PLAY",
+        "tag=CARDTYPE value=MINION",
+        "tag=ZONE_POSITION value=1",
+        "tag=ATK value=26",
+        "tag=HEALTH value=15",
+        "tag=DEATHRATTLE value=1",
+    ] {
+        power(&mut p, m);
+    }
+    for (id, key, n) in [(62, "ce", 9), (63, "de", 16), (64, "ee", 15)] {
+        power(
+            &mut p,
+            &format!("FULL_ENTITY - Creating ID={id} CardID=BG31_HERO_801pt{key}"),
+        );
+        for m in [
+            "tag=CARDTYPE value=ENCHANTMENT",
+            "tag=ATTACHED value=61",
+            "tag=ZONE value=PLAY",
+        ] {
+            power(&mut p, m);
+        }
+        assert!(
+            combat::unsupported(&p.snapshot(&cat).unwrap().board)
+                .next()
+                .is_some()
+        );
+        power(
+            &mut p,
+            &format!("TAG_CHANGE Entity={id} tag=TAG_SCRIPT_DATA_NUM_1 value={n}"),
+        );
+    }
+    let s = p.snapshot(&cat).unwrap();
+    assert_eq!(
+        s.board[0].combat.cruiser,
+        Some(Cruiser {
+            shot: 9,
+            rally: 16,
+            death: 15
+        })
+    );
+    assert!(combat::unsupported(&s.board).next().is_none());
+    power(&mut p, "TAG_CHANGE Entity=63 tag=ZONE value=GRAVEYARD");
+    assert_eq!(
+        p.snapshot(&cat).unwrap().board[0]
+            .combat
+            .cruiser
+            .unwrap()
+            .rally,
+        0
+    );
+}
