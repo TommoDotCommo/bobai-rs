@@ -1932,6 +1932,15 @@ fn scripted_death(name: &str) -> bool {
 fn unsupported_hand(hand: &[Card]) -> bool {
     unsupported(hand).next().is_some()
 }
+fn unknown_death(c: &Card) -> bool {
+    c.deathrattle
+        && !scripted_death(&c.name)
+        && c.rituals.unwrap_or(0) == 0
+        && c.combat.menace == [0, 0]
+        && c.combat.assemblers == [0, 0]
+        && c.combat.cruiser.is_none_or(|v| v.death <= 0)
+        && !c.combat.golem
+}
 pub fn unsupported(cards: &[Card]) -> impl Iterator<Item = &str> {
     // A casualty can expose a different neighbor. Restrict the whole board
     // to known non-Battlecries and modeled Battlecries.
@@ -1974,16 +1983,7 @@ pub fn unsupported(cards: &[Card]) -> impl Iterator<Item = &str> {
             {
                 true
             }
-            _ if c.deathrattle
-                && !scripted_death(&c.name)
-                && c.rituals.unwrap_or(0) == 0
-                && c.combat.menace == [0, 0]
-                && c.combat.assemblers == [0, 0]
-                && c.combat.cruiser.is_none_or(|v| v.death <= 0)
-                && !c.combat.golem =>
-            {
-                true
-            }
+            _ if unknown_death(c) => true,
             _ if c.combat.assemblers != [0, 0] && c.automaton_count.is_none() => true,
             "Prototype Builder" => {
                 c.combat.builder_ready.is_none()
@@ -2063,6 +2063,29 @@ pub fn wave_blockers(s: &crate::log::Seen) -> impl Iterator<Item = &str> {
     };
     unsupported(&s.board).chain(issue)
 }
+/// Attribute an unavailable wave to the missing input on the actual board.
+pub fn wave_issue(w: &crate::log::Wave) -> Option<String> {
+    for side in [&w.left, &w.right] {
+        if let Some(name) = wave_blockers(side).next() {
+            if let Some(c) = side
+                .board
+                .iter()
+                .find(|c| c.name == name && unsupported(std::slice::from_ref(c)).next().is_some())
+            {
+                if c.combat.assemblers != [0, 0] && c.automaton_count.is_none() {
+                    return Some(format!(
+                        "{name} · Automaton count unknown for attached Auto Assembler"
+                    ));
+                }
+                if unknown_death(c) && name != "Timewarped Festergut" {
+                    return Some(format!("{name} · unidentified Deathrattle"));
+                }
+            }
+            return Some(blocker_detail(name));
+        }
+    }
+    None
+}
 pub fn team_blocker(boards: [&crate::log::Seen; 4], known_order: bool) -> Option<&str> {
     boards.into_iter().enumerate().find_map(|(i, b)| {
         wave_blockers(b).find(|&name| {
@@ -2076,6 +2099,9 @@ pub fn team_blocker(boards: [&crate::log::Seen; 4], known_order: bool) -> Option
     })
 }
 pub fn blocker_detail(name: &str) -> String {
+    if name.contains(" · ") || name == "Missing board" {
+        return name.into();
+    }
     let message = match name {
         "Sandy" => "need the partner's board",
         "Sneed's New Shredder" => "hand summon unknown",

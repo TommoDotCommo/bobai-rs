@@ -397,6 +397,7 @@ struct Desk {
     landscape: Landscape,
     positions: HashMap<usize, Vec<bobai::coach::PositionReview>>,
     show_move: bool,
+    sandbox: stages::Sandbox,
     profile: bobai::endgame::Profile,
     lab: Lab,
     cat: Arc<Catalog>,
@@ -531,6 +532,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
         landscape: Landscape::default(),
         positions: HashMap::new(),
         show_move: false,
+        sandbox: Default::default(),
         profile,
         lab: Lab::default(),
         settings: Settings::load(&root.with_file_name("overlay-rust.json")),
@@ -659,6 +661,7 @@ impl Desk {
         self.games = db.recent()?;
         self.records = db.recordings()?;
         self.positions.clear();
+        self.sandbox = Default::default();
         self.show_move = false;
         self.profile = bobai::endgame::Profile::learn(&self.records);
         self.lab = Lab::default();
@@ -977,7 +980,7 @@ impl Desk {
             }
         });
         stages::show(ui, &mut self.art, &self.cat, tape, self.game, s.turn);
-        stages::examples(
+        self.sandbox.show(
             ui,
             &self.cat,
             tape,
@@ -1739,6 +1742,7 @@ impl Desk {
                         self.game = game;
                         self.step = step;
                         self.show_move = false;
+                        self.sandbox.open(flag.wave.unwrap_or(1));
                     }
                     ui.small(&flag.detail);
                 }

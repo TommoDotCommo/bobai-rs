@@ -49,11 +49,7 @@ fn later_card(t: &Tape, wave: &crate::log::Wave, number: usize) -> Option<String
             let Some((_, body)) = description.split_once(" · ") else {
                 continue;
             };
-            let Some(name) = body.match_indices(' ').rev().find_map(|(i, _)| {
-                let stats = body[i + 1..].split_whitespace().next()?;
-                let (a, h) = stats.split_once('/')?;
-                (a.parse::<i32>().is_ok() && h.parse::<i32>().is_ok()).then_some(&body[..i])
-            }) else {
+            let Some(name) = crate::combat_lab::card_name(body) else {
                 continue;
             };
             let side = if friendly { &wave.left } else { &wave.right };
@@ -121,11 +117,9 @@ impl Review {
             for (i, w) in t.waves.iter().enumerate() {
                 r.waves += 1;
                 let Some(estimate) = combat::captured_estimate(w, cat, 320) else {
-                    let reason = combat::wave_blockers(&w.left)
-                        .chain(combat::wave_blockers(&w.right))
-                        .next()
-                        .unwrap_or("Missing board");
-                    *r.blockers.entry(reason.to_string()).or_default() += 1;
+                    let reason =
+                        combat::wave_issue(w).unwrap_or_else(|| "Missing board".to_string());
+                    *r.blockers.entry(reason).or_default() += 1;
                     continue;
                 };
                 r.simulated += 1;

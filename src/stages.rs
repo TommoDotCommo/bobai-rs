@@ -198,131 +198,370 @@ fn modifiers(ui: &mut Panel, cat: &Catalog, role: &str, c: &Card, effects: &[Att
     });
 }
 
-// Run just the selected sample. All earlier games with captured waves can
-// use this, even when the original log and opening markers are gone.
-pub(super) fn examples(
-    ui: &mut Panel,
-    cat: &Catalog,
-    tape: &Tape,
-    game: &str,
-    turn: i32,
-    preview: bool,
-) {
-    let waves = tape
-        .waves
-        .iter()
-        .filter(|w| w.left.turn == turn)
-        .collect::<Vec<_>>();
-    if waves.is_empty() {
-        return;
-    }
-    let key = ui.id().with((game, turn, "wave samples"));
-    egui::CollapsingHeader::new("Explore simulated fights")
-        .id_salt(key)
-        .default_open(preview)
-        .show(ui, |ui| example_ui(ui, cat, &waves, key));
+use bobai::{
+    combat,
+    combat_lab::{self, OUTCOMES, Results},
+    log::Attack,
+};
+
+#[derive(Default)]
+pub(super) struct Sandbox {
+    pending: Option<usize>,
+    key: Option<egui::Id>,
+    index: usize,
+    sample: usize,
+    edit: Option<Wave>,
+    selection: (bool, usize),
+    baseline: Option<Results>,
+    result: Option<Results>,
 }
-fn example_ui(ui: &mut Panel, cat: &Catalog, waves: &[&Wave], key: egui::Id) {
-    let (mut index, mut sample) = ui
-        .data(|d| d.get_temp::<(usize, usize)>(key))
-        .unwrap_or_default();
-    index = index.min(waves.len() - 1);
-    ui.horizontal_wrapped(|ui| {
-        for (i, w) in waves.iter().enumerate() {
-            ui.selectable_value(
-                &mut index,
-                i,
-                format!(
-                    "Wave {} · {}",
-                    i + 1,
-                    if w.ours { "You" } else { "Partner" }
-                ),
-            );
-        }
-    });
-    let w = waves[index];
-    if let Some(reason) = bobai::combat::wave_blockers(&w.left)
-        .chain(bobai::combat::wave_blockers(&w.right))
-        .next()
-    {
-        styled(
-            ui,
-            format!("Unavailable · {}", bobai::combat::blocker_detail(reason)),
-            16.,
-            HONEY,
-        );
-        ui.data_mut(|d| d.insert_temp(key, (index, sample)));
-        return;
+impl Sandbox {
+    pub(super) fn open(&mut self, number: usize) {
+        *self = Self {
+            pending: Some(number.saturating_sub(1)),
+            ..Default::default()
+        };
     }
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Previous trial").clicked() {
-            sample = (sample + 319) % 320;
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Panel,
+        cat: &Catalog,
+        tape: &Tape,
+        game: &str,
+        turn: i32,
+        preview: bool,
+    ) {
+        let waves = tape
+            .waves
+            .iter()
+            .filter(|w| w.left.turn == turn)
+            .collect::<Vec<_>>();
+        let request = self.pending.take();
+        if waves.is_empty() {
+            return;
         }
-        let mut number = sample + 1;
-        ui.add(egui::Slider::new(&mut number, 1..=320).text("of 320"));
-        sample = number - 1;
-        if ui.button("Next trial").clicked() {
-            sample = (sample + 1) % 320;
-        }
-    });
-    ui.data_mut(|d| d.insert_temp(key, (index, sample)));
-    let output_id = egui::Id::new("latest wave example");
-    let trial_key = key.with((index, sample));
-    let cached = ui.data(|d| d.get_temp::<(egui::Id, Arc<bobai::combat::ExampleFight>)>(output_id));
-    let sim = if let Some((_, cached)) = cached.filter(|(k, _)| *k == trial_key) {
-        cached
-    } else {
-        let Some(example) = bobai::combat::example_fight(w, cat, sample) else {
+        let key = ui.id().with((game, turn, "combat lab"));
+        egui::CollapsingHeader::new("Combat lab · Compare attacks and test changes")
+            .id_salt(key)
+            .default_open(preview)
+            .open(request.map(|_| true))
+            .show(ui, |ui| {
+                if request.is_some() || preview {
+                    ui.scroll_to_cursor(Some(egui::Align::Min));
+                }
+                let mut index = if self.key == Some(key) {
+                    self.index
+                } else {
+                    request.unwrap_or(0).min(waves.len() - 1)
+                };
+                ui.horizontal_wrapped(|ui| {
+                    for (i, w) in waves.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut index,
+                            i,
+                            format!(
+                                "Wave {} · {} vs {}",
+                                i + 1,
+                                if w.ours { "You" } else { "Partner" },
+                                w.right.hero
+                            ),
+                        );
+                    }
+                });
+                if self.key != Some(key) || self.index != index {
+                    *self = Self {
+                        key: Some(key),
+                        index,
+                        ..Default::default()
+                    };
+                }
+                let w = waves[index];
+                let hits = tape
+                    .attacks
+                    .iter()
+                    .filter(|a| a.turn == turn && a.wave == index + 1 && a.ours == w.ours)
+                    .collect::<Vec<_>>();
+                self.inspect(ui, cat, w, &hits, key.with(index));
+            });
+    }
+    fn inspect(
+        &mut self,
+        ui: &mut Panel,
+        cat: &Catalog,
+        w: &Wave,
+        hits: &[&Attack],
+        key: egui::Id,
+    ) {
+        if w.left.board.is_empty() || w.right.board.is_empty() {
             ui.small("Both boards are required.");
             return;
-        };
-        let result = Arc::new(example);
-        ui.data_mut(|d| d.insert_temp(output_id, (trial_key, result.clone())));
-        result
-    };
-    ui.horizontal_wrapped(|ui| {
-        tag(ui, "SIMULATION");
-        styled(
-            ui,
-            sim.outcome,
-            18.,
-            match sim.outcome {
-                "Win" => AQUA,
-                "Loss" => ROSE,
-                _ => HONEY,
-            },
-        );
-        rich(ui, format!("{} vs {}", w.left.hero, w.right.hero));
-    });
-    ui.small(
-        "One possible outcome for this wave. See Recorded attacks for what happened in the game.",
-    );
-    egui::ScrollArea::vertical()
-        .max_height(310.)
-        .id_salt(trial_key)
-        .show(ui, |ui| {
-            for (i, e) in sim.events.iter().enumerate() {
-                ui.horizontal_top(|ui| {
-                    let side = if e.friendly {
-                        if w.ours { "You" } else { "Partner" }
-                    } else {
-                        "Enemy"
-                    };
-                    ui.add_sized(
-                        [36., 20.],
-                        egui::Label::new(Text::new(format!("{:02}", i + 1)).color(MUTED)),
-                    );
-                    ui.add_sized(
-                        [70., 20.],
-                        egui::Label::new(
-                            Text::new(side)
-                                .color(if e.friendly { AQUA } else { ROSE })
-                                .strong(),
-                        ),
-                    );
-                    ui.add_sized([99., 20.], egui::Label::new(Text::new(e.kind).color(LILAC)));
-                    rich(ui, &e.detail);
-                });
+        }
+        if let Some(reason) = combat::wave_issue(w) {
+            styled(ui, format!("Unavailable · {reason}"), 16., HONEY);
+            return;
+        }
+        if self.baseline.is_none() {
+            self.baseline = combat_lab::analyze(w, cat, hits);
+            if let Some(r) = &self.baseline {
+                self.sample = r.best;
+            }
+        }
+        let Some(base) = &self.baseline else { return };
+        let original = self.edit.is_none();
+        if let Some(i) = summary(ui, "Wave odds · original", base, original) {
+            self.sample = i;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if self.edit.is_none() {
+                if ui.button("Test changes").clicked() {
+                    self.edit = Some(w.clone());
+                }
+            } else if ui.button("Reset to recording").clicked() {
+                self.edit = None;
+                self.result = None;
+                self.sample = base.best;
+            }
+            ui.small("320 trials per wave · Changes stay in this lab.");
+        });
+        if let Some(alt) = &mut self.edit {
+            let (enemy, slot) = &mut self.selection;
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(enemy, false, if w.ours { "You" } else { "Partner" });
+                ui.selectable_value(enemy, true, "Enemy");
+                let board = if *enemy {
+                    &alt.right.board
+                } else {
+                    &alt.left.board
+                };
+                *slot = (*slot).min(board.len() - 1);
+                egui::ComboBox::from_id_salt("lab card")
+                    .width(245.)
+                    .selected_text(format!("{} · {}", *slot + 1, board[*slot].name))
+                    .show_ui(ui, |ui| {
+                        for (i, c) in board.iter().enumerate() {
+                            ui.selectable_value(
+                                slot,
+                                i,
+                                format!("{} · {}  {}", i + 1, c.name, c.stats()),
+                            );
+                        }
+                    });
+            });
+            let b = if *enemy {
+                &mut alt.right.board
+            } else {
+                &mut alt.left.board
+            };
+            let c = &mut b[*slot];
+            let mut run = false;
+            ui.horizontal_wrapped(|ui| {
+                let mut changed = ui
+                    .add(
+                        egui::DragValue::new(&mut c.attack)
+                            .range(0..=1_000_000)
+                            .clamp_existing_to_range(false)
+                            .prefix("ATK "),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut c.health)
+                            .range(1..=1_000_000)
+                            .clamp_existing_to_range(false)
+                            .prefix("HP "),
+                    )
+                    .changed();
+                for (v, label) in [
+                    (&mut c.taunt, "Taunt"),
+                    (&mut c.divine_shield, "Shield"),
+                    (&mut c.reborn, "Reborn"),
+                    (&mut c.windfury, "Windfury"),
+                    (&mut c.venomous, "Venomous"),
+                ] {
+                    changed |= ui.checkbox(v, label).changed();
+                }
+                if changed {
+                    self.result = None;
+                }
+                run = ui.button("Run comparison").clicked();
+            });
+            if run {
+                self.result = combat_lab::analyze(alt, cat, hits);
+                if let Some(r) = &self.result {
+                    self.sample = r.best;
+                }
+            }
+            let Some(r) = &self.result else {
+                ui.small("Run comparison to see the edited board’s trials.");
+                return;
+            };
+            if let Some(i) = summary(ui, "Wave odds · edited", r, true) {
+                self.sample = i;
+            }
+            styled(
+                ui,
+                format!(
+                    "Win chance change   {:+.1} percentage points",
+                    (r.counts[0] as f32 - base.counts[0] as f32) / 3.2
+                ),
+                16.,
+                LILAC,
+            );
+        }
+        let r = self.result.as_ref().unwrap_or(base);
+        let w = self.edit.as_ref().unwrap_or(w);
+        let sample = &mut self.sample;
+        ui.horizontal_wrapped(|ui| {
+            if !hits.is_empty()
+                && ui
+                    .button(format!(
+                        "Closest opening · {}/{} pairs",
+                        r.matched,
+                        hits.len()
+                    ))
+                    .clicked()
+            {
+                *sample = r.best;
+            }
+            if ui.button("Previous").clicked() {
+                *sample = (*sample + 319) % 320;
+            }
+            let mut n = *sample + 1;
+            ui.add(egui::Slider::new(&mut n, 1..=320).text("of 320"));
+            *sample = n - 1;
+            if ui.button("Next").clicked() {
+                *sample = (*sample + 1) % 320;
             }
         });
+        let Some(sim) = combat::example_fight(w, cat, *sample) else {
+            return;
+        };
+        let trial_key = key.with((*sample, self.edit.is_some()));
+        ui.horizontal_wrapped(|ui| {
+            tag(ui, "SIMULATION");
+            styled(
+                ui,
+                sim.outcome,
+                18.,
+                match sim.outcome {
+                    "Win" => AQUA,
+                    "Loss" => ROSE,
+                    _ => HONEY,
+                },
+            );
+            rich(ui, format!("{} vs {}", w.left.hero, w.right.hero));
+        });
+        if !hits.is_empty() {
+            let matched = combat_lab::prefix(&sim, hits);
+            ui.small(format!("{matched} matching opening pairs by side and card name. Missing log events can shift the comparison."));
+            let difference = combat_lab::stat_difference(&sim, hits);
+            if let Some((_, message)) = &difference {
+                styled(ui, message, 16., HONEY);
+            }
+            let strikes = sim
+                .events
+                .iter()
+                .filter(|e| e.kind == "Strike")
+                .collect::<Vec<_>>();
+            ui.columns(2, |cols| {
+                tag(&mut cols[0], "RECORDED ATTACKS");
+                tag(&mut cols[1], "SIMULATED ATTACKS");
+            });
+            egui::ScrollArea::vertical()
+                .max_height(136.)
+                .id_salt(trial_key.with("pairs"))
+                .show(ui, |ui| {
+                    for i in 0..hits.len().max(strikes.len()) {
+                        ui.columns(2, |cols| {
+                            let a = hits
+                                .get(i)
+                                .map(|h| format!("{} → {}", h.attacker, h.defender));
+                            let b = strikes.get(i).map(|e| {
+                                format!(
+                                    "{} · {}",
+                                    if e.friendly {
+                                        if w.ours { "You" } else { "Ally" }
+                                    } else {
+                                        "Enemy"
+                                    },
+                                    e.detail
+                                )
+                            });
+                            for (col, value) in cols.iter_mut().zip([a, b]) {
+                                styled(
+                                    col,
+                                    format!("{}   {}", i + 1, value.as_deref().unwrap_or("—")),
+                                    15.,
+                                    if difference.as_ref().is_some_and(|(n, _)| *n == i) {
+                                        HONEY
+                                    } else if i < matched {
+                                        AQUA
+                                    } else if i == matched {
+                                        HONEY
+                                    } else {
+                                        MUTED
+                                    },
+                                );
+                            }
+                        });
+                    }
+                });
+        }
+        tag(ui, "SIMULATED EVENTS");
+        egui::ScrollArea::vertical()
+            .max_height(310.)
+            .id_salt(trial_key)
+            .show(ui, |ui| {
+                for (i, e) in sim.events.iter().enumerate() {
+                    ui.horizontal_top(|ui| {
+                        let side = if e.friendly {
+                            if w.ours { "You" } else { "Partner" }
+                        } else {
+                            "Enemy"
+                        };
+                        ui.add_sized(
+                            [36., 20.],
+                            egui::Label::new(Text::new(format!("{:02}", i + 1)).color(MUTED)),
+                        );
+                        ui.add_sized(
+                            [70., 20.],
+                            egui::Label::new(
+                                Text::new(side)
+                                    .color(if e.friendly { AQUA } else { ROSE })
+                                    .strong(),
+                            ),
+                        );
+                        ui.add_sized([99., 20.], egui::Label::new(Text::new(e.kind).color(LILAC)));
+                        rich(ui, &e.detail);
+                    });
+                }
+            });
+    }
+}
+fn summary(ui: &mut Panel, title: &str, r: &Results, active: bool) -> Option<usize> {
+    let mut jump = None;
+    ui.horizontal_wrapped(|ui| {
+        tag(ui, title);
+        for (i, label) in OUTCOMES.iter().enumerate() {
+            if i >= 3 && r.counts[i] == 0 {
+                continue;
+            }
+            let color = [AQUA, LILAC, ROSE, HONEY, HONEY][i];
+            let text = Text::new(format!("{label}  {:.1}%", r.counts[i] as f32 / 3.2))
+                .color(color)
+                .strong();
+            if active && let Some(n) = r.first[i] {
+                if ui
+                    .button(text)
+                    .on_hover_text(format!("{} of 320 · View first example", r.counts[i]))
+                    .clicked()
+                {
+                    jump = Some(n);
+                }
+            } else {
+                ui.label(text);
+            }
+        }
+    });
+    jump
 }
