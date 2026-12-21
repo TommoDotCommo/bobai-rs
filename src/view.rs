@@ -89,6 +89,133 @@ fn page(t: impl Into<String>, rows: Vec<Row>) -> Page {
         rows,
     }
 }
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub enum BuildRole {
+    Key,
+    Support,
+}
+
+impl BuildRole {
+    pub fn for_card(b: &Build, c: &Card) -> Option<Self> {
+        if !c.minion() {
+            return None;
+        }
+        if b.engines.contains(&c.name) {
+            Some(Self::Key)
+        } else if b.support.contains(&c.name) {
+            Some(Self::Support)
+        } else {
+            None
+        }
+    }
+}
+
+// Pinning is a visual preference. Planner actions and partner choices stay intact.
+pub fn build_badges(s: &State, cat: &Catalog, pin: Option<&Build>, base: &[Badge]) -> Vec<Badge> {
+    let mut badges = base.to_vec();
+    let (zone, count, cards) = match s.phase.as_str() {
+        "recruit" if !s.alternate && s.choices.is_empty() => (0, s.shop.len(), &s.shop),
+        "pick" if !s.alternate && (2..=4).contains(&s.slots) => (3, s.slots, &s.choices),
+        _ => return badges,
+    };
+    for mark in badges
+        .iter_mut()
+        .filter(|m| m.zone == zone && pin.is_some())
+    {
+        mark.label = mark
+            .label
+            .split(" · ")
+            .filter(|v| !matches!(*v, "CORE" | "SUPPORT"))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if mark.note.starts_with("Fit ") {
+            mark.note.clear();
+        }
+        if mark
+            .outlook
+            .as_ref()
+            .is_some_and(|o| matches!(o.later.as_str(), "Engine" | "Support" | "Build core"))
+        {
+            mark.outlook = None;
+        }
+    }
+    for c in cards {
+        let role = if let Some(b) = pin {
+            BuildRole::for_card(b, c)
+        } else {
+            cat.builds
+                .iter()
+                .any(|b| BuildRole::for_card(b, c) == Some(BuildRole::Key))
+                .then_some(BuildRole::Key)
+        };
+        let Some(role) = role else {
+            continue;
+        };
+        if c.zone_position < 1 || c.zone_position as usize > count {
+            continue;
+        }
+        if let Some(mark) = badges
+            .iter_mut()
+            .find(|m| m.zone == zone && m.slot == c.zone_position)
+        {
+            mark.role = Some(role);
+            if mark.label == "CORE" || mark.label == "SUPPORT" {
+                mark.label.clear();
+            }
+            if let Some(action) = mark.label.strip_suffix(" · CORE") {
+                mark.label = action.to_string();
+            }
+        } else {
+            badges.push(Badge {
+                zone,
+                count,
+                slot: c.zone_position,
+                role: Some(role),
+                ..Default::default()
+            });
+        }
+    }
+    badges
+}
+pub fn build_locations(s: &State, name: &str) -> String {
+    let mut parts = Vec::new();
+    for (label, zone) in [
+        ("Board", &s.board),
+        ("Hand", &s.hand),
+        ("Shop", &s.shop),
+        ("Offer", &s.choices),
+    ] {
+        for c in zone
+            .iter()
+            .filter(|c| c.name == name && c.zone_position > 0)
+        {
+            let label = match c.restriction() {
+                Some(HandRestriction::Locked) if label == "Hand" => "Locked H",
+                Some(HandRestriction::DiesOnPlay) if label == "Hand" => "Hold H",
+                _ => label,
+            };
+            parts.push(format!("{label} {}", c.zone_position));
+        }
+    }
+    parts.join(" · ")
+}
+pub fn pinned_guide(s: &State, cat: &Catalog, b: &Build) -> Page {
+    build_guide(s, cat, Some(b), true)
+}
+pub fn build_on_page<'a>(cat: &'a Catalog, page: &Page) -> Option<&'a Build> {
+    let name = pin_target(page)?;
+    cat.builds.iter().find(|b| b.name == name)
+}
+pub fn pin_target(page: &Page) -> Option<&str> {
+    if page.title == "Build guide" {
+        Some(&page.rows.first().filter(|r| r.progress.is_some())?.name)
+    } else if page.rows.iter().any(|r| r.name == "How to play") {
+        Some(&page.title)
+    } else {
+        None
+    }
+}
+
 pub const TABS: [&str; 6] = ["Lobby", "Shop", "Cards", "Builds", "Meta", "Runs"];
 #[derive(Clone, Default, Serialize)]
 pub struct Badge {
@@ -97,6 +224,8 @@ pub struct Badge {
     pub slot: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grade: Option<char>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<BuildRole>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outlook: Option<Outlook>,
     pub label: String,
@@ -136,6 +265,8 @@ pub struct View {
     #[serde(skip)]
     pub plan_art: Vec<String>,
     pub badges: Vec<Badge>,
+    #[serde(skip)]
+    pub build_state: Option<Box<State>>,
     pub picking: bool,
     #[serde(skip)]
     pub tabs: [Vec<Page>; 6],
@@ -177,6 +308,7 @@ impl View {
             count,
             slot: c.zone_position,
             grade: None,
+            role: None,
             outlook: None,
             label,
             note,
@@ -393,19 +525,18 @@ pub fn library(cat: &Catalog) -> [Vec<Page>; 6] {
                 .values()
                 .find(|d| d.is_pool_minion && d.name == *name)
             {
-                rows.push(row(
+                let key = b.engines.contains(name);
+                let mut entry = row(
                     name,
                     format!(
                         "{} · Tier {}",
-                        if b.engines.contains(name) {
-                            "Core"
-                        } else {
-                            "Support"
-                        },
+                        if key { "Key card" } else { "Support" },
                         d.tier
                     ),
                     &d.card_id,
-                ))
+                );
+                entry.target = Some((d.tier, key, String::new(), false));
+                rows.push(entry);
             }
         }
         rows.push(row("How to play", &b.tactic, ""));
@@ -1014,6 +1145,9 @@ fn build_view(
                 );
             }
         }
+    }
+    if !calibration && matches!(s.phase.as_str(), "recruit" | "pick") && !s.alternate {
+        v.build_state = Some(Box::new(s));
     }
     v
 }
@@ -1660,14 +1794,35 @@ pub fn run_pages(records: &[crate::history::Finish], cat: &Catalog) -> Vec<Page>
 }
 
 fn dashboard(s: &State, cat: &Catalog) -> Page {
+    build_guide(
+        s,
+        cat,
+        ranked_builds(&s.board, cat).first().map(|x| x.0),
+        false,
+    )
+}
+fn build_guide(s: &State, cat: &Catalog, build: Option<&Build>, pinned: bool) -> Page {
     let mut rows = vec![];
-    let ranked = ranked_builds(&s.board, cat);
-    if let Some(&(b, _)) = ranked.first() {
+    if let Some(b) = build {
         let owned = |name: &String| s.board.iter().any(|c| &c.name == name);
         let count = b.engines.iter().filter(|n| owned(n)).count();
         let total = b.engines.len();
         let matches = s.board.iter().filter(|c| c.is(&b.tribe)).count();
-        let reason = if count == 0 {
+        let reason = if pinned {
+            let keys = b
+                .engines
+                .iter()
+                .filter(|n| !owned(n))
+                .map(|n| n.as_str())
+                .collect::<Vec<_>>();
+            if total == 0 {
+                "Look for the listed support cards.".into()
+            } else if keys.is_empty() {
+                "All key cards on board".into()
+            } else {
+                format!("Key cards needed · {}", keys.join(", "))
+            }
+        } else if count == 0 {
             let held = b
                 .engines
                 .iter()
@@ -1703,7 +1858,9 @@ fn dashboard(s: &State, cat: &Catalog) -> Page {
                     .filter(|c| &c.name == name)
                     .min_by_key(|c| !c.safe_to_play());
                 let shop = s.shop.iter().find(|c| &c.name == name);
+                let offer = s.choices.iter().find(|c| &c.name == name);
                 if held.is_none()
+                    && offer.is_none()
                     && shop.is_none()
                     && !s.available_tribes.is_empty()
                     && !d.tribes.is_empty()
@@ -1714,7 +1871,9 @@ fn dashboard(s: &State, cat: &Catalog) -> Page {
                 {
                     return None;
                 }
-                let (rank, loc) = if let Some(c) = held.filter(|c| c.safe_to_play()) {
+                let (rank, loc) = if let Some(c) = offer {
+                    (0, format!("Offer {}", c.zone_position))
+                } else if let Some(c) = held.filter(|c| c.safe_to_play()) {
                     (0, format!("Hand {}", c.zone_position))
                 } else if let Some(c) = shop {
                     (1, format!("Shop {} · {}g", c.zone_position, c.cost))
@@ -1755,9 +1914,15 @@ fn dashboard(s: &State, cat: &Catalog) -> Page {
                 Some(((rank, role, d.tier), item))
             })
             .collect();
-        goals.sort_by_key(|x| x.0);
+        if pinned {
+            goals.sort_by_key(|((rank, role, tier), _)| (*rank >= 2, *role, *rank, *tier));
+        } else {
+            goals.sort_by_key(|x| x.0);
+        }
         rows.extend(goals.into_iter().take(3).map(|x| x.1));
-        if let Some((hits, chance)) = roll_odds(s, cat, b) {
+        if s.phase != "pick"
+            && let Some((hits, chance)) = roll_odds(s, cat, b)
+        {
             let budget = crate::economy::Budget::new(s);
             let cost = refresh_price(s);
             let note = if budget.rolls == 0 {
@@ -1942,6 +2107,117 @@ mod tests {
         assert!(view.badges.is_empty());
         view.badge(1, 1, &c, "TARGET", String::new());
         assert_eq!(view.badges.len(), 1);
+    }
+    fn pin_catalog() -> Catalog {
+        let mut cat = Catalog::default();
+        cat.builds.push(Build {
+            name: "Test Mechs".into(),
+            tribe: "MECHANICAL".into(),
+            engines: vec!["Driver".into()],
+            support: vec!["Helper".into()],
+            guide: String::new(),
+            tactic: String::new(),
+        });
+        cat.builds.push(Build {
+            name: "Other".into(),
+            tribe: "MECHANICAL".into(),
+            engines: vec!["Other key".into()],
+            support: vec![],
+            guide: String::new(),
+            tactic: String::new(),
+        });
+        cat
+    }
+    fn shop_card(name: &str, slot: i32) -> Card {
+        Card {
+            name: name.into(),
+            zone_position: slot,
+            card_type: "MINION".into(),
+            tribes: vec!["MECHANICAL".into()],
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn pin_preserves_advice_and_handles_duplicates_golden_and_same_tribe() {
+        let cat = pin_catalog();
+        let mut s = State {
+            phase: "recruit".into(),
+            shop: vec![
+                shop_card("Driver", 1),
+                shop_card("Helper", 2),
+                shop_card("Driver", 3),
+                shop_card("Unrelated", 4),
+                shop_card("Other key", 5),
+            ],
+            ..Default::default()
+        };
+        s.shop[2].golden = true;
+        let base = [Badge {
+            zone: 0,
+            count: 5,
+            slot: 1,
+            label: "BUY · TRIPLE".into(),
+            grade: Some('A'),
+            note: "Duos +8pp".into(),
+            ..Default::default()
+        }];
+        let result = build_badges(&s, &cat, Some(&cat.builds[0]), &base);
+        assert_eq!(result.len(), 3);
+        assert_eq!(
+            result.iter().map(|b| b.role.unwrap()).collect::<Vec<_>>(),
+            [BuildRole::Key, BuildRole::Support, BuildRole::Key]
+        );
+        assert_eq!(result[0].label, "BUY · TRIPLE");
+        assert_eq!(result[0].grade, Some('A'));
+        assert_eq!(result[0].note, "Duos +8pp");
+        assert!(base[0].role.is_none());
+        let auto = build_badges(&s, &cat, None, &[]);
+        assert_eq!(auto.iter().map(|b| b.slot).collect::<Vec<_>>(), [1, 3, 5]);
+        let other = build_badges(&s, &cat, Some(&cat.builds[1]), &[]);
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0].slot, 5);
+    }
+    #[test]
+    fn discover_roles_never_cover_hand_heroes_or_combat() {
+        let cat = pin_catalog();
+        let mut s = State {
+            phase: "pick".into(),
+            slots: 3,
+            choices: vec![shop_card("Driver", 2), shop_card("Helper", 3)],
+            hand: vec![shop_card("Driver", 1)],
+            ..Default::default()
+        };
+        let marks = |s: &State| build_badges(s, &cat, Some(&cat.builds[0]), &[]);
+        s.choices[1].card_type = "HERO".into();
+        let result = marks(&s);
+        assert_eq!(result.len(), 1);
+        assert_eq!((result[0].zone, result[0].slot), (3, 2));
+        s.phase = "combat".into();
+        assert!(marks(&s).is_empty());
+        s.phase = "recruit".into();
+        s.choices.clear();
+        assert!(marks(&s).is_empty());
+        assert_eq!(build_locations(&s, "Driver"), "Hand 1");
+    }
+    #[test]
+    fn pin_survives_an_unrelated_board_and_only_counts_distinct_keys() {
+        let cat = pin_catalog();
+        let mut s = State {
+            phase: "recruit".into(),
+            board: vec![shop_card("Other key", 1)],
+            ..Default::default()
+        };
+        let page = pinned_guide(&s, &cat, &cat.builds[0]);
+        assert_eq!(page.rows[0].name, "Test Mechs");
+        assert_eq!(page.rows[0].progress, Some((0, 1)));
+        assert_eq!(pin_target(&page), Some("Test Mechs"));
+        s.board
+            .extend([shop_card("Driver", 2), shop_card("Driver", 3)]);
+        assert_eq!(
+            pinned_guide(&s, &cat, &cat.builds[0]).rows[0].progress,
+            Some((1, 1))
+        );
+        assert_eq!(build_locations(&s, "Driver"), "Board 2 · Board 3");
     }
     #[test]
     fn build_targets_prioritize_visible_cards() {

@@ -123,6 +123,7 @@ impl Surface {
         index: usize,
         pages: &[Page],
         folded: bool,
+        pin: Option<bool>,
     ) {
         self.wash(0, NAV, 0x462b29, BAR);
         self.center(0, 9, 22, 16, DIM, "⠿");
@@ -147,21 +148,49 @@ impl Surface {
             self.meta_header(p);
             return;
         }
+        if let Some(active) = pin {
+            self.pill(
+                173,
+                NAV + 5,
+                66,
+                if active { MINT } else { GOLD },
+                if active { "Unpin" } else { "Pin" },
+            );
+        }
         if pages.len() > 1 {
             self.center(0, NAV, 32, 26, HUD_LILAC, "‹");
             self.center(320, NAV, 32, 26, HUD_LILAC, "›");
             self.pill(244, NAV + 5, 76, HUD_LILAC, "Browse ▾");
         }
-        self.draw_text(
-            32,
-            NAV + 7,
-            if pages.len() > 1 { 209 } else { 292 },
-            18,
-            GOLD,
-            true,
-            pages.get(index).map_or(TABS[tab], |p| &p.title),
-            DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
+        let title = pages.get(index).map_or(TABS[tab], |p| &p.title);
+        if pin.is_some() {
+            let size = if self.text(400, 0, 137, 16, GOLD, true, title) <= 22 {
+                16
+            } else {
+                14
+            };
+            let h = self.text(400, 0, 137, size, GOLD, true, title);
+            self.text(
+                32,
+                NAV + ((TRACK_HEAD - NAV - h) / 2).max(0),
+                137,
+                size,
+                GOLD,
+                true,
+                title,
+            );
+        } else {
+            self.draw_text(
+                32,
+                NAV + 7,
+                if pages.len() > 1 { 209 } else { 292 },
+                18,
+                GOLD,
+                true,
+                title,
+                DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
         self.fill(14, TRACK_HEAD - 1, 324, 1, EDGE);
     }
     pub(super) unsafe fn advice(

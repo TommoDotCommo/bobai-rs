@@ -6,6 +6,14 @@ A standalone Battlegrounds advisor for Solo and Duos. It reads Hearthstone Power
 
 Download a Windows x64 ZIP from [Releases](https://github.com/TommoDotCommo/bobai-rs/releases). Extract both executables to the same folder and read START-HERE.md. Close both the tray process and Control Centre before replacing binaries between games.
 
+## Pinned builds in v0.40
+
+Open Builds → Browse, choose a guide and click Pin, or use Strategy → Pin to overlay in the Control Centre. The right-hand guide tracks missing key cards and shows where to find matching cards. The pin stays across games and restarts until you switch builds or click Unpin.
+
+Gold ★ KEY and blue SUPPORT labels mark cards listed in the pinned guide in the Tavern and Discover offers. They appear alongside action advice, including in Focus mode. Pinning leaves purchase scoring and your Duos partner setting unchanged and adds no markers over your hand.
+
+With no build pinned, stars flag key cards from any guide. Turn off **Key cards before pinning** in Overlay settings to hide those stars.
+
 ## Combat intelligence in v0.39
 
 **Validation → Investigate unusual results** lists unmatched Duos handoffs and recorded team outcomes with a predicted probability of 20% or less among decisive outcomes. Select a match to inspect the wave in Combat Lab. The closest trial maximizes consecutive attacker and defender pairs, then uses matching stats to break ties. The first difference can reflect random targeting, missing events or trigger timing. It does not establish the cause of a loss.

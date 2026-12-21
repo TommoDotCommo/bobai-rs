@@ -1368,6 +1368,26 @@ impl Desk {
         });
     }
     fn strategy(&mut self, ui: &mut Panel) {
+        let pin = load_pin(&self.root, &self.cat);
+        if let Some(name) = &pin {
+            ui.horizontal_wrapped(|ui| {
+                styled(ui, format!("PINNED   ·   {name}"), 17., HONEY);
+                if ui.button("View build").clicked() {
+                    self.build_filter.clear();
+                    self.build = self
+                        .cat
+                        .builds
+                        .iter()
+                        .position(|b| b.name == *name)
+                        .unwrap_or(0);
+                }
+                if ui.button("Unpin").clicked()
+                    && let Err(e) = save_pin(&self.root, None)
+                {
+                    self.status = e.to_string();
+                }
+            });
+        }
         ui.horizontal(|ui| {
             tag(ui, "BUILD LIBRARY");
             ui.add(
@@ -1461,12 +1481,35 @@ impl Desk {
             return;
         };
         box_ui(ui, |ui| {
-            heading(ui, &b.name);
+            ui.horizontal_wrapped(|ui| {
+                heading(ui, &b.name);
+                if pin.as_ref() != Some(&b.name)
+                    && ui
+                        .button(if pin.is_some() {
+                            "Switch pin"
+                        } else {
+                            "Pin to overlay"
+                        })
+                        .clicked()
+                    && let Err(e) = save_pin(&self.root, Some(&b.name))
+                {
+                    self.status = e.to_string();
+                }
+            });
             rich(ui, &b.tactic);
+            ui.small("Pin a build to highlight key cards in gold and support cards in blue in the Tavern and Discover offers.");
         });
-        for (label, list) in [("CORE", &b.engines), ("SUPPORT", &b.support)] {
+        for (label, list) in [("KEY CARDS", &b.engines), ("SUPPORT", &b.support)] {
             ui.add_space(6.);
-            tag(ui, label);
+            if list.is_empty() {
+                continue;
+            }
+            styled(
+                ui,
+                label,
+                15.,
+                if label == "KEY CARDS" { HONEY } else { BLUE },
+            );
             for name in list {
                 box_ui(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -1479,8 +1522,23 @@ impl Desk {
                             self.art.draw(ui, &d.card_id, 86.);
                             ui.vertical(|ui| {
                                 ui.horizontal_wrapped(|ui| {
-                                    styled(ui, name, 18., BLUE);
+                                    styled(
+                                        ui,
+                                        name,
+                                        18.,
+                                        if label == "KEY CARDS" { HONEY } else { BLUE },
+                                    );
                                     def_stats(ui, d);
+                                    if let Some(s) =
+                                        self.snapshot.1.as_ref().filter(|s| {
+                                            matches!(s.phase.as_str(), "recruit" | "pick")
+                                        })
+                                    {
+                                        let loc = build_locations(s, name);
+                                        if !loc.is_empty() {
+                                            styled(ui, loc, 15., AQUA);
+                                        }
+                                    }
                                 });
                                 rich(ui, &d.text);
                             });
@@ -1597,6 +1655,7 @@ impl Desk {
                     "CARDS",
                     vec![
                         ("Badges", &mut s.show),
+                        ("Key cards before pinning", &mut s.key_alerts),
                         ("Pairs and passes", &mut s.extras),
                         ("Threats", &mut s.threats),
                         ("Offers", &mut s.picks),

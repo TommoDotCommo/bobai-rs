@@ -5,6 +5,8 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Browser {
     pub open: bool,
+    pub pin: Option<String>,
+    pub key_offers: std::collections::HashSet<String>,
     tier: usize,
     offset: usize,
     capacity: usize,
@@ -150,13 +152,23 @@ impl Browser {
             let x = 5 + (i % 2) as i32 * 176;
             let top = y + (i / 2) as i32 * 56;
             let active = idx == index;
+            let pinned = tab == 3 && self.pin.as_ref() == Some(&p.title);
             s.round(x, top + 3, 166, 50, 10, if active { TEAL } else { TILE });
             let title = if tab == 2 {
                 p.title.split(" · ").nth(1).unwrap_or(&p.title)
             } else {
                 &p.title
             };
-            let subtitle = if tab == 2 {
+            let available_key = tab == 3 && self.key_offers.contains(&p.title);
+            let subtitle = if available_key {
+                if pinned {
+                    "★ Key · Pinned".into()
+                } else {
+                    "★ Key available".into()
+                }
+            } else if pinned {
+                "Pinned".into()
+            } else if tab == 2 {
                 p.rows
                     .first()
                     .map(|r| r.name.split(" · ").next().unwrap_or(""))
@@ -170,7 +182,9 @@ impl Browser {
             } else {
                 format!("{} entries", p.rows.len())
             };
-            let accent = if active {
+            let accent = if pinned {
+                GOLD
+            } else if active {
                 MINT
             } else if tab == 3 {
                 GOLD
@@ -178,7 +192,9 @@ impl Browser {
                 HUD_LILAC
             };
             s.fill(x + 2, top + 12, 3, 30, accent);
-            let art = if matches!(tab, 2 | 3)
+            let art = if !pinned
+                && !available_key
+                && matches!(tab, 2 | 3)
                 && let Some(img) = images.as_deref_mut()
                 && let Some(r) = p.rows.iter().find(|r| !r.art.is_empty())
                 && s.art(img, &r.art, x + 7, top + 4, 32, 48)
@@ -190,7 +206,7 @@ impl Browser {
             let width = 150 - art;
             let left = x + 10 + art;
             let h = s.text(400, 0, width, 16, LIGHT, true, title);
-            if h > 21 && h <= 49 {
+            if !pinned && !available_key && h > 21 && h <= 49 {
                 s.text(
                     left,
                     top + (56 - h) / 2,
@@ -205,7 +221,7 @@ impl Browser {
                     left,
                     top + 6,
                     width,
-                    16,
+                    if h > 21 { 14 } else { 16 },
                     if active { MINT } else { LIGHT },
                     title,
                 );
@@ -263,15 +279,18 @@ impl Surface {
         images: &mut Images,
         show_art: bool,
         combat: bool,
+        pinned: bool,
         available: i32,
     ) -> (i32, Vec<(RECT, String)>) {
         let mut hits = vec![];
         let Some(lead) = page.rows.first() else {
             return (0, hits);
         };
-        let label = if combat {
+        let label = if pinned {
+            "Pinned build"
+        } else if combat {
             "Last shop"
-        } else if matches!(lead.progress, Some((0, _))) {
+        } else if !pinned && matches!(lead.progress, Some((0, _))) {
             "Possible build"
         } else {
             "Live build"
@@ -282,8 +301,10 @@ impl Surface {
         let h = self.text(400, 0, 247, 19, LIGHT, true, &lead.name);
         self.text(12, (y - h) / 2, 247, 19, LIGHT, true, &lead.name);
         self.center(259, 3, 112, 14, MINT, label);
-        if let Some((n, total)) = lead.progress {
-            self.center(259, 20, 112, 15, GOLD, &format!("{n} / {total} core"));
+        if let Some((n, total)) = lead.progress
+            && total > 0
+        {
+            self.center(259, 20, 112, 15, GOLD, &format!("{n} / {total} key"));
         }
         y += 4;
         let (reason, tactic) = lead.detail.split_once('\n').unwrap_or(("", &lead.detail));
@@ -291,7 +312,7 @@ impl Surface {
             let height = self.text(400, 0, 346, 16, HUD_LILAC, true, reason);
             if y + height + 6 <= available {
                 y += self.text(16, y, 346, 16, HUD_LILAC, true, reason) + 2;
-            } else if matches!(lead.progress, Some((0, _))) {
+            } else if !pinned && matches!(lead.progress, Some((0, _))) {
                 self.fill(259, 1, 112, 19, TEAL);
                 self.center(259, 2, 112, 14, GOLD, "Stay flexible");
             }
@@ -338,7 +359,7 @@ impl Surface {
                     117,
                     14,
                     color,
-                    &format!("T{tier}  ·  {}", if *key { "Core" } else { "Support" }),
+                    &format!("T{tier}  ·  {}", if *key { "★ Key" } else { "Support" }),
                 );
                 self.line(
                     x + 120,

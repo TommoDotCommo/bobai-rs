@@ -543,6 +543,7 @@ struct Settings {
     images: bool,
     previews: bool,
     show: bool,
+    key_alerts: bool,
     extras: bool,
     metrics: bool,
     grades: bool,
@@ -565,6 +566,7 @@ impl Default for Settings {
             images: true,
             previews: true,
             show: true,
+            key_alerts: true,
             extras: true,
             metrics: true,
             grades: true,
@@ -684,7 +686,24 @@ impl Scroll {
         window.show(&crop, pos[0], pos[1], visible);
     }
 }
+fn load_pin(root: &Path, cat: &Catalog) -> Option<String> {
+    let name = fs::read_to_string(root.join("pinned-build.txt")).ok()?;
+    cat.builds
+        .iter()
+        .find(|b| b.name == name)
+        .map(|b| b.name.clone())
+}
+fn save_pin(root: &Path, name: Option<&str>) -> std::io::Result<()> {
+    let tmp = root.join(format!("pinned-build-{}.tmp", std::process::id()));
+    fs::write(&tmp, name.unwrap_or_default())?;
+    fs::rename(tmp, root.join("pinned-build.txt"))
+}
+
 struct Ui {
+    pin: Option<String>,
+    last_shop: Option<Box<State>>,
+    pin_guide: Option<Page>,
+    pin_badges: Option<Vec<Badge>>,
     browser: browser::Browser,
     pinned: Window,
     guide: Option<Page>,
@@ -718,6 +737,10 @@ impl Ui {
     unsafe fn new(settings: Settings, images: Images) -> Self {
         Self {
             browser: Default::default(),
+            pin: None,
+            last_shop: None,
+            pin_guide: None,
+            pin_badges: None,
             pinned: Window::new("Live build", true),
             guide: None,
             last_page: [0; 6],
@@ -783,6 +806,57 @@ impl Ui {
         }
     }
 
+    fn refresh_pin(&mut self, v: &View, cat: &Catalog) {
+        if v.context.is_empty() {
+            self.last_shop = None;
+        } else if let Some(s) = v.build_state.as_ref().filter(|s| s.phase == "recruit") {
+            self.last_shop = Some(s.clone());
+        }
+        let build = cat
+            .builds
+            .iter()
+            .find(|b| Some(&b.name) == self.pin.as_ref());
+        self.pin_guide = build.and_then(|b| {
+            v.build_state
+                .as_deref()
+                .or(self.last_shop.as_deref())
+                .map(|s| pinned_guide(s, cat, b))
+        });
+        self.pin_badges = v
+            .build_state
+            .as_ref()
+            .map(|s| build_badges(s, cat, build, &v.badges));
+        self.browser.key_offers.clear();
+        if let Some(s) = &v.build_state {
+            let offers = if s.phase == "pick" {
+                &s.choices
+            } else {
+                &s.shop
+            };
+            for b in &cat.builds {
+                if offers
+                    .iter()
+                    .any(|c| BuildRole::for_card(b, c) == Some(BuildRole::Key))
+                {
+                    self.browser.key_offers.insert(b.name.clone());
+                }
+            }
+        }
+        self.browser.pin = self.pin.clone();
+    }
+    fn toggle_pin(&mut self, v: &View, cat: &Catalog, root: &Path) -> Result<()> {
+        let Some(build) = v.tabs[3]
+            .get(self.index)
+            .and_then(|page| build_on_page(cat, page))
+        else {
+            return Ok(());
+        };
+        let next = (self.pin.as_ref() != Some(&build.name)).then(|| build.name.clone());
+        save_pin(root, next.as_deref())?;
+        self.pin = next;
+        self.refresh_pin(v, cat);
+        Ok(())
+    }
     unsafe fn paint(&mut self, v: &View, r: &RECT, game: bool) {
         self.hits.clear();
         self.scout_hits.clear();
@@ -954,7 +1028,7 @@ impl Ui {
         }
         let available = r.bottom - y - HEAD;
         let guide = Surface::new(378, 400);
-        let (height, targets) = if let Some(page) = &self.guide
+        let (height, targets) = if let Some(page) = self.pin_guide.as_ref().or(self.guide.as_ref())
             && available >= 180
         {
             guide.guide(
@@ -962,6 +1036,7 @@ impl Ui {
                 &mut self.images,
                 s.images,
                 v.in_combat,
+                self.pin_guide.is_some(),
                 (available
                     - if v.in_combat {
                         (py + 18).min(available - 90)
@@ -1009,7 +1084,11 @@ impl Ui {
             let pages = &v.tabs[self.tab];
             self.index = self.index.min(pages.len().saturating_sub(1));
             let page = pages.get(self.index);
-            header.tracker_header(self.tab, self.index, pages, s.folded);
+            let pin_button = page
+                .filter(|_| self.tab == 3 && !self.browser.open)
+                .and_then(pin_target)
+                .map(|name| self.pin.as_deref() == Some(name));
+            header.tracker_header(self.tab, self.index, pages, s.folded, pin_button);
             let browse = self.browser.open && !s.folded && !pages.is_empty();
             let h = if s.folded {
                 NAV
@@ -1091,7 +1170,19 @@ impl Ui {
                                 yy += 23;
                             }
                         } else {
-                            let live = item.target.as_ref().is_some_and(|v| v.3);
+                            let locations = if self.tab == 3
+                                && item.target.as_ref().is_some_and(|v| v.2.is_empty())
+                            {
+                                v.build_state
+                                    .as_deref()
+                                    .or(self.last_shop.as_deref())
+                                    .map(|s| build_locations(s, &item.name))
+                                    .unwrap_or_default()
+                            } else {
+                                String::new()
+                            };
+                            let live =
+                                !locations.is_empty() || item.target.as_ref().is_some_and(|v| v.3);
                             let art_h = if self.tab == 2 { 76 } else { 58 };
                             let art = s.images
                                 && !item.art.is_empty()
@@ -1111,10 +1202,15 @@ impl Ui {
                                 .text(370, 0, title_w, 17, LIGHT, true, title)
                                 .max(if stat.is_empty() { 0 } else { 25 });
                             let detail = if let Some((tier, key, loc, _)) = &item.target {
-                                format!(
-                                    "T{tier}   ·   {}   ·   {loc}",
-                                    if *key { "Core" } else { "Support" }
-                                )
+                                let mut text = format!(
+                                    "T{tier}   ·   {}",
+                                    if *key { "★ Key card" } else { "Support" }
+                                );
+                                let suffix = if loc.is_empty() { &locations } else { loc };
+                                if !suffix.is_empty() {
+                                    text += &format!("   ·   {suffix}");
+                                }
+                                text
                             } else {
                                 item.detail.clone()
                             };
@@ -1162,7 +1258,13 @@ impl Ui {
                                     text_y + title_h + 2,
                                     width,
                                     16,
-                                    if live { MINT } else { DIM },
+                                    if let Some((_, key, _, _)) = &item.target {
+                                        if *key { GOLD } else { HUD_SKY }
+                                    } else if live {
+                                        MINT
+                                    } else {
+                                        DIM
+                                    },
                                     false,
                                     &detail,
                                 );
@@ -1230,13 +1332,18 @@ impl Ui {
                     slot: i,
                     grade: None,
                     outlook: None,
+                    role: None,
                     label: ["Shop", "Board", "Hand", "Offers", "Heroes"][z].into(),
                     note: String::new(),
                 })
                 .collect::<Vec<_>>();
             &demo[..]
         } else if game && s.show {
-            &v.badges[..]
+            if s.key_alerts || self.pin.is_some() {
+                self.pin_badges.as_deref().unwrap_or(&v.badges)
+            } else {
+                &v.badges
+            }
         } else {
             &[]
         };
@@ -1246,6 +1353,7 @@ impl Ui {
             if self.align.is_none() && (enemy && !s.threats || z >= 3 && !s.picks) {
                 continue;
             }
+            let role = badge.role;
             let mut label = badge.label.as_str();
             let simple = s.focus && !enemy && z < 2 && self.align.is_none();
             if simple {
@@ -1256,7 +1364,10 @@ impl Ui {
                         "" | "PAIR" | "ALLY PAIR" | "CORE" | "SUPPORT" | "SPLASH"
                     )
                 {
-                    continue;
+                    if role.is_none() {
+                        continue;
+                    }
+                    label = "";
                 }
             }
             if !s.extras {
@@ -1284,7 +1395,12 @@ impl Ui {
             };
             let grade = badge.grade.filter(|_| s.grades && !simple);
             let info = badge.outlook.as_ref().filter(|_| s.outlook && !s.focus);
-            if label.is_empty() && note.is_empty() && grade.is_none() && info.is_none() {
+            if role.is_none()
+                && label.is_empty()
+                && note.is_empty()
+                && grade.is_none()
+                && info.is_none()
+            {
                 continue;
             }
             let shop = z == 0 && !enemy;
@@ -1324,7 +1440,12 @@ impl Ui {
             } else {
                 w
             };
-            let b = Surface::new(w, 104);
+            let w = match role {
+                Some(BuildRole::Key) => w.max(70),
+                Some(BuildRole::Support) => w.max(82),
+                None => w,
+            };
+            let b = Surface::new(w, 132);
             let mut hh = 5 + b.text(
                 if simple { 9 } else { 31 },
                 4,
@@ -1396,6 +1517,21 @@ impl Ui {
                 } else {
                     b.text(6, hh / 2 - 9, 20, 14, BG, true, &badge.slot.to_string());
                 }
+            }
+            if let Some(role) = role {
+                if label.is_empty()
+                    && (simple || note.is_empty() && grade.is_none() && info.is_none())
+                {
+                    hh = 0;
+                }
+                let (tone, title) = match role {
+                    BuildRole::Key => (GOLD, "★ KEY"),
+                    BuildRole::Support => (HUD_SKY, "SUPPORT"),
+                };
+                b.fill(0, hh, w, 26, BG);
+                b.fill(0, hh + 1, w, 2, tone);
+                b.center(0, hh + 4, w, 14, tone, title);
+                hh += 26;
             }
             if used == self.badges.len() {
                 self.badges.push(Window::new("Card marker", true))
@@ -1588,6 +1724,7 @@ impl Ui {
             ("Artwork", &mut s.images),
             ("Card previews", &mut s.previews),
             ("Card badges", &mut s.show),
+            ("Key cards before pinning", &mut s.key_alerts),
             ("Pairs and passes", &mut s.extras),
             ("Fit and win changes", &mut s.metrics),
             ("Enemy threats", &mut s.threats),
@@ -1711,6 +1848,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
         if let Some(folder) = env::var_os("BOBAI_PREVIEW_DIR") {
             return preview(&mut ui, &cat, &logs, Path::new(&folder), root);
         }
+        ui.pin = load_pin(root, &cat);
         recover(cat.clone(), root, &logs);
         let mut paused = false;
         let supervised = env::args().nth(1).as_deref() == Some("game-worker");
@@ -1871,7 +2009,16 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                     match msg.message {
                         WM_LBUTTONDOWN => {
                             if left && y >= NAV {
-                                if ui.tab == 4 {
+                                if ui.tab == 3
+                                    && !ui.browser.open
+                                    && (173..239).contains(&x)
+                                    && y < TRACK_HEAD
+                                    && v.tabs[3].get(ui.index).and_then(pin_target).is_some()
+                                {
+                                    if let Err(err) = ui.toggle_pin(&v, &cat, root) {
+                                        eprintln!("Pin change failed · {err}");
+                                    }
+                                } else if ui.tab == 4 {
                                     ui.index = meta::select(&v.tabs[4], ui.index, x);
                                 } else if ui.browser.open && y >= TRACK_HEAD {
                                     if let Some(choice) = ui.browser.click(x, y) {
@@ -1997,6 +2144,12 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             }
             if last_check.elapsed() > Duration::from_millis(750) && drag.is_none() {
                 last_check = Instant::now();
+                let pin = load_pin(root, &cat);
+                if pin != ui.pin {
+                    ui.pin = pin;
+                    ui.refresh_pin(&v, &cat);
+                    dirty = true;
+                }
                 let stamp = fs::metadata(&cfg).and_then(|m| m.modified()).ok();
                 if stamp != settings_time
                     && stamp.is_some()
@@ -2011,6 +2164,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             for (game, mut next) in rx.try_iter() {
                 if game_no != game {
                     ui.guide = None;
+                    ui.last_shop = None;
                     ui.browser.open = false;
                     game_no = game;
                     if ui.manual.take().is_some() {
@@ -2022,15 +2176,32 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                         next.tabs[i].extend_from_slice(tab)
                     }
                 }
+                // The live guide is inserted during recruitment. Keep a browsed
+                // library page stable when that extra page appears or disappears.
+                if let Some(name) = v.tabs[3]
+                    .get(if ui.tab == 3 {
+                        ui.index
+                    } else {
+                        ui.last_page[3]
+                    })
+                    .map(|p| &p.title)
+                    && let Some(i) = next.tabs[3].iter().position(|p| p.title == *name)
+                {
+                    ui.last_page[3] = i;
+                    if ui.tab == 3 {
+                        ui.index = i;
+                    }
+                }
                 if next.picking && !v.picking {
                     ui.browser.open = false;
                     ui.previous_tab = ui.tab;
+                    ui.last_page[ui.tab] = ui.index;
                     ui.tab = 1;
                     ui.index = 0
                 }
                 if v.picking && !next.picking && ui.tab == 1 {
                     ui.tab = ui.previous_tab;
-                    ui.index = 0
+                    ui.index = ui.last_page[ui.tab]
                 }
                 if next.context.is_empty() && ui.tab == 0 {
                     ui.tab = 5;
@@ -2041,6 +2212,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                     ui.index = 0
                 }
                 v = next;
+                ui.refresh_pin(&v, &cat);
                 dirty = true;
             }
             let game = FindWindowW(null(), wide("Hearthstone").as_ptr());
@@ -2190,6 +2362,56 @@ unsafe fn preview(
                 ensure!(
                     ui.hover == id && IsWindowVisible(ui.preview.0) != 0,
                     "Cannot inspect scouted card"
+                );
+                return Ok(());
+            }
+            if env::var_os("BOBAI_PREVIEW_PIN").is_some() {
+                for (i, tab) in library(cat).iter().enumerate() {
+                    v.tabs[i].extend_from_slice(tab);
+                }
+                let b = cat
+                    .builds
+                    .iter()
+                    .find(|b| !b.engines.is_empty() && !b.support.is_empty())
+                    .context("Missing build")?;
+                ui.tab = 3;
+                ui.index = v.tabs[3]
+                    .iter()
+                    .position(|p| p.title == b.name)
+                    .context("Missing build page")?;
+                let s = v.build_state.as_mut().context("No shop")?;
+                for (i, name) in [&b.engines[0], &b.support[0]].into_iter().enumerate() {
+                    s.shop[i].name = name.clone();
+                    s.shop[i].card_type = "MINION".into();
+                }
+                v.badges = vec![Badge {
+                    zone: 0,
+                    slot: 1,
+                    count: s.shop.len(),
+                    label: "BUY".into(),
+                    ..Default::default()
+                }];
+                ui.toggle_pin(&v, cat, folder)?;
+                ensure!(
+                    load_pin(folder, cat) == Some(b.name.clone()),
+                    "Pin did not persist"
+                );
+                ui.paint(&v, &rect, true);
+                for part in ["BobAI Tracker", "Panel", "Live build", "Card marker"] {
+                    fs::copy(
+                        folder.join(format!("{part}.png")),
+                        folder.join(format!("Pinned {part}.png")),
+                    )?;
+                }
+                ui.pin_badges.as_mut().unwrap().retain(|m| m.slot == 1);
+                ui.paint(&v, &rect, true);
+                fs::copy(folder.join("Card marker.png"), folder.join("Key.png"))?;
+                ui.browser.toggle(3, ui.index, &v.tabs[3]);
+                ui.paint(&v, &rect, true);
+                ui.toggle_pin(&v, cat, folder)?;
+                ensure!(
+                    load_pin(folder, cat).is_none() && ui.pin_guide.is_none(),
+                    "Unpin failed"
                 );
                 return Ok(());
             }
@@ -2414,6 +2636,7 @@ unsafe fn preview(
                     note: note.into(),
                     grade: Some('S'),
                     outlook: None,
+                    role: None,
                 }];
                 ui.paint(&v, &rect, true);
                 fs::copy(
