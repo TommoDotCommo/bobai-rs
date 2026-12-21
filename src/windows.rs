@@ -1384,12 +1384,12 @@ impl Ui {
             let mut label = badge.label.as_str();
             let simple = s.focus && !enemy && z < 2 && self.align.is_none();
             if simple {
-                label = label.split(" · ").next().unwrap_or("");
+                if !matches!(label, "BUY · TRIPLE" | "BUY · PAIR") {
+                    label = label.split(" · ").next().unwrap_or("");
+                }
                 if label.starts_with('#')
-                    || matches!(
-                        label,
-                        "" | "PAIR" | "ALLY PAIR" | "CORE" | "SUPPORT" | "SPLASH"
-                    )
+                    || label == "PAIR" && role.is_none()
+                    || matches!(label, "" | "ALLY PAIR" | "CORE" | "SUPPORT" | "SPLASH")
                 {
                     if role.is_none() {
                         continue;
@@ -2320,20 +2320,24 @@ unsafe fn preview(
                     .position(|p| p.title == b.name)
                     .context("Missing build page")?;
                 let s = v.build_state.as_mut().context("No shop")?;
-                if let Some(card) = s.board.first_mut()
-                    && b.engines.len() > 1
-                {
-                    card.name = b.engines[1].clone();
-                }
+
                 for (i, name) in [&b.engines[0], &b.support[0]].into_iter().enumerate() {
                     s.shop[i].name = name.clone();
                     s.shop[i].card_type = "MINION".into();
                 }
+                s.gold = 7;
+                let mut copy = s.shop[0].clone();
+                copy.entity_id = 1000001;
+                copy.zone_position = 1;
+                copy.golden = false;
+                s.board = vec![copy.clone()];
+                copy.entity_id += 1;
+                s.hand = vec![copy];
                 v.badges = vec![Badge {
                     zone: 0,
                     slot: 1,
                     count: s.shop.len(),
-                    label: "BUY".into(),
+                    label: "BUY · TRIPLE".into(),
                     ..Default::default()
                 }];
                 ui.toggle_pin(&v, cat, folder)?;

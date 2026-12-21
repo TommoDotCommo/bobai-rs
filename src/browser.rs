@@ -384,6 +384,11 @@ impl Surface {
             } else {
                 self.line(left, ty, w, 14, color, &row.name);
             }
+            let loc = if let TrackerRow::BuildCard { compact, .. } = &row.display {
+                compact
+            } else {
+                loc
+            };
             let loc = loc
                 .replace("In your tier range", "Available")
                 .replace("Upgrade 1 more tier", "Tier +1")
@@ -401,7 +406,13 @@ impl Surface {
                 ty + lines,
                 w - 42,
                 13,
-                if *live || board { MINT } else { DIM },
+                if loc.ends_with("Triple") {
+                    GOLD
+                } else if *live || board {
+                    MINT
+                } else {
+                    DIM
+                },
                 &loc,
             );
             hits.push((
@@ -415,29 +426,23 @@ impl Surface {
             ));
         }
         y += rows * stride + 2;
-        let rate = page.rows.last().filter(|r| r.name.starts_with('~'));
+        let summary = page.build_summary();
         if n % 2 == 1 {
             let top = y - stride - 2;
             let mid = top + (stride - 4) / 2;
             self.round(191, top, 179, stride - 4, 8, 0x30211c);
-            if let Some((odds, cost)) = rate.and_then(|r| r.name.split_once(" per refresh ")) {
-                self.center(191, mid - 19, 179, 15, MINT, &format!("{odds} per refresh"));
-                self.center(
-                    191,
-                    mid,
-                    179,
-                    13,
-                    DIM,
-                    &format!("Refresh cost  {}", cost.trim_matches(['(', ')'])),
-                );
+            if let Some((headline, budget)) = summary {
+                self.center(191, mid - 19, 179, 14, MINT, headline);
+                self.center(191, mid, 179, 13, DIM, budget);
             } else {
                 self.center(191, mid - 18, 179, 13, GOLD, "★  Key card");
                 self.center(191, mid, 179, 13, HUD_SKY, "◆  Support");
             }
-        } else if let Some(rate) = rate
+        } else if let Some((headline, budget)) = summary
             && y + 24 <= available
         {
-            self.line(14, y, 350, 14, MINT, &rate.name);
+            self.line(12, y, 180, 14, MINT, headline);
+            self.line(194, y, 179, 14, DIM, budget);
             y += 24;
         }
         (y, hits)

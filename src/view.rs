@@ -47,6 +47,14 @@ pub enum TrackerRow {
         date: String,
         build: String,
     },
+    BuildCard {
+        compact: String,
+        triple: bool,
+    },
+    RefreshEstimate {
+        headline: String,
+        budget: String,
+    },
     Standing {
         scout: Option<Box<Seen>>,
         age: i32,
@@ -1805,6 +1813,129 @@ fn dashboard(s: &State, cat: &Catalog) -> Page {
         false,
     )
 }
+struct BuildOffer {
+    discover: bool,
+    compact: String,
+    full: String,
+    triple: bool,
+}
+
+impl Page {
+    pub fn build_summary(&self) -> Option<(&str, &str)> {
+        let mut key_offer = None;
+        let mut estimate = None;
+        for row in &self.rows {
+            match &row.display {
+                TrackerRow::BuildCard { triple: true, .. } => {
+                    return Some(("Triple available", &row.name));
+                }
+                TrackerRow::BuildCard { compact, .. }
+                    if row.target.as_ref().is_some_and(|t| t.1) =>
+                {
+                    key_offer.get_or_insert(("Key card available", compact.as_str()));
+                }
+                TrackerRow::RefreshEstimate { headline, budget } => {
+                    estimate = Some((headline.as_str(), budget.as_str()))
+                }
+                _ => {}
+            }
+        }
+        key_offer.or(estimate)
+    }
+}
+
+fn build_offer(s: &State, name: &str) -> Option<BuildOffer> {
+    if s.alternate {
+        return None;
+    }
+    let (zone, cards) = if s.phase == "pick" {
+        ("Offer", &s.choices)
+    } else if s.choices.is_empty() {
+        ("Shop", &s.shop)
+    } else {
+        return None;
+    };
+    let mut matches = cards
+        .iter()
+        .filter(|c| c.name == name && c.zone_position > 0);
+    let first = matches.next()?;
+    let mut slots = vec![first.zone_position];
+    slots.extend(matches.map(|c| c.zone_position));
+    slots.sort_unstable();
+    slots.dedup();
+    let positions = slots
+        .iter()
+        .map(i32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let copies = s.copies(first);
+    let suffix = match copies {
+        1 => "Pair",
+        2 => "Triple",
+        _ => "",
+    };
+    let price = if zone == "Shop" && slots.len() == 1 {
+        match first.cost {
+            999 => " · HP".into(),
+            0..=99 => format!(" · {}g", first.cost),
+            _ => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    let location = format!("{zone} {positions}");
+    let compact = if suffix.is_empty() {
+        format!("{location}{price}")
+    } else {
+        format!("{location} · {suffix}")
+    };
+    let mut full = format!("{location}{price}");
+    if !suffix.is_empty() {
+        full += &format!(" · {suffix}");
+    }
+    Some(BuildOffer {
+        discover: s.phase == "pick",
+        compact,
+        full,
+        triple: copies == 2,
+    })
+}
+
+fn refresh_estimate(s: &State, hits: usize, chance: f64) -> Row {
+    let budget = crate::economy::Budget::new(s);
+    let cost = refresh_price(s);
+    let rolls = budget.rolls;
+    let headline = if rolls > 1 {
+        let cumulative = 100. * (1. - (1. - chance / 100.).powi(rolls));
+        format!("~{cumulative:.1}% in {rolls} refreshes")
+    } else {
+        format!("~{chance:.1}% per refresh")
+    };
+    let summary = if rolls == 0 {
+        format!("No spare roll · {}g buy", budget.reserve)
+    } else {
+        format!("Keep {}g to buy", budget.reserve)
+    };
+    let target = if hits == 1 {
+        "a missing key card".into()
+    } else {
+        format!("one of {hits} missing key cards")
+    };
+    let mut entry = row(
+        format!("~{chance:.1}% per refresh ({cost}g)"),
+        format!("Estimated chance to find {target}. {}.", budget.hint()),
+        "",
+    );
+    if rolls > 1 {
+        entry.detail += &format!(" {headline} assuming an unchanged pool.");
+    }
+    entry.display = TrackerRow::RefreshEstimate {
+        headline,
+        budget: summary,
+    };
+    entry
+}
+
 fn build_guide(s: &State, cat: &Catalog, build: Option<&Build>, pinned: bool) -> Page {
     let mut rows = vec![];
     if let Some(b) = build {
@@ -1862,16 +1993,26 @@ fn build_guide(s: &State, cat: &Catalog, build: Option<&Build>, pinned: bool) ->
                     .iter()
                     .filter(|c| &c.name == name)
                     .min_by_key(|c| !c.safe_to_play());
-                let shop = s.shop.iter().find(|c| &c.name == name);
-                let offer = s.choices.iter().find(|c| &c.name == name);
-                let (rank, loc) = if let Some(c) = board {
+                let opportunity = build_offer(s, name);
+                let (rank, loc) = if let Some(offer) = &opportunity {
+                    let mut text = offer.full.clone();
+                    if let Some(c) = board {
+                        text += &format!(" · Board {}", c.zone_position);
+                    }
+                    if let Some(c) = held {
+                        let status = match c.restriction() {
+                            Some(HandRestriction::Locked) => "Locked H",
+                            Some(HandRestriction::DiesOnPlay) => "Hold H",
+                            Some(HandRestriction::NoTarget) => "No target H",
+                            None => "Hand",
+                        };
+                        text += &format!(" · {status} {}", c.zone_position);
+                    }
+                    (if offer.discover { 0 } else { 1 }, text)
+                } else if let Some(c) = board {
                     (4, format!("Board {}", c.zone_position))
-                } else if let Some(c) = offer {
-                    (0, format!("Offer {}", c.zone_position))
                 } else if let Some(c) = held.filter(|c| c.safe_to_play()) {
                     (0, format!("Hand {}", c.zone_position))
-                } else if let Some(c) = shop {
-                    (1, format!("Shop {} · {}g", c.zone_position, c.cost))
                 } else if let Some(c) = held {
                     let label = if c.restriction() == Some(HandRestriction::Locked) {
                         "Locked"
@@ -1921,6 +2062,12 @@ fn build_guide(s: &State, cat: &Catalog, build: Option<&Build>, pinned: bool) ->
                     },
                     d.map_or("", |d| d.card_id.as_str()),
                 );
+                if let Some(offer) = opportunity {
+                    item.display = TrackerRow::BuildCard {
+                        compact: offer.compact,
+                        triple: offer.triple,
+                    };
+                }
                 item.target = Some((tier, role == "Core", loc, rank < 2));
                 ((rank, role, tier), item)
             })
@@ -1932,34 +2079,13 @@ fn build_guide(s: &State, cat: &Catalog, build: Option<&Build>, pinned: bool) ->
         }
         rows.extend(goals.into_iter().map(|x| x.1));
         if s.phase != "pick"
+            && !s
+                .shop
+                .iter()
+                .any(|c| b.engines.contains(&c.name) && !s.owned().any(|o| o.name == c.name))
             && let Some((hits, chance)) = roll_odds(s, cat, b)
         {
-            let budget = crate::economy::Budget::new(s);
-            let cost = refresh_price(s);
-            let note = if budget.rolls == 0 {
-                "No spare refresh if you want to buy a minion.".into()
-            } else {
-                format!(
-                    "{} left after setting aside gold for a minion.",
-                    if budget.rolls == 1 {
-                        "1 refresh".into()
-                    } else {
-                        format!("{} refreshes", budget.rolls)
-                    }
-                )
-            };
-            rows.push(row(
-                format!("~{chance:.1}% per refresh ({cost}g)"),
-                format!(
-                    "Estimated chance to find {}. {note}",
-                    if hits == 1 {
-                        "the missing key card".into()
-                    } else {
-                        format!("one of {hits} key cards")
-                    }
-                ),
-                "",
-            ));
+            rows.push(refresh_estimate(s, hits, chance));
         }
     } else {
         rows.push(row(
@@ -2262,6 +2388,69 @@ mod tests {
                 .iter()
                 .any(|r| r.name == "Helper" && r.detail.contains("Hand 2"))
         );
+    }
+    #[test]
+    fn build_shows_the_available_copy_even_when_already_owned() {
+        let cat = pin_catalog();
+        let mut card = shop_card("Driver", 1);
+        card.entity_id = 1;
+        card.cost = 3;
+        let mut s = State {
+            phase: "recruit".into(),
+            shop: vec![card.clone()],
+            ..Default::default()
+        };
+        card.entity_id = 2;
+        s.board.push(card.clone());
+        let guide = |s: &State| pinned_guide(s, &cat, &cat.builds[0]);
+        let page = guide(&s);
+        assert_eq!(page.rows[0].progress, Some((1, 1)));
+        assert!(page.rows[1].detail.contains("Shop 1 · 3g · Pair · Board 1"));
+        card.entity_id = 3;
+        s.hand.push(card.clone());
+        assert_eq!(
+            build_offer(&s, "Driver").unwrap().compact,
+            "Shop 1 · Triple"
+        );
+        let mut page = guide(&s);
+        page.rows.push(refresh_estimate(&s, 1, 10.));
+        assert_eq!(page.build_summary(), Some(("Triple available", "Driver")));
+        s.hand[0].hand_restriction = Some(HandRestriction::Locked);
+        assert_eq!(build_offer(&s, "Driver").unwrap().compact, "Shop 1 · Pair");
+        assert!(guide(&s).rows[1].detail.contains("Locked H 1"));
+        s.board[0].golden = true;
+        assert_eq!(build_offer(&s, "Driver").unwrap().compact, "Shop 1 · 3g");
+        s.phase = "pick".into();
+        card.zone_position = 3;
+        s.choices.push(card);
+        assert_eq!(build_offer(&s, "Driver").unwrap().compact, "Offer 3");
+        assert!(build_offer(&s, "Helper").is_none());
+    }
+    #[test]
+    fn simultaneous_shop_copies_are_alternatives_not_owned_cards() {
+        let s = State {
+            shop: vec![shop_card("Driver", 3), shop_card("Driver", 1)],
+            ..Default::default()
+        };
+        assert_eq!(build_offer(&s, "Driver").unwrap().compact, "Shop 1,3");
+    }
+    #[test]
+    fn key_card_chance_reserves_a_purchase_and_counts_free_refreshes() {
+        let mut s = State {
+            gold: 4,
+            free_refreshes: 1,
+            ..Default::default()
+        };
+        let row = refresh_estimate(&s, 1, 10.);
+        assert!(row.detail.contains("~19.0% in 2 refreshes"));
+        s.hero = Some("Millhouse Manastorm".into());
+        s.gold = 6;
+        let row = refresh_estimate(&s, 1, 10.);
+        assert!(row.detail.contains("~27.1% in 3 refreshes"));
+        assert!(row.detail.contains("keeping 2g"));
+        s.gold = 1;
+        let row = refresh_estimate(&s, 1, 10.);
+        assert!(!row.detail.contains("in 3 refreshes"));
     }
     #[test]
     fn build_targets_prioritize_visible_cards() {

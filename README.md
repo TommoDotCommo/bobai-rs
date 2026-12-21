@@ -6,6 +6,12 @@ A standalone Battlegrounds advisor for Solo and Duos. It reads Hearthstone Power
 
 Download a Windows x64 ZIP from [Releases](https://github.com/TommoDotCommo/bobai-rs/releases). Extract both executables to the same folder and read START-HERE.md. Close both the tray process and Control Centre before replacing binaries between games.
 
+## Shopping opportunities in v0.42
+
+The build guide shows the shop or Discover slots for a matching card even if you already own it. A pair or triple label counts eligible copies on your board and in hand. Locked and golden copies are excluded. Open Builds for the location details.
+
+The live summary prioritizes triples and visible key cards. Otherwise, when a missing key card can appear, it estimates your chance of finding one across the refreshes you can afford while reserving a standard minion purchase. The estimate includes free refreshes and assumes the pool and shop size stay unchanged. Hidden copies and changing prices can affect the actual odds.
+
 ## Full build guide in v0.41
 
 The right-hand guide keeps all key and support cards in view, including cards already on your board. Gold stars mark key cards and blue diamonds mark support. Hover over a tile to inspect its card. In short windows, the guide switches to a compact strip. The Builds tab lists the full roster with locations and flags cards outside the current lobby or pool.
