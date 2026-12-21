@@ -50,6 +50,8 @@ const TAB_WIDTH: i32 = 51;
 mod browser;
 #[path = "hud.rs"]
 mod hud;
+#[path = "marker.rs"]
+mod marker;
 #[path = "meta.rs"]
 mod meta;
 #[path = "runs.rs"]
@@ -173,6 +175,11 @@ impl Surface {
         let s = wide(text);
         let flags = style | DT_NOPREFIX;
         DrawTextW(self.dc, s.as_ptr(), -1, &mut r, flags | DT_CALCRECT);
+        if style & DT_CALCRECT != 0 {
+            SelectObject(self.dc, old);
+            DeleteObject(f);
+            return r.right - x;
+        }
         r.right = x + width;
         DrawTextW(self.dc, s.as_ptr(), -1, &mut r, flags);
         SelectObject(self.dc, old);
@@ -456,7 +463,11 @@ impl Window {
             return;
         }
         if self.2.get() != (s.width, h) {
-            let r = if self.1 == "Card marker" { 8 } else { 13 };
+            let r = if self.1 == "Card marker" {
+                (h / 2).min(14)
+            } else {
+                13
+            };
             let bottom = matches!(self.1, "Advice" | "Panel");
             let top = self.1 == "BobAI Rust" || self.1 == "BobAI Tracker" && h > NAV;
             let region = CreateRoundRectRgn(
@@ -1425,114 +1436,27 @@ impl Ui {
             } else {
                 MINT
             };
-            let w = if label.is_empty() && note.is_empty() {
-                25
-            } else {
-                (if simple { 22 } else { 38 }
-                    + label.chars().count() as i32 * if s.focus { 10 } else { 8 })
-                .max(36 + note.len() as i32 * 6)
-                .min(175)
-            };
-            let w = if let Some(info) = info {
-                let needed =
-                    (info.now.chars().count() + 4).max(info.later.len() + 6) as i32 * 6 + 38;
-                w.max(needed).min((step * scale) as i32 - 3).clamp(98, 175)
-            } else {
-                w
-            };
-            let w = match role {
-                Some(BuildRole::Key) => w.max(70),
-                Some(BuildRole::Support) => w.max(82),
-                None => w,
-            };
-            let b = Surface::new(w, 132);
-            let mut hh = 5 + b.text(
-                if simple { 9 } else { 31 },
-                4,
-                w - if simple { 12 } else { 34 },
-                if s.focus { 15 } else { 13 },
-                color,
-                true,
-                label,
-            );
+            let limit = ((step * scale).floor() as i32 - 6).clamp(54, 180);
+            let mut b = Surface::new(limit, 160);
+            let mut lines = Vec::new();
             if !note.is_empty() {
-                hh += b.text(31, hh, w - 34, 12, LIGHT, false, note)
+                lines.push((note.to_owned(), LIGHT));
             }
             if let Some(info) = info {
-                hh += b.text(
-                    31,
-                    hh,
-                    w - 34,
-                    12,
-                    LIGHT,
-                    false,
-                    &format!("Now {}", info.now),
-                );
+                lines.push((format!("Now {}", info.now), LIGHT));
                 let shade = if info.later.starts_with("Ally") {
-                    0xffaed1
+                    HUD_LILAC
                 } else if info.later == "?" {
                     DIM
                 } else {
                     MINT
                 };
-                hh += b.text(
-                    31,
-                    hh,
-                    w - 34,
-                    12,
-                    shade,
-                    true,
-                    &format!("Later {}", info.later),
-                );
+                lines.push((format!("Later {}", info.later), shade));
             }
-            hh = (hh + 5).clamp(26, 104);
-            if simple {
-                hh = 30;
-                b.fill(0, 0, w, hh, color);
-                b.center(1, 4, w - 2, 16, BG, label);
-            } else {
-                b.fill(0, 0, 25, hh, color);
-                if let Some(g) = grade {
-                    hh = hh.max(40);
-                    let tint = match g {
-                        'S' => GOLD,
-                        'A' => MINT,
-                        'B' => 0xffd5a0,
-                        'C' => DIM,
-                        _ => RED,
-                    };
-                    b.fill(0, 0, 25, hh - 22, color);
-                    b.text(
-                        8,
-                        (hh - 22) / 2 - 9,
-                        17,
-                        14,
-                        BG,
-                        true,
-                        &badge.slot.to_string(),
-                    );
-                    b.fill(0, hh - 22, 25, 1, BG);
-                    b.fill(0, hh - 21, 25, 21, tint);
-                    b.text(7, hh - 21, 18, 16, BG, true, &g.to_string());
-                } else {
-                    b.text(6, hh / 2 - 9, 20, 14, BG, true, &badge.slot.to_string());
-                }
-            }
-            if let Some(role) = role {
-                if label.is_empty()
-                    && (simple || note.is_empty() && grade.is_none() && info.is_none())
-                {
-                    hh = 0;
-                }
-                let (tone, title) = match role {
-                    BuildRole::Key => (GOLD, "★ KEY"),
-                    BuildRole::Support => (HUD_SKY, "SUPPORT"),
-                };
-                b.fill(0, hh, w, 26, BG);
-                b.fill(0, hh + 1, w, 2, tone);
-                b.center(0, hh + 4, w, 14, tone, title);
-                hh += 26;
-            }
+            let slot = (!simple && (!label.is_empty() || grade.is_some() || !lines.is_empty()))
+                .then_some(badge.slot);
+            let hh = b.card_marker(label, color, slot, grade, role, &lines);
+            let w = b.width;
             if used == self.badges.len() {
                 self.badges.push(Window::new("Card marker", true))
             }
@@ -2406,6 +2330,51 @@ unsafe fn preview(
                 ui.pin_badges.as_mut().unwrap().retain(|m| m.slot == 1);
                 ui.paint(&v, &rect, true);
                 fs::copy(folder.join("Card marker.png"), folder.join("Key.png"))?;
+                for (file, label, role, focus, grade, limit) in [
+                    ("KeyOnly", "", Some(BuildRole::Key), true, None, 130),
+                    ("Buy", "BUY", None, true, None, 130),
+                    ("Dual", "BUY", Some(BuildRole::Support), true, None, 130),
+                    ("Narrow", "BUY", Some(BuildRole::Support), true, None, 85),
+                    ("Pick", "PICK", Some(BuildRole::Key), false, None, 180),
+                    (
+                        "Detail",
+                        "BUY · PAIR",
+                        Some(BuildRole::Key),
+                        false,
+                        Some('S'),
+                        130,
+                    ),
+                    ("Pass", "BUY → PASS", Some(BuildRole::Key), true, None, 90),
+                    (
+                        "Duos",
+                        "BUY → PASS",
+                        Some(BuildRole::Support),
+                        false,
+                        Some('A'),
+                        90,
+                    ),
+                ] {
+                    let mut sample = Surface::new(limit, 160);
+                    let lines = if grade.is_some() {
+                        vec![
+                            ("Now 4/6 S".to_string(), LIGHT),
+                            ("Later Ally core".to_string(), HUD_LILAC),
+                        ]
+                    } else {
+                        vec![]
+                    };
+                    let height =
+                        sample.card_marker(label, MINT, (!focus).then_some(2), grade, role, &lines);
+                    ensure!(sample.width <= limit && height <= 160, "Oversized marker");
+                    if matches!(file, "Buy" | "Narrow" | "Dual" | "Pick" | "KeyOnly") {
+                        ensure!(height == 30, "Expected a single row for {file}");
+                    }
+                    ui.badges[0].show(&sample, rect.left, rect.top, height);
+                    fs::copy(
+                        folder.join("Card marker.png"),
+                        folder.join(format!("{file}.png")),
+                    )?;
+                }
                 ui.browser.toggle(3, ui.index, &v.tabs[3]);
                 ui.paint(&v, &rect, true);
                 ui.toggle_pin(&v, cat, folder)?;
