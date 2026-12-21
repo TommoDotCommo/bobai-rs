@@ -70,6 +70,7 @@ const EDGE: u32 = 0x553939;
 struct Surface {
     dc: HDC,
     bmp: HBITMAP,
+    marker_bits: Option<(*mut u32, usize)>,
     old: HGDIOBJ,
     width: i32,
     art_bounds: std::cell::RefCell<Vec<(RECT, u32)>>,
@@ -94,6 +95,7 @@ impl Surface {
         let s = Self {
             dc,
             bmp,
+            marker_bits: None,
             old,
             width: w,
             art_bounds: Default::default(),
@@ -445,7 +447,11 @@ impl Window {
             BlendOp: 0,
             BlendFlags: 0,
             SourceConstantAlpha: 248,
-            AlphaFormat: 0,
+            AlphaFormat: if s.marker_bits.is_some() {
+                AC_SRC_ALPHA as u8
+            } else {
+                0
+            },
         };
         let ok = UpdateLayeredWindow(
             self.0,
@@ -462,12 +468,8 @@ impl Window {
             eprintln!("Layered window error {}", GetLastError());
             return;
         }
-        if self.2.get() != (s.width, h) {
-            let r = if self.1 == "Card marker" {
-                (h / 2).min(14)
-            } else {
-                13
-            };
+        if s.marker_bits.is_none() && self.2.get() != (s.width, h) {
+            let r = 13;
             let bottom = matches!(self.1, "Advice" | "Panel");
             let top = self.1 == "BobAI Rust" || self.1 == "BobAI Tracker" && h > NAV;
             let region = CreateRoundRectRgn(
@@ -500,24 +502,36 @@ impl Window {
                     | "Preview"
                     | "Last board"
             ) {
-                let clip = CreateRectRgn(0, 0, 0, 0);
-                let clipped = GetWindowRgn(self.0, clip) != 0;
-                let mut pixels = image::RgbaImage::new(s.width as u32, h as u32);
-                for (i, j, p) in pixels.enumerate_pixels_mut() {
-                    if clipped
-                        && (i < 14 || i + 14 >= s.width as u32)
-                        && (j < 14 || j + 14 >= h as u32)
-                        && PtInRegion(clip, i as i32, j as i32) == 0
-                    {
-                        continue;
+                if let Some((bits, stride)) = s.marker_bits {
+                    let pixels = image::RgbaImage::from_fn(s.width as u32, h as u32, |x, y| {
+                        let [b, g, r, a] =
+                            (*bits.add(y as usize * stride + x as usize)).to_le_bytes();
+                        let straight = |v: u8| ((v as u16 * 255) / a.max(1) as u16).min(255) as u8;
+                        image::Rgba([straight(r), straight(g), straight(b), a])
+                    });
+                    pixels
+                        .save(PathBuf::from(folder).join(format!("{name}.png")))
+                        .expect("write marker");
+                } else {
+                    let clip = CreateRectRgn(0, 0, 0, 0);
+                    let clipped = GetWindowRgn(self.0, clip) != 0;
+                    let mut pixels = image::RgbaImage::new(s.width as u32, h as u32);
+                    for (i, j, p) in pixels.enumerate_pixels_mut() {
+                        if clipped
+                            && (i < 14 || i + 14 >= s.width as u32)
+                            && (j < 14 || j + 14 >= h as u32)
+                            && PtInRegion(clip, i as i32, j as i32) == 0
+                        {
+                            continue;
+                        }
+                        let c = GetPixel(s.dc, i as i32, j as i32);
+                        *p = image::Rgba([c as u8, (c >> 8) as u8, (c >> 16) as u8, 255]);
                     }
-                    let c = GetPixel(s.dc, i as i32, j as i32);
-                    *p = image::Rgba([c as u8, (c >> 8) as u8, (c >> 16) as u8, 255]);
+                    DeleteObject(clip);
+                    pixels
+                        .save(PathBuf::from(folder).join(format!("{name}.png")))
+                        .expect("write preview");
                 }
-                DeleteObject(clip);
-                pixels
-                    .save(PathBuf::from(folder).join(format!("{name}.png")))
-                    .expect("write preview");
             }
         }
         ShowWindow(self.0, SW_SHOWNOACTIVATE);
@@ -1050,9 +1064,9 @@ impl Ui {
                 self.pin_guide.is_some(),
                 (available
                     - if v.in_combat {
-                        (py + 18).min(available - 90)
+                        (py + 18).min(available - 150)
                     } else {
-                        130
+                        130.min(available - 150)
                     })
                 .clamp(78, 395),
             )
@@ -1177,7 +1191,7 @@ impl Ui {
                             yy += panel.text(16, yy, 320, 17, HUD_LILAC, true, reason) + 6;
                             yy += panel.text(16, yy, 320, 16, DIM, false, tactic) + 6;
                             if page.rows.iter().any(|r| r.target.is_some()) {
-                                panel.text(16, yy, 320, 14, GOLD, true, "CARDS TO LOOK FOR");
+                                panel.text(16, yy, 320, 14, GOLD, true, "FULL BUILD");
                                 yy += 23;
                             }
                         } else {
@@ -1213,10 +1227,12 @@ impl Ui {
                                 .text(370, 0, title_w, 17, LIGHT, true, title)
                                 .max(if stat.is_empty() { 0 } else { 25 });
                             let detail = if let Some((tier, key, loc, _)) = &item.target {
-                                let mut text = format!(
-                                    "T{tier}   ·   {}",
-                                    if *key { "★ Key card" } else { "Support" }
-                                );
+                                let role = if *key { "★ Key card" } else { "Support" };
+                                let mut text = if *tier > 0 {
+                                    format!("T{tier}   ·   {role}")
+                                } else {
+                                    role.into()
+                                };
                                 let suffix = if loc.is_empty() { &locations } else { loc };
                                 if !suffix.is_empty() {
                                     text += &format!("   ·   {suffix}");
@@ -1437,7 +1453,7 @@ impl Ui {
                 MINT
             };
             let limit = ((step * scale).floor() as i32 - 6).clamp(54, 180);
-            let mut b = Surface::new(limit, 160);
+            let mut b = Surface::marker(limit);
             let mut lines = Vec::new();
             if !note.is_empty() {
                 lines.push((note.to_owned(), LIGHT));
@@ -2304,6 +2320,11 @@ unsafe fn preview(
                     .position(|p| p.title == b.name)
                     .context("Missing build page")?;
                 let s = v.build_state.as_mut().context("No shop")?;
+                if let Some(card) = s.board.first_mut()
+                    && b.engines.len() > 1
+                {
+                    card.name = b.engines[1].clone();
+                }
                 for (i, name) in [&b.engines[0], &b.support[0]].into_iter().enumerate() {
                     s.shop[i].name = name.clone();
                     s.shop[i].card_type = "MINION".into();
@@ -2354,7 +2375,7 @@ unsafe fn preview(
                         90,
                     ),
                 ] {
-                    let mut sample = Surface::new(limit, 160);
+                    let mut sample = Surface::marker(limit);
                     let lines = if grade.is_some() {
                         vec![
                             ("Now 4/6 S".to_string(), LIGHT),
@@ -2374,6 +2395,32 @@ unsafe fn preview(
                         folder.join("Card marker.png"),
                         folder.join(format!("{file}.png")),
                     )?;
+                }
+                let state = v.build_state.as_deref().unwrap();
+                for build in &cat.builds {
+                    let page = pinned_guide(state, cat, build);
+                    let n = build.engines.len() + build.support.len();
+                    for space in [110, 220, 395] {
+                        let surface = Surface::new(378, 400);
+                        let (height, hits) =
+                            surface.guide(&page, &mut ui.images, true, false, true, space);
+                        ensure!(
+                            height <= space
+                                && hits.len() == n
+                                && hits
+                                    .iter()
+                                    .all(|(r, _)| r.bottom <= height && r.right <= 378),
+                            "Build layout failed for {} at {space}",
+                            build.name
+                        );
+                        if n == 8 && space == 395 {
+                            ui.pinned.show(&surface, rect.left, rect.top, height);
+                            fs::copy(
+                                folder.join("Live build.png"),
+                                folder.join(format!("Roster-{n}.png")),
+                            )?;
+                        }
+                    }
                 }
                 ui.browser.toggle(3, ui.index, &v.tabs[3]);
                 ui.paint(&v, &rect, true);

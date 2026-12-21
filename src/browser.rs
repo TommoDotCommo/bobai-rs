@@ -286,111 +286,159 @@ impl Surface {
         let Some(lead) = page.rows.first() else {
             return (0, hits);
         };
-        let label = if pinned {
-            "Pinned build"
-        } else if combat {
+        let mut targets: Vec<_> = page
+            .rows
+            .iter()
+            .filter_map(|r| r.target.as_ref().map(|t| (r, t)))
+            .collect();
+        // Keep cards in place across refreshes, even as shop locations change.
+        targets.sort_by_key(|(row, (tier, key, _, _))| (!key, *tier, &row.name));
+        let n = targets.len() as i32;
+        let rows = (n + 1) / 2;
+        let flexible = !pinned && matches!(lead.progress, Some((0, _)));
+        let label = if combat {
             "Last shop"
-        } else if !pinned && matches!(lead.progress, Some((0, _))) {
-            "Possible build"
+        } else if pinned {
+            "Pinned build"
+        } else if flexible {
+            "Stay flexible"
         } else {
             "Live build"
         };
-        let name_h = self.text(400, 0, 247, 19, LIGHT, true, &lead.name).max(35);
-        let mut y = name_h + 10;
-        self.wash(0, y, 0x482931, TEAL);
-        let h = self.text(400, 0, 247, 19, LIGHT, true, &lead.name);
-        self.text(12, (y - h) / 2, 247, 19, LIGHT, true, &lead.name);
-        self.center(259, 3, 112, 14, MINT, label);
-        if let Some((n, total)) = lead.progress
-            && total > 0
-        {
-            self.center(259, 20, 112, 15, GOLD, &format!("{n} / {total} key"));
+        self.wash(0, 44, 0x482931, TEAL);
+        self.line(12, 8, 244, 19, LIGHT, &lead.name);
+        self.center(256, 2, 116, 14, if flexible { GOLD } else { MINT }, label);
+        if let Some((keys, total)) = lead.progress {
+            self.center(256, 20, 116, 14, GOLD, &format!("{keys} / {total} key"));
         }
-        y += 4;
-        let (reason, tactic) = lead.detail.split_once('\n').unwrap_or(("", &lead.detail));
-        if !reason.is_empty() {
-            let height = self.text(400, 0, 346, 16, HUD_LILAC, true, reason);
-            if y + height + 6 <= available {
-                y += self.text(16, y, 346, 16, HUD_LILAC, true, reason) + 2;
-            } else if !pinned && matches!(lead.progress, Some((0, _))) {
-                self.fill(259, 1, 112, 19, TEAL);
-                self.center(259, 2, 112, 14, GOLD, "Stay flexible");
+        let mut y = 49;
+        let (_, tactic) = lead.detail.split_once('\n').unwrap_or(("", &lead.detail));
+        let hint = self.text(400, 0, 352, 15, DIM, false, tactic);
+        if y + hint + rows * 62 + 9 <= available {
+            y += self.text(13, y, 352, 15, DIM, false, tactic) + 5;
+        }
+        if n > 0 && available - y < rows * 42 {
+            // Short windows still retain a hover target for every card.
+            let w = 366 / n;
+            let h = (available - y - 3).clamp(20, 78);
+            for (i, (row, (_, key, _, live))) in targets.iter().enumerate() {
+                let x = 6 + i as i32 * w;
+                self.round(x, y, w - 3, h, 6, if *live { TEAL } else { TILE });
+                let color = if *key { GOLD } else { HUD_SKY };
+                if !show_art || h < 42 || !self.art(images, &row.art, x + 2, y + 1, w - 7, h - 5) {
+                    self.center(x, y + (h - 19) / 2, w - 3, 14, color, &row.name);
+                }
+                self.fill(x + 5, y + h - 3, w - 13, 2, color);
+                hits.push((
+                    RECT {
+                        left: x,
+                        top: y,
+                        right: x + w - 3,
+                        bottom: y + h,
+                    },
+                    row.art.clone(),
+                ));
             }
+            return (y + h + 3, hits);
         }
-        let h = self.text(400, 0, 346, 16, DIM, false, tactic);
-        let targets: Vec<_> = page
-            .rows
-            .iter()
-            .filter(|r| r.target.is_some())
-            .take(3)
-            .collect();
-        if y + h + if targets.is_empty() { 10 } else { 100 } <= available {
-            y += self.text(16, y, 346, 16, DIM, false, tactic) + 4;
-        }
-        let available_rows = available - y - 4;
-        let tile_h = if available_rows >= 126 { 40 } else { 30 };
-        for row in &targets {
-            let (tier, key, loc, live) = row.target.as_ref().unwrap();
-            if y + tile_h + 2 > available {
-                break;
+        let stride = ((available - y - 3) / rows.max(1)).clamp(40, 64);
+        for (i, (row, (tier, key, loc, live))) in targets.iter().enumerate() {
+            let x = 8 + (i as i32 % 2) * 183;
+            let top = y + i as i32 / 2 * stride;
+            let h = stride - 4;
+            let board = loc.starts_with("Board");
+            let unavailable = loc.starts_with("Out");
+            let tone = if *key { GOLD } else { HUD_SKY };
+            self.round(
+                x,
+                top,
+                179,
+                h,
+                8,
+                if *live {
+                    TEAL
+                } else if board {
+                    0x403029
+                } else {
+                    TILE
+                },
+            );
+            let art = show_art
+                && h >= 54
+                && !row.art.is_empty()
+                && self.art(images, &row.art, x + 4, top + (h - 48) / 2, 34, 48);
+            let left = x + if art { 41 } else { 7 };
+            let w = x + 175 - left;
+            let title_h = self.text(400, 0, w, 14, LIGHT, true, &row.name);
+            let color = if unavailable {
+                DIM
+            } else if *live {
+                MINT
+            } else {
+                LIGHT
+            };
+            let lines = if title_h <= h - 19 { title_h } else { 18 };
+            let ty = top + (h - lines - 18) / 2;
+            if lines > 19 {
+                self.text(left, ty, w, 14, color, true, &row.name);
+            } else {
+                self.line(left, ty, w, 14, color, &row.name);
             }
             let loc = loc
                 .replace("In your tier range", "Available")
-                .replace("Upgrade 1 more tier", "Tier up +1")
+                .replace("Upgrade 1 more tier", "Tier +1")
                 .replace(" more tiers", "")
-                .replace("Upgrade ", "Tier up +");
-            self.round(8, y, 362, tile_h, 8, if *live { TEAL } else { TILE });
-            let art =
-                show_art && tile_h >= 40 && self.art(images, &row.art, 12, y + 1, 31, tile_h - 2);
-            let x = if art { 48 } else { 14 };
-            let color = if *key { GOLD } else { HUD_SKY };
-            if tile_h >= 40 {
-                self.line(
-                    x,
-                    y + (tile_h - 40) / 2,
-                    315,
-                    16,
-                    if *live { MINT } else { LIGHT },
-                    &row.name,
-                );
-                self.line(
-                    x,
-                    y + (tile_h - 40) / 2 + 21,
-                    117,
-                    14,
-                    color,
-                    &format!("T{tier}  ·  {}", if *key { "★ Key" } else { "Support" }),
-                );
-                self.line(
-                    x + 120,
-                    y + (tile_h - 40) / 2 + 21,
-                    196,
-                    14,
-                    if *live { MINT } else { DIM },
-                    &loc,
-                );
+                .replace("Upgrade ", "Tier +");
+            let symbol = if *key { "★" } else { "◆" };
+            let tag = if *tier > 0 {
+                format!("{symbol} T{tier}")
             } else {
-                self.line(x, y + 4, 36, 15, color, &format!("T{tier}"));
-                self.line(x + 33, y + 4, 203, 15, LIGHT, &row.name);
-                self.center(252, y + 5, 114, 14, if *live { MINT } else { DIM }, &loc);
-            }
+                symbol.into()
+            };
+            self.line(left, ty + lines, 41, 13, tone, &tag);
+            self.line(
+                left + 42,
+                ty + lines,
+                w - 42,
+                13,
+                if *live || board { MINT } else { DIM },
+                &loc,
+            );
             hits.push((
                 RECT {
-                    left: 8,
-                    top: y,
-                    right: 370,
-                    bottom: y + tile_h,
+                    left: x,
+                    top,
+                    right: x + 179,
+                    bottom: top + h,
                 },
                 row.art.clone(),
             ));
-            y += tile_h + 2;
         }
-        y += 3;
-        if let Some(rate) = page.rows.last().filter(|r| r.name.starts_with('~'))
-            && y + 35 <= available
+        y += rows * stride + 2;
+        let rate = page.rows.last().filter(|r| r.name.starts_with('~'));
+        if n % 2 == 1 {
+            let top = y - stride - 2;
+            let mid = top + (stride - 4) / 2;
+            self.round(191, top, 179, stride - 4, 8, 0x30211c);
+            if let Some((odds, cost)) = rate.and_then(|r| r.name.split_once(" per refresh ")) {
+                self.center(191, mid - 19, 179, 15, MINT, &format!("{odds} per refresh"));
+                self.center(
+                    191,
+                    mid,
+                    179,
+                    13,
+                    DIM,
+                    &format!("Refresh cost  {}", cost.trim_matches(['(', ')'])),
+                );
+            } else {
+                self.center(191, mid - 18, 179, 13, GOLD, "★  Key card");
+                self.center(191, mid, 179, 13, HUD_SKY, "◆  Support");
+            }
+        } else if let Some(rate) = rate
+            && y + 24 <= available
         {
-            self.line(16, y + 3, 346, 16, MINT, &rate.name);
-            y += 28;
+            self.line(14, y, 350, 14, MINT, &rate.name);
+            y += 24;
         }
         (y, hits)
     }

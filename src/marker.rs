@@ -1,7 +1,120 @@
 //! Compact card markers. The allocated surface is one slot wide at most.
 use super::*;
 
+// Render small type and curves at 3x, then resolve into the top-left of the
+// same DIB. GDI draws opaque colours, so reserve pure black for transparent samples.
+const SCALE: i32 = 3;
+const HEIGHT: i32 = 160;
 impl Surface {
+    pub(super) unsafe fn marker(limit: i32) -> Self {
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        let header = &mut info.bmiHeader;
+        header.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        header.biWidth = limit * SCALE;
+        header.biHeight = -HEIGHT * SCALE;
+        header.biPlanes = 1;
+        header.biBitCount = 32;
+        let dc = CreateCompatibleDC(null_mut());
+        let mut bits = null_mut();
+        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        assert!(!bmp.is_null() && !bits.is_null());
+        // Initialise the entire stride, including padding outside the measured label.
+        bits.cast::<u32>()
+            .write_bytes(0, (limit * HEIGHT * SCALE * SCALE) as usize);
+        let old = SelectObject(dc, bmp);
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetMapMode(dc, MM_ANISOTROPIC);
+        SetWindowExtEx(dc, 1, 1, null_mut());
+        SetViewportExtEx(dc, SCALE, SCALE, null_mut());
+        Self {
+            dc,
+            bmp,
+            old,
+            width: limit,
+            marker_bits: Some((bits.cast(), info.bmiHeader.biWidth as usize)),
+            art_bounds: Default::default(),
+        }
+    }
+
+    unsafe fn resolve_marker(&self, h: i32) {
+        let (ptr, stride) = self.marker_bits.unwrap();
+        assert!((1..=HEIGHT).contains(&h) && self.width * SCALE <= stride as i32);
+        GdiFlush();
+        SetMapMode(self.dc, MM_TEXT);
+        // Each output precedes the next unread source block. UpdateLayeredWindow
+        // expects premultiplied BGRA, so zero samples already have the right weight.
+        let pixels = std::slice::from_raw_parts_mut(ptr, stride * (h * SCALE) as usize);
+        for y in 0..h as usize {
+            for x in 0..self.width as usize {
+                let mut sums = [0u16; 4];
+                for dy in 0..SCALE as usize {
+                    let i = (y * SCALE as usize + dy) * stride + x * SCALE as usize;
+                    for &p in &pixels[i..i + SCALE as usize] {
+                        let [b, g, r, _] = p.to_le_bytes();
+                        sums[0] += b as u16;
+                        sums[1] += g as u16;
+                        sums[2] += r as u16;
+                        if p & 0xffffff != 0 {
+                            sums[3] += 255;
+                        }
+                    }
+                }
+                pixels[y * stride + x] = u32::from_le_bytes(sums.map(|v| ((v + 4) / 9) as u8));
+            }
+        }
+    }
+
+    unsafe fn emblem(&self, x: i32, y: i32, key: bool) {
+        let points: &[(i32, i32)] = if key {
+            &[
+                (0, -8),
+                (2, -3),
+                (8, -2),
+                (4, 2),
+                (5, 7),
+                (0, 4),
+                (-5, 7),
+                (-4, 2),
+                (-8, -2),
+                (-2, -3),
+            ]
+        } else {
+            &[(0, -8), (7, 0), (0, 8), (-7, 0)]
+        };
+        let palette = if key {
+            [0xb5f6ff, 0x5dd7ff, 0x3096f4, 0x61c7ff]
+        } else {
+            [0xffeecc, 0xffbe77, 0xf48653, 0xffcf96]
+        };
+        let old_pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
+        for (i, &(a, b)) in points.iter().enumerate() {
+            let (c, d) = points[(i + 1) % points.len()];
+            let face = [
+                POINT { x, y },
+                POINT { x: x + a, y: y + b },
+                POINT { x: x + c, y: y + d },
+            ];
+            let brush = CreateSolidBrush(palette[i % 4]);
+            let old = SelectObject(self.dc, brush);
+            Polygon(self.dc, face.as_ptr(), 3);
+            SelectObject(self.dc, old);
+            DeleteObject(brush);
+        }
+        SelectObject(self.dc, old_pen);
+    }
+
+    unsafe fn role_label(&self, x: i32, y: i32, w: i32, key: bool, tone: u32) {
+        let title = if key { "Key" } else { "Support" };
+        let tw = self.marker_width(title, 14);
+        if w >= tw + 24 {
+            let start = x + (w - tw - 21) / 2;
+            self.emblem(start + 8, y + 10, key);
+            self.center(start + 19, y, tw + 4, 14, tone, title);
+        } else {
+            self.emblem(x + w / 2, y + 10, key);
+        }
+    }
+
     unsafe fn marker_width(&self, text: &str, size: i32) -> i32 {
         self.draw_text(
             0,
@@ -25,10 +138,11 @@ impl Surface {
         lines: &[(String, u32)],
     ) -> i32 {
         let limit = self.width;
-        let (symbol, name, tone) = match role {
-            Some(BuildRole::Key) => ("★", "★ Key", GOLD),
-            Some(BuildRole::Support) => ("◆", "◆ Support", HUD_SKY),
-            None => ("", "", color),
+        let key = role == Some(BuildRole::Key);
+        let (name, tone) = if key {
+            ("Key", GOLD)
+        } else {
+            ("Support", HUD_SKY)
         };
         let action = match label {
             "BUY" => "Buy",
@@ -52,15 +166,15 @@ impl Surface {
         let mut action_w = if action.is_empty() {
             0
         } else {
-            self.marker_width(action, font) + 18
+            self.marker_width(action, font) + 19
         };
         if fixed + action_w + 6 > limit && action_w > 0 {
             font = 13;
             action_w = self.marker_width(action, font) + 12;
         }
-        let mut role_text = name;
+
         let mut role_w = if role.is_some() {
-            self.marker_width(name, 14) + 14
+            self.marker_width(name, 14) + 33
         } else {
             0
         };
@@ -68,7 +182,6 @@ impl Surface {
         let split = fixed > 0 && action_w + fixed + 6 > limit;
         let solo = action_w + fixed == 0;
         if role_w > 0 && (if split { fixed } else { fixed + action_w }) + role_w + 6 > limit {
-            role_text = symbol;
             role_w = 24;
         }
         let wrap_role = !split && role_w > 0 && fixed + action_w + role_w + 6 > limit && !solo;
@@ -80,7 +193,7 @@ impl Surface {
         } + 6)
             .max(44);
         if wrap_role {
-            width = width.max(self.marker_width(name, 14) + 18);
+            width = width.max(self.marker_width(name, 14) + 33);
         }
         for (line, _) in lines {
             width = width.max(self.marker_width(line, 13) + 20);
@@ -110,23 +223,44 @@ impl Surface {
             } else {
                 line_heights.iter().sum::<i32>() + 7
             };
-        let edge = if role.is_some() { tone } else { color };
-        self.fill(0, 0, w, h, BG);
-        self.round(1, 1, w - 2, h - 2, 13, edge);
-        self.round(2, 2, w - 4, h - 4, 12, BG);
+
+        self.round(0, 0, w - 1, h - 1, 9, 0x120b0a);
+        let (edge, shade) = match role {
+            Some(BuildRole::Key) => (0x476480, 0x253347),
+            Some(BuildRole::Support) => (0x986442, 0x492f1b),
+            None if color == MINT => (0x716736, 0x353920),
+            _ => (0x584638, 0x362420),
+        };
+        self.round(1, 1, w - 3, h - 3, 8, edge);
+        let region = CreateRoundRectRgn(
+            2 * SCALE,
+            2 * SCALE,
+            (w - 2) * SCALE + 1,
+            (h - 2) * SCALE + 1,
+            14 * SCALE,
+            14 * SCALE,
+        );
+        SelectClipRgn(self.dc, region);
+        DeleteObject(region);
+        self.wash(0, h, 0x251711, shade);
+        SelectClipRgn(self.dc, null_mut());
+        if role.is_some() && action_w > 0 && inline > 0 && !split {
+            self.fill(x + slot_w + action_w + grade_w - 1, 8, 1, 14, 0x57473f);
+        }
         if let Some(n) = slot {
-            self.center(x, meta_y, slot_w, 14, DIM, &n.to_string());
+            self.round(x + 2, meta_y + 1, 17, 17, 5, 0x46352d);
+            self.center(x, meta_y, slot_w, 13, LIGHT, &n.to_string());
             x += slot_w;
         }
         if action_w > 0 {
             let left = if split { (w - action_w) / 2 } else { x };
-            self.round(left, 4, action_w, 22, 11, color);
+
             self.center(
                 left,
                 if font == 16 { 4 } else { 5 },
                 action_w,
                 font,
-                BG,
+                if color == MINT { 0xd7ff9d } else { color },
                 action,
             );
             if !split {
@@ -145,20 +279,9 @@ impl Surface {
             x += grade_w;
         }
         if wrap_role {
-            self.center(
-                3,
-                26,
-                w - 6,
-                14,
-                tone,
-                if self.marker_width(name, 14) > w - 8 {
-                    symbol
-                } else {
-                    name
-                },
-            );
+            self.role_label(3, 26, w - 6, key, tone);
         } else if role.is_some() {
-            self.center(x, meta_y, inline, 14, tone, role_text);
+            self.role_label(x, meta_y, inline, key, tone);
         }
         let mut y = if wrap_role || split { 50 } else { 30 };
         if !lines.is_empty() {
@@ -181,6 +304,7 @@ impl Surface {
                 y += height;
             }
         }
+        self.resolve_marker(h);
         h
     }
 }

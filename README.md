@@ -6,6 +6,12 @@ A standalone Battlegrounds advisor for Solo and Duos. It reads Hearthstone Power
 
 Download a Windows x64 ZIP from [Releases](https://github.com/TommoDotCommo/bobai-rs/releases). Extract both executables to the same folder and read START-HERE.md. Close both the tray process and Control Centre before replacing binaries between games.
 
+## Full build guide in v0.41
+
+The right-hand guide keeps all key and support cards in view, including cards already on your board. Gold stars mark key cards and blue diamonds mark support. Hover over a tile to inspect its card. In short windows, the guide switches to a compact strip. The Builds tab lists the full roster with locations and flags cards outside the current lobby or pool.
+
+The shop and Discover markers use a single shaded badge. In narrow slots the star or diamond stands in for the role name.
+
 ## Pinned builds in v0.40
 
 Open Builds → Browse, choose a guide and click Pin, or use Strategy → Pin to overlay in the Control Centre. The right-hand guide tracks missing key cards and shows where to find matching cards. The pin stays across games and restarts until you switch builds or click Unpin.

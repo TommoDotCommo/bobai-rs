@@ -537,6 +537,10 @@ pub fn library(cat: &Catalog) -> [Vec<Page>; 6] {
                 );
                 entry.target = Some((d.tier, key, String::new(), false));
                 rows.push(entry);
+            } else {
+                let mut entry = row(name, "Outside pool", "");
+                entry.target = Some((0, b.engines.contains(name), "Outside pool".into(), false));
+                rows.push(entry);
             }
         }
         rows.push(row("How to play", &b.tactic, ""));
@@ -1846,12 +1850,13 @@ fn build_guide(s: &State, cat: &Catalog, build: Option<&Build>, pinned: bool) ->
             .engines
             .iter()
             .chain(&b.support)
-            .filter(|n| !owned(n))
-            .filter_map(|name| {
+            .map(|name| {
                 let d = cat
                     .cards
                     .values()
-                    .find(|d| d.is_pool_minion && &d.name == name)?;
+                    .find(|d| d.is_pool_minion && &d.name == name);
+                let tier = d.map_or(0, |d| d.tier);
+                let board = s.board.iter().find(|c| &c.name == name);
                 let held = s
                     .hand
                     .iter()
@@ -1859,19 +1864,9 @@ fn build_guide(s: &State, cat: &Catalog, build: Option<&Build>, pinned: bool) ->
                     .min_by_key(|c| !c.safe_to_play());
                 let shop = s.shop.iter().find(|c| &c.name == name);
                 let offer = s.choices.iter().find(|c| &c.name == name);
-                if held.is_none()
-                    && offer.is_none()
-                    && shop.is_none()
-                    && !s.available_tribes.is_empty()
-                    && !d.tribes.is_empty()
-                    && !d
-                        .tribes
-                        .iter()
-                        .any(|t| t == "ALL" || s.available_tribes.contains(t))
-                {
-                    return None;
-                }
-                let (rank, loc) = if let Some(c) = offer {
+                let (rank, loc) = if let Some(c) = board {
+                    (4, format!("Board {}", c.zone_position))
+                } else if let Some(c) = offer {
                     (0, format!("Offer {}", c.zone_position))
                 } else if let Some(c) = held.filter(|c| c.safe_to_play()) {
                     (0, format!("Hand {}", c.zone_position))
@@ -1884,13 +1879,25 @@ fn build_guide(s: &State, cat: &Catalog, build: Option<&Build>, pinned: bool) ->
                         "Hold"
                     };
                     (2, format!("{label} · H{}", c.zone_position))
-                } else if d.tier > s.tavern_tier {
+                } else if d.is_none() {
+                    (5, "Outside pool".into())
+                } else if !s.available_tribes.is_empty()
+                    && d.is_some_and(|d| {
+                        !d.tribes.is_empty()
+                            && !d
+                                .tribes
+                                .iter()
+                                .any(|t| t == "ALL" || s.available_tribes.contains(t))
+                    })
+                {
+                    (5, "Out of lobby".into())
+                } else if tier > s.tavern_tier {
                     (
                         3,
                         format!(
                             "Upgrade {} more {}",
-                            d.tier - s.tavern_tier,
-                            if d.tier - s.tavern_tier == 1 {
+                            tier - s.tavern_tier,
+                            if tier - s.tavern_tier == 1 {
                                 "tier"
                             } else {
                                 "tiers"
@@ -1907,11 +1914,15 @@ fn build_guide(s: &State, cat: &Catalog, build: Option<&Build>, pinned: bool) ->
                 };
                 let mut item = row(
                     name,
-                    format!("{role} · Tier {} · {loc}", d.tier),
-                    &d.card_id,
+                    if tier > 0 {
+                        format!("{role} · Tier {tier} · {loc}")
+                    } else {
+                        format!("{role} · {loc}")
+                    },
+                    d.map_or("", |d| d.card_id.as_str()),
                 );
-                item.target = Some((d.tier, role == "Core", loc, rank < 2));
-                Some(((rank, role, d.tier), item))
+                item.target = Some((tier, role == "Core", loc, rank < 2));
+                ((rank, role, tier), item)
             })
             .collect();
         if pinned {
@@ -1919,7 +1930,7 @@ fn build_guide(s: &State, cat: &Catalog, build: Option<&Build>, pinned: bool) ->
         } else {
             goals.sort_by_key(|x| x.0);
         }
-        rows.extend(goals.into_iter().take(3).map(|x| x.1));
+        rows.extend(goals.into_iter().map(|x| x.1));
         if s.phase != "pick"
             && let Some((hits, chance)) = roll_odds(s, cat, b)
         {
@@ -2220,6 +2231,39 @@ mod tests {
         assert_eq!(build_locations(&s, "Driver"), "Board 2 · Board 3");
     }
     #[test]
+    fn pinned_roster_keeps_every_card_after_buying_and_playing() {
+        let mut cat = pin_catalog();
+        cat.builds[0]
+            .support
+            .extend(["One", "Two", "Three", "Four", "Five", "Six"].map(String::from));
+        let b = &cat.builds[0];
+        let s = State {
+            board: vec![shop_card("Driver", 1)],
+            hand: vec![shop_card("Helper", 2)],
+            ..Default::default()
+        };
+        let page = pinned_guide(&s, &cat, b);
+        for name in b.engines.iter().chain(&b.support) {
+            assert_eq!(
+                page.rows
+                    .iter()
+                    .filter(|r| &r.name == name && r.target.is_some())
+                    .count(),
+                1
+            );
+        }
+        assert!(
+            page.rows
+                .iter()
+                .any(|r| r.name == "Driver" && r.detail.contains("Board 1"))
+        );
+        assert!(
+            page.rows
+                .iter()
+                .any(|r| r.name == "Helper" && r.detail.contains("Hand 2"))
+        );
+    }
+    #[test]
     fn build_targets_prioritize_visible_cards() {
         let mut cat = Catalog::default();
         cat.builds.push(Build {
@@ -2256,7 +2300,9 @@ mod tests {
         };
         let page = dashboard(&s, &cat);
         assert_eq!(page.rows[0].progress, Some((1, 2)));
-        assert_eq!(page.rows.len(), 3);
+        assert_eq!(page.rows.len(), 5);
+        assert_eq!(page.rows[3].target.as_ref().unwrap().2, "Board 1");
+        assert_eq!(page.rows[4].target.as_ref().unwrap().2, "Outside pool");
         assert_eq!(page.rows[1].art, "C");
         assert!(page.rows[1].detail.contains("Shop 1 · 3g"));
         assert!(page.rows[2].detail.contains("Upgrade 2 more tiers"));
@@ -2277,7 +2323,11 @@ mod tests {
         assert!(page.rows[0].detail.contains("1 key card in hand"));
         assert_eq!(page.rows[1].art, "B");
         assert!(page.rows[1].detail.contains("Hand 1"));
-        assert!(!page.rows.iter().any(|r| r.art == "A"));
+        assert!(
+            page.rows
+                .iter()
+                .any(|r| r.art == "A" && r.detail.contains("Out of lobby"))
+        );
     }
     #[test]
     fn last_board_keeps_order_and_combat_stats() {
