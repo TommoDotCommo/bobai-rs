@@ -79,18 +79,123 @@ pub struct Results {
 }
 pub fn analyze(w: &Wave, cat: &Catalog, hits: &[&Attack]) -> Option<Results> {
     let mut result = Results::default();
+    let mut best_stats = 0;
     for i in 0..SAMPLES {
         let sim = combat::example_fight(w, cat, i)?;
         let k = OUTCOMES.iter().position(|&o| o == sim.outcome)?;
         result.counts[k] += 1;
         result.first[k].get_or_insert(i);
         let n = prefix(&sim, hits);
-        if n > result.matched {
+        let stats = if n >= result.matched && n > 0 {
+            stat_difference(&sim, hits).map_or(n, |(i, _)| i)
+        } else {
+            0
+        };
+        if (n, stats) > (result.matched, best_stats) {
+            best_stats = stats;
             result.matched = n;
             result.best = i;
         }
     }
     Some(result)
+}
+
+/// Conditional replay only. Never feed future cards or attack observations
+/// back into the recording, the validation score, or a live recommendation.
+pub fn scenario(t: &crate::coach::Tape, w: &Wave, hits: &[&Attack]) -> Option<(Wave, String)> {
+    combat::wave_issue(w)?;
+    let turn = w.left.turn;
+    let mut alt = w.clone();
+    let mut notes = Vec::new();
+    for (friendly, b) in [(true, &mut alt.left), (false, &mut alt.right)] {
+        let observed = hits
+            .iter()
+            .map(|h| {
+                if h.friendly == friendly {
+                    h.attacker.as_str()
+                } else {
+                    h.defender.as_str()
+                }
+            })
+            .collect::<Vec<_>>();
+        if !b
+            .board
+            .iter()
+            .any(|c| c.name == "Ancestral Automaton" || c.automaton_count.is_some())
+            && b.board.iter().any(|c| {
+                c.combat.assemblers != [0, 0]
+                    || matches!(c.name.as_str(), "Auto Assembler" | "Prototype Builder")
+            })
+            && let Some(desc) = observed
+                .iter()
+                .find(|s| recorded(s) == Some("Ancestral Automaton"))
+            && let Some((_, body)) = desc.split_once(" · ")
+            && (body == "Ancestral Automaton 3/4"
+                || body.starts_with("Ancestral Automaton 3/4 ") && !body.contains('★')
+                || body.starts_with("Ancestral Automaton 6/8 ★"))
+        {
+            for c in &mut b.board {
+                if c.combat.assemblers != [0, 0]
+                    || matches!(c.name.as_str(), "Auto Assembler" | "Prototype Builder")
+                {
+                    c.automaton_count = Some(0);
+                }
+            }
+            notes.push(format!(
+                "{} · assume zero prior Automatons based on {body}",
+                b.hero
+            ));
+        }
+        let fest = |c: &&crate::model::Card| {
+            matches!(c.name.as_str(), "Timewarped Festergut" | "Festergut")
+        };
+        if !friendly
+            || !w.ours
+            || b.board.iter().filter(fest).count() != 1
+            || b.board.iter().any(|c| {
+                matches!(c.name.as_str(), "Monstrous Macaw" | "Titus Rivendare")
+                    || (fest(&c) && (c.golden || c.reborn))
+            })
+        {
+            continue;
+        }
+        let previous = t.steps.iter().rev().find(|s| s.state.turn == turn)?;
+        let next = t.steps.iter().find(|s| s.state.turn == turn + 1)?;
+        let mut candidates = next.state.hand.iter().filter(|c| {
+            c.entity_id > 0
+                && c.is("UNDEAD")
+                && !c.golden
+                && c.health > 0
+                && !previous
+                    .state
+                    .hand
+                    .iter()
+                    .chain(&previous.state.board)
+                    .any(|a| a.entity_id == c.entity_id)
+                && combat::unsupported(std::slice::from_ref(*c))
+                    .next()
+                    .is_none()
+                && observed.iter().any(|d| {
+                    d.split_once(" · ")
+                        .is_some_and(|(_, body)| body == format!("{} {}", c.name, c.stats()))
+                })
+        });
+        let mut c = candidates.next()?.clone();
+        if candidates.next().is_some() {
+            return None;
+        }
+        notes.push(format!(
+            "Festergut · assume {} {} from the next hand",
+            c.name,
+            c.stats()
+        ));
+        c.attack -= c.undead_bonus.unwrap_or(0);
+        if c.attack < 0 {
+            return None;
+        }
+        b.creation = Some(Box::new(c));
+    }
+    (!notes.is_empty() && combat::wave_issue(&alt).is_none()).then(|| (alt, notes.join(" · ")))
 }
 
 #[cfg(test)]
@@ -161,6 +266,63 @@ mod tests {
         assert!(combat::wave_issue(&w).is_none());
     }
 
+    #[test]
+    fn observed_automaton_is_a_scenario_only() {
+        let mut w = wave();
+        w.left.board[0].combat.assemblers = [1, 0];
+        let mut h = Attack {
+            attacker: "You 1 · Ancestral Automaton 3/4".into(),
+            friendly: true,
+            ..Default::default()
+        };
+        let t = crate::coach::Tape::default();
+        let (alt, _) = scenario(&t, &w, &[&h]).unwrap();
+        assert!(combat::wave_issue(&w).is_some());
+        assert!(combat::wave_issue(&alt).is_none());
+        h.friendly = false;
+        assert!(scenario(&t, &w, &[&h]).is_none());
+        h.friendly = true;
+        h.attacker = "You 1 · Ancestral Automaton 3/40".into();
+        assert!(scenario(&t, &w, &[&h]).is_none());
+    }
+    #[test]
+    fn creation_requires_unique_matching_new_hand_card() {
+        let mut w = wave();
+        w.ours = true;
+        w.left.board[0].name = "Timewarped Festergut".into();
+        let h = Attack {
+            attacker: "You 1 · Foul Egg 6/6".into(),
+            friendly: true,
+            ..Default::default()
+        };
+        let mut t = crate::coach::Tape::default();
+        t.steps.push(Default::default());
+        let mut next = crate::coach::Step::default();
+        next.state.turn = 1;
+        let c = Card {
+            name: "Foul Egg".into(),
+            entity_id: 9,
+            attack: 6,
+            health: 6,
+            tribes: vec!["UNDEAD".into()],
+            undead_bonus: Some(1),
+            ..Default::default()
+        };
+        next.state.hand.push(c.clone());
+        t.steps.push(next);
+        let (alt, _) = scenario(&t, &w, &[&h]).unwrap();
+        assert!(combat::wave_issue(&w).is_some());
+        assert_eq!(alt.left.creation.as_ref().unwrap().attack, 5);
+        assert!(
+            serde_json::from_slice::<Wave>(&serde_json::to_vec(&alt).unwrap())
+                .unwrap()
+                .left
+                .creation
+                .is_none()
+        );
+        t.steps[1].state.hand.push(Card { entity_id: 10, ..c });
+        assert!(scenario(&t, &w, &[&h]).is_none());
+    }
     #[test]
     fn alternate_board_does_not_change_recording_or_bypass_blockers() {
         let cat = Catalog::default();

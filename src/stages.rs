@@ -281,6 +281,12 @@ impl Sandbox {
                     .iter()
                     .filter(|a| a.turn == turn && a.wave == index + 1 && a.ours == w.ours)
                     .collect::<Vec<_>>();
+                let scenario=combat_lab::scenario(tape,w,&hits);
+                let w=if let Some((alt,reason))=&scenario{
+                    styled(ui,format!("Replay assumption · {reason}"),16.,HONEY);
+                    ui.small("Uses later observations. Excluded from live estimates and accuracy checks.");
+                    alt
+                }else{w};
                 self.inspect(ui, cat, w, &hits, key.with(index));
             });
     }
@@ -308,7 +314,7 @@ impl Sandbox {
         }
         let Some(base) = &self.baseline else { return };
         let original = self.edit.is_none();
-        if let Some(i) = summary(ui, "Wave odds · original", base, original) {
+        if let Some(i) = summary(ui, "Wave trials", base, original) {
             self.sample = i;
         }
         ui.horizontal_wrapped(|ui| {

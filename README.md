@@ -6,6 +6,14 @@ A standalone Battlegrounds advisor for Solo and Duos. It reads Hearthstone Power
 
 Download a Windows x64 ZIP from [Releases](https://github.com/TommoDotCommo/bobai-rs/releases). Extract both executables to the same folder and read START-HERE.md. Close both the tray process and Control Centre before replacing binaries between games.
 
+## Combat intelligence in v0.39
+
+**Validation → Investigate unusual results** lists unmatched Duos handoffs and recorded team outcomes with a predicted probability of 20% or less among decisive outcomes. Select a match to inspect the wave in Combat Lab. The closest trial maximizes consecutive attacker and defender pairs, then uses matching stats to break ties. The first difference can reflect random targeting, missing events or trigger timing. It does not establish the cause of a loss.
+
+Combat now reads Impending Sacrifice, Wingmen and Spirit of the Beast attachments, handles Redemption, and tracks a pending Rapid Reanimation when the opening and first attack show a full board and a replacement Reborn body. Older recordings can recover effects from saved attachments. Where the random creation pool or prior Automaton count is unknown, Combat Lab may offer a labeled scenario based on later evidence. These scenarios use a matching new hand card or a base-stat Automaton seen in the attack log. They never count toward validation coverage or live odds.
+
+During recruitment BobAI tests moves to every slot against scouts up to two turns old. It screens moves with 40 trials and checks promising changes with 160, 320 and 600 trials. The hint labels the oldest scout turn and distinguishes 1v1 from four-board Duos comparisons. Average damage savings require known enemy tiers and a complete matchup. Shop refreshes reuse the search while combat inputs stay unchanged. The recommendation assumes the scouted boards stayed the same.
+
 ## Combat lab in v0.38
 
 Open **Replay → Combat lab** on a recorded turn, or select a flagged fight in **Validation**. Choose a wave to see the 320 simulation trials from the friendly board’s perspective. These odds cover only that wave. A partner can still win the team fight after a loss. Select an outcome to see an example, or use **Closest opening** to find the longest sequence of matching attacker and defender names and sides. The comparison highlights the first stat difference within those pairs. Duplicate cards, trigger timing and missing recorded attacks can affect the comparison.

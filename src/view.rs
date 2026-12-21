@@ -146,7 +146,7 @@ impl View {
             return self.notes.iter().find(|(k, _)| k == "RISK");
         }
         [
-            "GROWTH", "TEAM", "ODDS", "CLEAVE", "VS", "ORDER", "POWER", "ALLY", "DUOS", "PLAN",
+            "CLEAVE", "ORDER", "GROWTH", "TEAM", "ODDS", "VS", "POWER", "ALLY", "DUOS", "PLAN",
         ]
         .iter()
         .find_map(|label| self.notes.iter().find(|(k, _)| k == label))
@@ -937,7 +937,7 @@ fn build_view(
         if !dash.rows.is_empty() {
             v.tabs[3].insert(1, dash);
         }
-        recruit(&mut v, &s, cat, seen, &partner, manual);
+        recruit(&mut v, &s, cat, seen, &partner, manual, p);
         if let Some(team) = crate::decision::team_plan(&s, &partner) {
             v.note("ALLY", &team);
             v.tabs[1].push(page(
@@ -1162,6 +1162,7 @@ fn recruit(
     seen: Option<&Seen>,
     partner: &Partner,
     manual: Option<usize>,
+    p: &Parser,
 ) {
     for (reason, label) in [
         (HandRestriction::DiesOnPlay, "Hold"),
@@ -1348,33 +1349,14 @@ fn recruit(
         v.note("VS", &hint.detail);
     }
     let mut order = None;
-    if matches!(first.kind, "END_TURN" | "FREEZE") && s.board.len() > 1 {
+    let ready = matches!(first.kind, "END_TURN" | "FREEZE");
+    if s.board.len() > 1 && !s.alternate && s.choices.is_empty() {
         if let Some(e) = seen.filter(|e| s.turn - e.turn <= 2) {
-            order = if let (Some(ally), Some(other)) = (partner.seen, partner.rival)
-                && s.next != s.next_partner
-                && (1..=2).contains(&(s.turn - other.turn))
-            {
-                let us = Seen {
-                    board: s.board.clone(),
-                    deity: s.deity,
-                    gems: s.gems,
-                    turn: s.turn,
-                    ..Default::default()
-                };
-                combat::team_placement([&us, ally, e, other], cat)
-            } else {
-                combat::seen_placement(
-                    &Seen {
-                        board: s.board.clone(),
-                        gems: s.gems,
-                        deity: s.deity,
-                        ..Default::default()
-                    },
-                    e,
-                    cat,
-                )
-            }
-        } else if warnings.is_empty() && !combat::position_sensitive(&s.board, cat) {
+            let partners = partner.seen.zip(partner.rival).filter(|(_, other)| {
+                s.next != s.next_partner && (1..=2).contains(&(s.turn - other.turn))
+            });
+            order = p.position_hint(s, cat, e, partners);
+        } else if ready && warnings.is_empty() && !combat::position_sensitive(&s.board, cat) {
             if let Some(i) = s.board.iter().position(|c| {
                 c.name == "Titus Rivendare" && c.zone_position != s.board.len() as i32
             }) {
@@ -1401,7 +1383,10 @@ fn recruit(
         }
     }
     if let Some((_, _, ref hint)) = order {
-        v.note("ORDER", hint)
+        v.note("ORDER", hint);
+        if !ready {
+            order = None;
+        }
     }
     let mut rows = vec![];
     let crate::replacement::Comparisons { swaps, passes } = seen

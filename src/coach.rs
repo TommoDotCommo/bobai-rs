@@ -32,6 +32,48 @@ pub struct Attachment {
 }
 
 impl CombatStages {
+    /// A full board and a new one-health Reborn body in the target's slot
+    /// distinguish a waiting Rapid Reanimation from an already returned copy.
+    pub(crate) fn pending_copy(&self, b: &mut crate::log::Seen, left: bool) {
+        let Some(open) = &self.opening else { return };
+        let old = if left { &open.left } else { &open.right };
+        if old.hero != b.hero
+            || b.turn != old.turn
+            || b.board.len() != 7
+            || old.board.len() != 7
+            || b.reanimation.is_some()
+        {
+            return;
+        }
+        let Some(effects) = self.effects.get("opening") else {
+            return;
+        };
+        let Some(mark) = effects.iter().find(|e| {
+            e.card == "BG25_HERO_103pe" && old.board.iter().any(|c| c.entity_id == e.host)
+        }) else {
+            return;
+        };
+        let Some(c) = old
+            .board
+            .iter()
+            .find(|c| c.entity_id == mark.host && c.reborn && c.health > 1)
+        else {
+            return;
+        };
+        if !b.board.iter().any(|u| {
+            u.entity_id != c.entity_id
+                && u.zone_position == c.zone_position
+                && u.card_id == c.card_id
+                && !u.reborn
+                && u.health == 1
+        }) {
+            return;
+        }
+        let mut target = c.clone();
+        target.after_opening = true;
+        b.reanimation = Some(Box::new(target));
+    }
+
     /// Match by entity within one fighter only. Replacements can occupy the
     /// same slot and identical minions can have different effects.
     pub fn opening_changes(&self, first: &crate::log::Wave) -> Vec<String> {
@@ -193,6 +235,73 @@ impl Step {
                     || self.recommended == self.played)
                 && (self.aim == 0 || self.aim == self.target),
         )
+    }
+}
+impl Tape {
+    /// Rehydrate older recordings without changing their stored data. A later
+    /// wave may have consumed an attachment, even on the same surviving entity.
+    pub(crate) fn restore_effects(&mut self) {
+        let mut indices = BTreeMap::new();
+        let mut observed = std::collections::HashSet::new();
+        for wave in &mut self.waves {
+            let turn = wave.left.turn;
+            let index = indices.entry(turn).or_insert(0);
+            *index += 1;
+            let effects = self
+                .stages
+                .get(&turn)
+                .and_then(|s| s.effects.get(&format!("wave{index}")));
+            for (side, board) in [(0, &mut wave.left), (1, &mut wave.right)] {
+                if *index == 1
+                    && let Some(stage) = self.stages.get(&turn)
+                {
+                    stage.pending_copy(board, side == 0);
+                    if let Some(team) = self.teams.get_mut(&turn) {
+                        for b in team.iter_mut().filter(|b| b.hero == board.hero) {
+                            stage.pending_copy(b, side == 0);
+                        }
+                    }
+                }
+                let first = observed.insert((turn, side, board.hero.clone()));
+                let Some(effects) = effects else { continue };
+                for card in &mut board.board {
+                    if card.entity_id <= 0 {
+                        continue;
+                    }
+                    let mut attached = [0u8; 2];
+                    for effect in effects.iter().filter(|e| e.host == card.entity_id) {
+                        match effect.card.as_str() {
+                            "BG34_Giant_362e2" => card.combat.observe_beasts(effect.values),
+                            "TB_BaconShop_HP_069e" if first => card.combat.wingmen = true,
+                            "BG20_HERO_282e2" => card.combat.sacrifice = true,
+                            "BG32_172e" | "BG32_172_Ge" => {
+                                let n = &mut attached[usize::from(effect.card == "BG32_172_Ge")];
+                                *n = n.saturating_add(1);
+                            }
+                            _ => {}
+                        }
+                    }
+                    if attached != [0, 0] && card.combat.assemblers == [0, 0] {
+                        card.combat.assemblers = attached;
+                    }
+                    if first && let Some(team) = self.teams.get_mut(&turn) {
+                        for c in team
+                            .iter_mut()
+                            .filter(|b| b.hero == board.hero)
+                            .flat_map(|b| &mut b.board)
+                            .filter(|c| c.entity_id == card.entity_id && c.card_id == card.card_id)
+                        {
+                            c.combat.sacrifice |= card.combat.sacrifice;
+                            c.combat.wingmen |= card.combat.wingmen;
+                            c.combat.beast_aura = c.combat.beast_aura.or(card.combat.beast_aura);
+                            if c.combat.assemblers == [0, 0] {
+                                c.combat.assemblers = card.combat.assemblers;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 impl Tape {

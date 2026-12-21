@@ -245,6 +245,8 @@ struct Side<'a> {
     next_serial: u32,
     recorder: Option<Recorder<'a>>,
     partner_deity: i32,
+    creation: Option<Unit<'a>>,
+    reanimation: Option<(usize, Unit<'a>)>,
     deaths: u32,
 }
 impl<'a> Side<'a> {
@@ -324,7 +326,11 @@ impl<'a> Side<'a> {
                 .filter(|c| c.after_opening && c.name == "Humming Bird")
                 .map(|c| if c.golden { 2 } else { 1 })
                 .sum(),
-            beasts: 0,
+            beasts: board
+                .iter()
+                .filter_map(|c| c.combat.beast_aura)
+                .max()
+                .unwrap_or(0),
             // Opening bodies already include the aura. Only new summons need it.
             undead: board
                 .iter()
@@ -338,15 +344,25 @@ impl<'a> Side<'a> {
             next_serial: board.len() as u32 + 1,
             recorder: None,
             partner_deity: 0,
+            creation: None,
+            reanimation: None,
             deaths: 0,
         }
     }
     fn from_seen(s: &'a crate::log::Seen, cat: &'a Catalog) -> Self {
         let mut side = Self::new(&s.board, cat, s.gems);
-        side.deity = s.deity;
-        side.whelp = s.whelp;
-        side.secrets = traps(&s.secrets);
+        side.load_effects(s, cat);
         side
+    }
+    fn load_effects(&mut self, s: &'a crate::log::Seen, cat: &'a Catalog) {
+        self.creation = s.creation.as_deref().map(|c| Unit::from(c, cat));
+        self.reanimation = s
+            .reanimation
+            .as_ref()
+            .map(|c| ((c.zone_position - 1).max(0) as usize, Unit::from(c, cat)));
+        self.deity = s.deity;
+        self.whelp = s.whelp;
+        self.secrets = traps(&s.secrets);
     }
     fn record(&self, kind: &'static str, detail: impl FnOnce() -> String) {
         if let Some(r) = self.recorder {
@@ -424,6 +440,14 @@ impl<'a> Side<'a> {
             self.deity_buff(deity, deity);
         }
         self.death(i, c, rng);
+        if self.units.len() < 7
+            && let Some(pos) = self.secrets.iter().position(|t| *t == Trap::Redemption)
+        {
+            self.secrets.remove(pos);
+            self.record("Secret", || format!("Redemption → {}", c.name));
+            let mut slot = self.units.len();
+            self.return_one(&mut slot, c, true, rng);
+        }
         if aberration
             && let Some(d) = &mut self.deity
             && d.remaining > 0
@@ -468,7 +492,7 @@ impl<'a> Side<'a> {
             return;
         };
         let Some(i) = self.slot(serial) else { return };
-        if other.units.is_empty() {
+        if self.units[i].a <= 0 || other.units.is_empty() {
             return;
         }
         let next = self.units.get(self.cursor).map(|u| u.serial);
@@ -912,6 +936,22 @@ impl<'a> Side<'a> {
         self.summon(rng, slot, unit, 1);
     }
     fn builders(&mut self, rng: &mut StdRng) {
+        if self.units.len() < 7
+            && let Some((slot, mut unit)) = self.reanimation.take()
+        {
+            self.record("Reanimate", || unit.name.into());
+            // The exact copy includes existing auras. Summoning reapplies them.
+            unit.a -= self.aura;
+            if unit.beast {
+                unit.a -= self.beasts;
+                unit.h -= self.beasts;
+            }
+            if unit.undead {
+                unit.a -= self.undead;
+            }
+            let mut i = slot.min(self.units.len());
+            self.summon(rng, &mut i, unit, 1);
+        }
         while self.units.len() < 7 {
             let Some(i) = self
                 .units
@@ -975,6 +1015,7 @@ impl<'a> Side<'a> {
                 && (scripted_death(c.name)
                     || c.tags.menace != [0, 0]
                     || c.tags.assemblers != [0, 0]
+                    || c.tags.sacrifice
                     || c.tags.golem
                     || c.rituals > 0
                     || c.tags.cruiser.is_some_and(|v| v.death > 0))
@@ -1073,7 +1114,7 @@ impl<'a> Side<'a> {
                     Unit {
                         beast: true,
                         taunt: true,
-                        ..plain("Turtle", 2 * m, 3 * m)
+                        ..plain("Half-Shell", 2 * m, 3 * m)
                     },
                     1,
                 ),
@@ -1089,6 +1130,21 @@ impl<'a> Side<'a> {
                         let mut body = pool.swap_remove(chosen);
                         body.shield = true;
                         self.summon(rng, &mut i, body, 1);
+                    }
+                }
+                "Timewarped Festergut" | "Festergut" => {
+                    if let Some(body) = self.creation {
+                        self.summon(rng, &mut i, body, 1);
+                    }
+                }
+                "Wailing Banshee" => {
+                    let count = self.units.iter().filter(|u| u.undead).count();
+                    if count > 0 {
+                        let k = rng.gen_range(0..count);
+                        if let Some(v) = self.units.iter_mut().filter(|u| u.undead).nth(k) {
+                            v.a += 2 * m;
+                            v.h += m;
+                        }
                     }
                 }
                 "Foul Egg" => self.summon(
@@ -1265,6 +1321,16 @@ impl<'a> Side<'a> {
                 left.a += upgrade.death;
                 left.h += upgrade.death;
             }
+            if c.tags.sacrifice {
+                let hp = c.last_health.max(c.h).max(1);
+                self.record("Sacrifice", || {
+                    format!("{} · +{}/+{} to other minions", c.name, c.a, hp)
+                });
+                for u in self.units.iter_mut().filter(|u| u.serial != c.serial) {
+                    u.a = u.a.saturating_add(c.a);
+                    u.h = u.h.saturating_add(hp);
+                }
+            }
             if c.tags.golem {
                 self.summon(rng, &mut i, plain("Golem", c.a, c.last_health.max(1)), 1);
             }
@@ -1288,32 +1354,18 @@ impl<'a> Side<'a> {
                     format!("{} · board full", c.name)
                 }
             });
-            let k = c.printed;
-            self.summon(
-                rng,
-                &mut i,
-                Unit {
-                    a: c.base,
-                    h: 1,
-                    reborn: false,
-                    rituals: 0,
-                    piper_hits: 0,
-                    avenge: 0,
-                    stored: 0,
-                    taunt: k & 1 != 0,
-                    shield: k & 2 != 0,
-                    wind: k & 4 != 0,
-                    venom: k & 8 != 0,
-                    poison: k & 16 != 0,
-                    resilient: k & 32 != 0,
-                    stealth: k & 64 != 0,
-                    attack_immune: k & 128 != 0,
-                    tags: Default::default(),
-                    ..c
-                },
-                1,
-            )
+            self.return_one(&mut i, c, false, rng);
         }
+    }
+    fn return_one(&mut self, slot: &mut usize, c: Unit<'a>, redemption: bool, rng: &mut StdRng) {
+        let mut fresh = c.plain_copy();
+        fresh.h = 1;
+        fresh.reborn &= redemption;
+        if c.name == "Ancestral Automaton" {
+            fresh.a += 4 * self.automata * c.mult();
+            fresh.h += 2 * self.automata * c.mult();
+        }
+        self.summon(rng, slot, fresh, 1);
     }
     fn after_hit(&mut self, i: usize, shield: bool, health: i32, rng: &mut StdRng) {
         let source = self.units[i];
@@ -1350,6 +1402,13 @@ impl<'a> Side<'a> {
         }
     }
     fn resolve_fallen(&mut self, rng: &mut StdRng) {
+        // Preserve a living next attacker when a casualty to its left is
+        // replaced in the same batch. Its old slot can briefly equal cursor.
+        let next = self
+            .units
+            .get(self.cursor)
+            .filter(|u| u.h > 0)
+            .map(|u| u.serial);
         // Clear every simultaneous casualty before filling any gaps.
         let mut fallen = vec![];
         for k in (0..self.units.len()).rev() {
@@ -1371,6 +1430,9 @@ impl<'a> Side<'a> {
             self.death_effects(k - removed + offset, c, rng);
             // Onyxia appends her Whelp on the right, outside the death slot.
             offset += self.units.len() - before - (self.immediate_attacks.len() - waiting);
+        }
+        if let Some(slot) = next.and_then(|id| self.slot(id)) {
+            self.cursor = slot;
         }
     }
     fn effect_damage(&mut self, targets: &[usize], amount: i32, rng: &mut StdRng) {
@@ -1568,6 +1630,10 @@ impl<'a> Side<'a> {
             return;
         }
         for trap in std::mem::take(&mut self.secrets) {
+            if trap == Trap::Redemption {
+                self.secrets.push(trap);
+                continue;
+            }
             if trap == Trap::Shield {
                 if self.units[j].shield {
                     self.secrets.push(trap);
@@ -1591,7 +1657,7 @@ impl<'a> Side<'a> {
                         Trap::Copy => "Copy",
                         Trap::Snake => "Snake Trap",
                         Trap::Cobra | Trap::RebornCobra => "Venomstrike Trap",
-                        Trap::Shield => unreachable!(),
+                        Trap::Shield | Trap::Redemption => unreachable!(),
                     },
                     self.units[j].name
                 )
@@ -1619,7 +1685,7 @@ impl<'a> Side<'a> {
                         ..Default::default()
                     };
                 }
-                Trap::Shield => unreachable!(),
+                Trap::Shield | Trap::Redemption => unreachable!(),
             }
             if trap == Trap::Copy {
                 // The captured target already includes board auras.
@@ -1700,6 +1766,7 @@ impl<'a> Side<'a> {
                                 || u.tags.menace != [0, 0]
                                 || u.tags.assemblers != [0, 0]
                                 || u.tags.cruiser.is_some_and(|v| v.death > 0)
+                                || u.tags.sacrifice
                                 || u.tags.golem)
                     });
                     if let Some((j, _)) = if greenskeeper {
@@ -1923,6 +1990,9 @@ fn scripted_death(name: &str) -> bool {
                 | "Timewarped Lil' Quilboar"
                 | "Y'Shaarj"
                 | "N'Zoth"
+                | "Wailing Banshee"
+                | "Timewarped Festergut"
+                | "Festergut"
                 | "Foul Egg"
                 | "Baneling"
                 | "Scarlet Skull"
@@ -1939,6 +2009,7 @@ fn unknown_death(c: &Card) -> bool {
         && c.combat.menace == [0, 0]
         && c.combat.assemblers == [0, 0]
         && c.combat.cruiser.is_none_or(|v| v.death <= 0)
+        && !c.combat.sacrifice
         && !c.combat.golem
 }
 pub fn unsupported(cards: &[Card]) -> impl Iterator<Item = &str> {
@@ -1961,6 +2032,7 @@ pub fn unsupported(cards: &[Card]) -> impl Iterator<Item = &str> {
                     | "Titus Rivendare"
             )
     });
+    let count_known = cards.iter().any(|c| c.automaton_count.is_some());
     let multiple_salvagers = cards
         .iter()
         .filter(|c| c.name == "Stitched Salvager")
@@ -1984,22 +2056,22 @@ pub fn unsupported(cards: &[Card]) -> impl Iterator<Item = &str> {
                 true
             }
             _ if unknown_death(c) => true,
-            _ if c.combat.assemblers != [0, 0] && c.automaton_count.is_none() => true,
+            _ if c.combat.assemblers != [0, 0] && !count_known => true,
             "Prototype Builder" => {
                 c.combat.builder_ready.is_none()
-                    || (c.combat.builder_ready == Some(true) && c.automaton_count.is_none())
+                    || (c.combat.builder_ready == Some(true) && !count_known)
             }
             "Timewarped Greenskeeper" => cards.iter().any(|v| {
                 v.name != "Timewarped Greenskeeper"
                     && v.battlecry != Some(false)
                     && !matches!(v.name.as_str(), "Sanguine Champion" | "Moon-Bacon Jazzer")
             }),
-            "Timewarped Festergut" => true,
+            "Timewarped Festergut" | "Festergut" => true,
             "Land Upheaver" | "Tainted Tormentor" | "Timewarped Converter" => {
                 c.script_stats.is_none()
             }
 
-            "Auto Assembler" => c.automaton_count.is_none(),
+            "Auto Assembler" => !count_known,
             "Choral Mrrrglr" | "Costume Enthusiast" => {
                 !c.after_opening && c.shredder_hand.is_none()
             }
@@ -2014,6 +2086,7 @@ pub fn unsupported(cards: &[Card]) -> impl Iterator<Item = &str> {
 /// Overflow buffs from additional summons are not reconstructible from the board alone.
 #[derive(Clone, Copy, PartialEq)]
 enum Trap {
+    Redemption,
     Pack,
     Copy,
     Snake,
@@ -2023,6 +2096,7 @@ enum Trap {
 }
 fn trap(key: &str) -> Option<(Trap, &'static str)> {
     Some(match key {
+        "TB_Bacon_Secrets_10" => (Trap::Redemption, "Redemption"),
         "TB_Bacon_Secrets_15" => (Trap::Pack, "Pack Tactics"),
         "TB_Bacon_Secrets_15b" => (Trap::Copy, "Better Pack Tactics"),
         "TB_Bacon_Secrets_04" => (Trap::Copy, "Splitting Image"),
@@ -2061,7 +2135,17 @@ pub fn wave_blockers(s: &crate::log::Seen) -> impl Iterator<Item = &str> {
     } else {
         None
     };
-    unsupported(&s.board).chain(issue)
+    unsupported(&s.board)
+        .filter(|&name| {
+            s.creation.is_none() || !matches!(name, "Timewarped Festergut" | "Festergut")
+        })
+        .chain(
+            s.reanimation
+                .as_deref()
+                .into_iter()
+                .flat_map(|c| unsupported(std::slice::from_ref(c))),
+        )
+        .chain(issue)
 }
 /// Attribute an unavailable wave to the missing input on the actual board.
 pub fn wave_issue(w: &crate::log::Wave) -> Option<String> {
@@ -2112,7 +2196,7 @@ pub fn blocker_detail(name: &str) -> String {
         "Timewarped Converter" => "Deity buff unknown",
         "Auto Assembler" => "Automaton count unknown",
         "Timewarped Greenskeeper" => "unmodeled Battlecry",
-        "Timewarped Festergut" => "Undead Creation pool unknown",
+        "Timewarped Festergut" | "Festergut" => "Undead Creation pool unknown",
         "Prototype Builder" => "summon availability or Automaton count unknown",
         "U'cha the Mighty" | "Hammer Hero" | "Fire-forged Evoker" | "Land Upheaver" => {
             "buff values unknown"
@@ -2131,6 +2215,14 @@ fn can_attack(a: &Side, b: &Side) -> bool {
     a.units.iter().any(|u| u.a > 0) && b.units.iter().any(|u| !u.stealth)
 }
 fn fight<'a>(us: &mut Side<'a>, them: &mut Side<'a>, rng: &mut StdRng) {
+    // A board can enter multiple Duos waves. Spend its opening attacks once.
+    for side in [&mut *us, &mut *them] {
+        for u in &mut side.units {
+            if std::mem::take(&mut u.tags.wingmen) {
+                side.immediate_attacks.push_back(u.serial);
+            }
+        }
+    }
     us.builders(rng);
     them.builders(rng);
     let mut first = if us.units.len() == them.units.len() {
@@ -2146,6 +2238,8 @@ fn fight<'a>(us: &mut Side<'a>, them: &mut Side<'a>, rng: &mut StdRng) {
         us.builders(rng);
         them.builders(rng);
         if us.units.is_empty() || them.units.is_empty() {
+            us.immediate_attacks.clear();
+            them.immediate_attacks.clear();
             break;
         }
         if !can_attack(us, them) && !can_attack(them, us) {
@@ -2284,9 +2378,7 @@ fn wave_estimate(
     let mut rival = Side::new(b, cat, g.1);
     for (side, seen) in [(&mut base, boards.0), (&mut rival, boards.1)] {
         if let Some(b) = seen {
-            side.deity = b.deity;
-            side.whelp = b.whelp;
-            side.secrets = traps(&b.secrets);
+            side.load_effects(b, cat);
         }
     }
     trials(samples, 0, 0, |rng, _| {
@@ -2548,6 +2640,119 @@ pub fn placement(a: &[Card], b: &[Card], cat: &Catalog, g: (Gems, Gems)) -> Opti
         Some(odds(cards, b, cat, g, n))
     })
 }
+/// Evaluate hypothetical recruit layouts against recent scouts only. Reapply
+/// positional opening bonuses to the candidate layout, never to the recording.
+pub(crate) fn live_position(
+    s: &State,
+    cat: &Catalog,
+    us: &crate::log::Seen,
+    enemy: &crate::log::Seen,
+    partners: Option<(&crate::log::Seen, &crate::log::Seen)>,
+) -> Option<Placement> {
+    let age = |b: &crate::log::Seen| s.turn - b.turn;
+    let mut oldest = age(enemy);
+    if !(1..=2).contains(&oldest)
+        || us.board.len() < 2
+        || enemy.board.is_empty()
+        || s.alternate
+        || !s.choices.is_empty()
+    {
+        return None;
+    }
+    if let Some((ally, rival)) = partners {
+        if [ally, rival]
+            .iter()
+            .any(|b| !(1..=2).contains(&age(b)) || b.board.is_empty())
+        {
+            return None;
+        }
+        oldest = oldest.max(age(ally)).max(age(rival));
+    } else if wave_blockers(us)
+        .chain(wave_blockers(enemy))
+        .next()
+        .is_some()
+    {
+        return None;
+    }
+    let wingmen = s
+        .hero_power
+        .as_ref()
+        .is_some_and(|p| p.card_id == "TB_BaconShop_HP_069");
+    let eval = |cards: &[Card], n| {
+        let mut side = us.clone();
+        side.board = cards.to_vec();
+        if wingmen {
+            let len = side.board.len();
+            for (i, c) in side.board.iter_mut().enumerate() {
+                if i == 0 || i + 1 == len {
+                    c.combat.wingmen = true;
+                    c.attack += 2;
+                    c.health += 1;
+                }
+            }
+        }
+        if let Some((ally, rival)) = partners {
+            return team_forecast(
+                [&side, ally, enemy, rival],
+                cat,
+                false,
+                n,
+                s.hp(),
+                s.damage_cap,
+            );
+        }
+        let a = Side::from_seen(&side, cat);
+        let b = Side::from_seen(enemy, cat);
+        Some(trials(n, s.hp(), s.damage_cap, |rng, _| {
+            let (mut a, mut b) = (a.clone(), b.clone());
+            run_wave(&mut a, &mut b, rng);
+            (
+                !a.units.is_empty(),
+                !b.units.is_empty(),
+                enemy.tier + b.stars(),
+            )
+        }))
+    };
+    let label = if partners.is_some() { "Duos" } else { "1v1" };
+    let (from, to, _) = search_order(&us.board, cat, label, true, |cards, n| {
+        eval(cards, n).map(|e| e.odds)
+    })?;
+    let before = eval(&us.board, 600)?;
+    let after = eval(&moved(&us.board, from, to)?, 600)?;
+    let [w, _, l] = before.odds;
+    let [nw, _, nl] = after.odds;
+    let tiers = enemy.tier > 0 && partners.is_none_or(|(_, b)| b.tier > 0);
+    let damage = tiers && (s.mode == "solo" || partners.is_some());
+    if nw < w
+        || nl > l
+        || (nw - w).max(l - nl) < 6
+        || (damage && (after.damage > before.damage + 0.1 || after.lethal > before.lethal))
+    {
+        return None;
+    }
+    let odds = if nw - w >= l - nl {
+        format!("win {w}→{nw}%")
+    } else {
+        format!("loss {l}→{nl}%")
+    };
+    let savings = if damage && before.damage - after.damage >= 0.5 {
+        format!(" · ~{:.1} less dmg", before.damage - after.damage)
+    } else {
+        String::new()
+    };
+    Some((
+        from,
+        to,
+        format!(
+            "{} B{} → B{} · {label} {odds}{savings} · scout T{}",
+            us.board[from].name,
+            from + 1,
+            to + 1,
+            s.turn - oldest
+        ),
+    ))
+}
+
 pub fn team_order(boards: [&crate::log::Seen; 4], cat: &Catalog) -> Option<OrderHint> {
     search_team(boards, cat, false).map(|(i, to, msg)| (i, to == 0, msg))
 }
@@ -2685,6 +2890,149 @@ mod trigger_tests {
             health: h,
             ..Default::default()
         }
+    }
+    #[test]
+    fn sacrifice_shares_pre_damage_health_and_macaw_excludes_source() {
+        let cat = Catalog::default();
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut c = body("Host", 5, 9);
+        c.deathrattle = true;
+        c.combat.sacrifice = true;
+        let board = [c, body("Friend", 1, 2)];
+        assert!(unsupported(&board).next().is_none());
+        let mut a = Side::new(&board, &cat, (1, 1));
+        a.trigger(1, a.units[0], true, &mut rng);
+        assert_eq!((a.units[0].a, a.units[0].h), (5, 9));
+        assert_eq!((a.units[1].a, a.units[1].h), (6, 11));
+        a.effect_damage(&[0], 20, &mut rng);
+        a.resolve_fallen(&mut rng);
+        assert_eq!((a.units[0].a, a.units[0].h), (11, 20));
+    }
+    #[test]
+    fn redemption_waits_for_death_and_consumes_once() {
+        let cat = Catalog::default();
+        let mut rng = StdRng::seed_from_u64(1);
+        let board = [body("Host", 5, 9)];
+        let mut a = Side::new(&board, &cat, (1, 1));
+        a.secrets = traps(&["TB_Bacon_Secrets_10".into()]);
+        a.attacked(0, &mut rng);
+        assert_eq!(a.secrets.len(), 1);
+        a.units[0].a += 8;
+        a.units[0].h = 0;
+        a.resolve_fallen(&mut rng);
+        assert!(a.secrets.is_empty());
+        assert_eq!((a.units[0].a, a.units[0].h), (5, 1));
+        a.units[0].h = 0;
+        a.resolve_fallen(&mut rng);
+        assert!(a.units.is_empty());
+    }
+    #[test]
+    fn beast_bonus_applied_once_before_slamma() {
+        let cat = Catalog::default();
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut board = [body("Sewer Lord", 57, 59), body("Banana Slamma", 49, 52)];
+        for c in &mut board {
+            c.combat.beast_aura = Some(46);
+        }
+        let mut a = Side::new(&board, &cat, (1, 1));
+        a.units[0].h = 0;
+        a.resolve_fallen(&mut rng);
+        assert_eq!((a.units[0].a, a.units[0].h), (98, 48));
+        assert_eq!((a.units[2].a, a.units[2].h), (49, 52));
+    }
+    #[test]
+    fn wingmen_spend_once_and_preserve_regular_attacker() {
+        let cat = Catalog::default();
+        let mut w = crate::log::Wave::default();
+        w.left.board = vec![
+            body("Left", 1, 9),
+            body("Middle", 1, 9),
+            body("Right", 1, 9),
+        ];
+        for i in [0, 2] {
+            w.left.board[i].combat.wingmen = true;
+        }
+        w.right.board = vec![body("Target", 1, 5)];
+        let sim = example_fight(&w, &cat, 0).unwrap();
+        let names = sim
+            .events
+            .iter()
+            .filter(|e| e.kind == "Strike")
+            .map(|e| e.detail.split_whitespace().next().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(&names[..3], &["Left", "Right", "Left"]);
+        assert_eq!(
+            sim.events.iter().filter(|e| e.kind == "Immediate").count(),
+            2
+        );
+    }
+    #[test]
+    fn replacement_left_of_next_attacker_does_not_jump_queue() {
+        let cat = Catalog::default();
+        let mut rng = StdRng::seed_from_u64(1);
+        let board = [body("Sewer Rat", 3, 2), body("Next", 2, 2)];
+        let mut a = Side::new(&board, &cat, (1, 1));
+        a.cursor = 1;
+        a.units[0].h = 0;
+        a.resolve_fallen(&mut rng);
+        assert_eq!(a.units[a.cursor].name, "Next");
+    }
+    #[test]
+    fn reanimation_waits_for_room_and_preserves_exact_buffs() {
+        let cat = Catalog::default();
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut b = crate::log::Seen {
+            board: vec![body("Other", 1, 1); 7],
+            ..Default::default()
+        };
+        let mut c = body("Held", 39, 30);
+        c.reborn = true;
+        c.zone_position = 5;
+        b.reanimation = Some(Box::new(c));
+        let mut a = Side::from_seen(&b, &cat);
+        a.builders(&mut rng);
+        assert!(a.reanimation.is_some());
+        a.units.remove(4);
+        a.builders(&mut rng);
+        assert_eq!(
+            (
+                a.units[4].name,
+                a.units[4].a,
+                a.units[4].h,
+                a.units[4].reborn
+            ),
+            ("Held", 39, 30, true)
+        );
+        a.units.remove(4);
+        a.builders(&mut rng);
+        assert_eq!(a.units.len(), 6);
+    }
+    #[test]
+    fn placement_requires_recent_scout_and_rechecks_full_move() {
+        let cat = Catalog::default();
+        let mut s = State {
+            mode: "solo".into(),
+            turn: 7,
+            health: 30,
+            ..Default::default()
+        };
+        let us = crate::log::Seen {
+            board: vec![body("Small", 1, 1), body("Big", 10, 9)],
+            ..Default::default()
+        };
+        let mut enemy = crate::log::Seen {
+            tier: 3,
+            turn: 6,
+            board: vec![body("Threat", 10, 10)],
+            ..Default::default()
+        };
+        let m = live_position(&s, &cat, &us, &enemy, None).unwrap();
+        assert!(m.2.contains("win 0→100%") && m.2.contains("scout T6"));
+        enemy.turn = 4;
+        assert!(live_position(&s, &cat, &us, &enemy, None).is_none());
+        enemy.turn = 6;
+        s.alternate = true;
+        assert!(live_position(&s, &cat, &us, &enemy, None).is_none());
     }
     #[test]
     fn shield_layers_delay_loss_triggers_and_do_not_spend_venom() {
@@ -3491,7 +3839,7 @@ mod trigger_tests {
         assert_eq!(us.units[0].h, 2);
         assert_eq!(
             them.units.iter().map(|u| u.name).collect::<Vec<_>>(),
-            ["Turtle", "Skeleton", "Skeleton"]
+            ["Half-Shell", "Skeleton", "Skeleton"]
         );
     }
     #[test]
@@ -4064,7 +4412,7 @@ mod trigger_tests {
         team.attack(&mut other, &mut StdRng::seed_from_u64(4));
         assert_eq!(
             team.units.iter().map(|u| u.name).collect::<Vec<_>>(),
-            ["Sewer Rat", "Turtle", "Monstrous Macaw", "Manasaber"]
+            ["Sewer Rat", "Half-Shell", "Monstrous Macaw", "Manasaber"]
         );
         assert!(team.units[0].reborn);
         assert_eq!(team.units[2].h, 2);

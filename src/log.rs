@@ -42,6 +42,11 @@ fn field<'a>(s: &'a str, k: &str) -> &'a str {
 }
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Seen {
+    // A Combat Lab assumption only. Never restored into a live forecast.
+    #[serde(skip)]
+    pub creation: Option<Box<Card>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reanimation: Option<Box<Card>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deity: Option<Deity>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -73,8 +78,13 @@ pub struct Attack {
     pub defender: String,
     pub after: Option<(i32, i32)>,
 }
+struct PositionCache {
+    inputs: Vec<u8>,
+    result: Option<crate::combat::Placement>,
+}
 #[derive(Default)]
 pub struct Parser {
+    position_cache: std::sync::Mutex<Option<PositionCache>>,
     entities: BTreeMap<i32, Entity>,
     players: BTreeMap<i32, i32>,
     names: HashMap<String, i32>,
@@ -987,6 +997,12 @@ impl Parser {
                     | "BG35_MagicItem_838te_lock" => {
                         locks.insert(id);
                     }
+                    "BG34_Giant_362e2" => attachments.entry(id).or_default().observe_beasts(
+                        ["TAG_SCRIPT_DATA_NUM_1", "TAG_SCRIPT_DATA_NUM_2"]
+                            .map(|k| e.s(k).parse().ok()),
+                    ),
+                    "TB_BaconShop_HP_069e" => attachments.entry(id).or_default().wingmen = true,
+                    "BG20_HERO_282e2" => attachments.entry(id).or_default().sacrifice = true,
                     "BG32_172e" | "BG32_172_Ge" => {
                         let n = &mut attachments.entry(id).or_default().assemblers
                             [usize::from(e.key == "BG32_172_Ge")];
@@ -1092,6 +1108,9 @@ impl Parser {
             if let Some(tags) = attachments.get(&c.entity_id) {
                 c.combat.assemblers = tags.assemblers;
                 c.combat.golem = tags.golem;
+                c.combat.sacrifice = tags.sacrifice;
+                c.combat.wingmen = tags.wingmen;
+                c.combat.beast_aura = tags.beast_aura;
                 c.combat.cruiser = tags.cruiser;
                 c.combat.jaws_of_death = tags.jaws_of_death;
                 c.combat.menace = tags.menace;
@@ -1207,6 +1226,61 @@ impl Parser {
             health: sigil.n("TAG_SCRIPT_DATA_NUM_3"),
         })
     }
+    // Rerolling the shop does not change combat. Retain one layout search
+    // per parser until the board, scouts or risk inputs change.
+    pub(crate) fn position_hint(
+        &self,
+        s: &State,
+        cat: &Catalog,
+        enemy: &Seen,
+        partners: Option<(&Seen, &Seen)>,
+    ) -> Option<crate::combat::Placement> {
+        let us = self.recruit_board(s)?;
+        let inputs = serde_json::to_vec(&(
+            &us,
+            enemy,
+            partners,
+            &s.mode,
+            s.hp(),
+            s.damage_cap,
+            &s.hero_power,
+        ))
+        .ok()?;
+        if let Ok(cache) = self.position_cache.lock()
+            && let Some(old) = cache.as_ref()
+            && old.inputs == inputs
+        {
+            return old.result.clone();
+        }
+        let result = crate::combat::live_position(s, cat, &us, enemy, partners);
+        if let Ok(mut cache) = self.position_cache.lock() {
+            *cache = Some(PositionCache {
+                inputs,
+                result: result.clone(),
+            });
+        }
+        result
+    }
+    fn recruit_board(&self, s: &State) -> Option<Seen> {
+        let (id, player) = self.local()?;
+        let hero = self.entities.get(&player.n("HERO_ENTITY"))?;
+        let board = s.board.clone();
+        let mut name = s.hero.clone().unwrap_or_default();
+        if hero.key.starts_with("BG22_HERO_305") {
+            name = "Onyxia".into();
+        }
+        Some(Seen {
+            board,
+            hero: name,
+            turn: s.turn,
+            tier: s.tavern_tier,
+            secrets: self.secrets(id),
+            whelp: self.whelp(hero),
+            gems: s.gems,
+            deity: s.deity,
+            ..Default::default()
+        })
+    }
     fn secrets(&self, owner: i32) -> Vec<String> {
         let mut active: Vec<_> = self
             .entities
@@ -1286,6 +1360,8 @@ impl Parser {
         let dummy = self.dummy();
         let turn = s.turn;
         let left = Seen {
+            creation: None,
+            reanimation: None,
             unopposed: reserve && !s.board.is_empty(),
             secrets: self.secrets(local),
             deity: s.deity,
@@ -1297,6 +1373,8 @@ impl Parser {
             board: s.board,
         };
         let right = Seen {
+            creation: None,
+            reanimation: None,
             unopposed: reserve && !s.opponent_board.is_empty(),
             secrets: self.secrets(dummy),
             deity: self.deity(dummy),
@@ -1389,7 +1467,27 @@ impl Parser {
             c.after_opening = true
         }
         let duos = s.mode == "duos";
-        let Wave { left, right, .. } = self.pair(cat, s, (local, hero, e), reserve);
+        let Wave {
+            mut left,
+            mut right,
+            ..
+        } = self.pair(cat, s, (local, hero, e), reserve);
+        if self.wave_key.0 != turn
+            && let Some(stage) = self.tape.stages.get(&turn)
+        {
+            stage.pending_copy(&mut left, true);
+            stage.pending_copy(&mut right, false);
+        }
+        for (boards, id, side) in [
+            (&self.first_boards[0], pid, &mut left),
+            (&self.first_boards[1], enemy, &mut right),
+        ] {
+            if boards.iter().any(|(p, b)| *p == id && b.turn == turn) {
+                for c in &mut side.board {
+                    c.combat.wingmen = false;
+                }
+            }
+        }
         self.wave_key = key;
         self.changes += 1;
         if duos && enemy > 0 && enemy != pid {

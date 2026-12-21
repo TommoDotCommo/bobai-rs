@@ -18,6 +18,8 @@ pub struct Review {
     pub blockers: BTreeMap<String, usize>,
     pub flags: Vec<Flag>,
     #[serde(default)]
+    pub diagnoses: Vec<Flag>,
+    #[serde(default)]
     pub calibration: crate::validation::Calibration,
     #[serde(default)]
     pub regression: crate::regression::Summary,
@@ -69,6 +71,77 @@ pub(crate) fn stall_explains(stalls: i32, ours: bool, enemy: bool, outcome: usiz
     stalls > 0 && matches!((ours, enemy, outcome), (true, false, 2) | (false, true, 0))
 }
 
+// Compare only the observed wave with its own attacks. The closest prefix
+// is evidence for investigation, never a proof of the cause of a team loss.
+fn diagnose(
+    t: &Tape,
+    cat: &Catalog,
+    game: &str,
+    turn: i32,
+    only: Option<usize>,
+    summary: String,
+) -> Flag {
+    let mut note = "No comparable attack sequence recorded".to_owned();
+    let mut wave = only;
+    for (i, w) in t.waves.iter().filter(|w| w.left.turn == turn).enumerate() {
+        let n = i + 1;
+        if only.is_some_and(|j| j != n) {
+            continue;
+        }
+        let hits = t
+            .attacks
+            .iter()
+            .filter(|h| h.turn == turn && h.wave == n && h.ours == w.ours)
+            .collect::<Vec<_>>();
+        if hits.is_empty() {
+            continue;
+        }
+        wave = Some(n);
+        if let Some(issue) = combat::wave_issue(w) {
+            note = format!("Wave {n} · {issue}");
+            break;
+        }
+        let Some(r) = crate::combat_lab::analyze(w, cat, &hits) else {
+            continue;
+        };
+        let Some(sim) = combat::example_fight(w, cat, r.best) else {
+            continue;
+        };
+        let label = format!(
+            "Wave {n} · closest trial {} · {} of {} opening pairs",
+            r.best + 1,
+            r.matched,
+            hits.len()
+        );
+        if let Some((_, stats)) = crate::combat_lab::stat_difference(&sim, &hits) {
+            note = format!("{label} · {stats}");
+            break;
+        }
+        if let Some(h) = hits.get(r.matched) {
+            let other = sim
+                .events
+                .iter()
+                .filter(|e| e.kind == "Strike")
+                .nth(r.matched)
+                .map_or("end of attacks", |e| &e.detail);
+            note = format!(
+                "{label} · attack {} · recorded {} → {} · simulated {other}",
+                r.matched + 1,
+                h.attacker,
+                h.defender
+            );
+            break;
+        }
+        note = format!("{label} · recorded pairs and stats matched");
+    }
+    Flag {
+        game: game.into(),
+        turn,
+        wave,
+        detail: format!("{summary} · {note}"),
+    }
+}
+
 impl Review {
     fn check(&mut self, game: &str, turn: i32, kind: &str, odds: [i32; 3], result: usize) {
         if odds[result] == 0 {
@@ -108,6 +181,15 @@ impl Review {
                         e.odds,
                         if result == 0 { "Win" } else { "Loss" },
                     );
+                    let decisive = e.odds[0] + e.odds[2];
+                    if decisive > 0 && e.odds[result] * 5 <= decisive {
+                        let desc = format!(
+                            "{} · {:.1}% chance among decisive trials",
+                            if result == 0 { "Win" } else { "Loss" },
+                            100.0 * f64::from(e.odds[result]) / f64::from(decisive)
+                        );
+                        r.diagnoses.push(diagnose(t, cat, game, turn, None, desc));
+                    }
                     if e.odds[result] > 0 {
                         r.reproduced.push((turn, None));
                     }
@@ -177,6 +259,14 @@ impl Review {
                     if let Some(card) = later_card(t, w, number) {
                         detail.push_str(&format!(" · {card}"));
                     }
+                    r.diagnoses.push(diagnose(
+                        t,
+                        cat,
+                        game,
+                        turn,
+                        Some(number),
+                        "Unmatched handoff".into(),
+                    ));
                     r.flags.push(Flag {
                         game: game.clone(),
                         wave: Some(number),
@@ -200,6 +290,7 @@ impl Review {
             *self.blockers.entry(k).or_default() += n;
         }
         self.flags.append(&mut other.flags);
+        self.diagnoses.append(&mut other.diagnoses);
         let a = &mut self.calibration;
         let b = other.calibration;
         a.rounds += b.rounds;
@@ -325,6 +416,8 @@ mod tests {
         }
         let r = Review::run(&[("game".into(), t)], &Catalog::default());
         assert_eq!(r.flags.len(), 1);
+        assert_eq!(r.diagnoses.len(), 1);
+        assert_eq!(r.diagnoses[0].wave, r.flags[0].wave);
         assert!(r.flags[0].detail.contains("Wintergrasp Ghoul"));
         assert!(!r.flags[0].detail.contains("Other"));
     }

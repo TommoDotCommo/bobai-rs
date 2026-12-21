@@ -332,18 +332,39 @@ impl History {
         self.read_recordings(|raw| serde_json::from_str(raw))
     }
     pub(crate) fn combat_recordings(&self) -> Result<Vec<(String, crate::coach::Tape)>> {
-        // Skip recruit decisions, hand history and timeline snapshots in the worker.
+        // Skip decisions and retain only the attached effects from each checkpoint.
         #[derive(serde::Deserialize, Default)]
         #[serde(default)]
         struct CombatOnly {
+            stages: std::collections::BTreeMap<i32, Effects>,
             waves: Vec<crate::log::Wave>,
             teams: std::collections::BTreeMap<i32, [crate::log::Seen; 4]>,
             fights: std::collections::BTreeMap<i32, String>,
             attacks: Vec<crate::log::Attack>,
         }
+        #[derive(serde::Deserialize, Default)]
+        #[serde(default)]
+        struct Effects {
+            opening: Option<crate::log::Wave>,
+            effects: std::collections::BTreeMap<String, Vec<crate::coach::Attachment>>,
+        }
         self.read_recordings(|raw| {
             let t: CombatOnly = serde_json::from_str(raw)?;
             Ok(crate::coach::Tape {
+                stages: t
+                    .stages
+                    .into_iter()
+                    .map(|(turn, e)| {
+                        (
+                            turn,
+                            crate::coach::CombatStages {
+                                effects: e.effects,
+                                opening: e.opening,
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .collect(),
                 waves: t.waves,
                 teams: t.teams,
                 fights: t.fights,
@@ -375,7 +396,9 @@ impl History {
                 r.get::<_, i32>(2)?,
                 r.get::<_, String>(1)?
             );
-            games.push((name, decode(&r.get::<_, String>(3)?)?));
+            let mut tape = decode(&r.get::<_, String>(3)?)?;
+            tape.restore_effects();
+            games.push((name, tape));
         }
         Ok(games)
     }

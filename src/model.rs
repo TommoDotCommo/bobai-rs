@@ -79,6 +79,12 @@ pub struct CombatTags {
     pub assemblers: [u8; 2],
     pub golem: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sacrifice: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wingmen: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub beast_aura: Option<i32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub jaws_of_death: bool,
     #[serde(skip_serializing_if = "CombatTags::no_menace")]
     pub menace: [u8; 2],
@@ -91,6 +97,14 @@ pub struct Cruiser {
     pub death: i32,
 }
 impl CombatTags {
+    pub(crate) fn observe_beasts(&mut self, stats: [Option<i32>; 2]) {
+        if let [Some(a), Some(h)] = stats
+            && a == h
+            && (0..=100000).contains(&a)
+        {
+            self.beast_aura = Some(a);
+        }
+    }
     fn no_menace(v: &[u8; 2]) -> bool {
         *v == [0, 0]
     }

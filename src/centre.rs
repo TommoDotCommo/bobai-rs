@@ -1726,6 +1726,19 @@ impl Desk {
                     check.stalemates
                 ));
             }
+            if !check.diagnoses.is_empty() {
+                egui::CollapsingHeader::new(format!("Investigate unusual results · {}",check.diagnoses.len())).default_open(true).show(ui,|ui|{
+                    ui.small("Recorded outcomes at 20% or less among decisive trials, plus unmatched handoffs. Random targets and missing log events can also explain differences.");
+                    for item in &check.diagnoses{
+                        if link_button(ui,format!("{} · T{}",item.game,item.turn)).clicked()
+                            && let Some(game)=self.records.iter().position(|(name,_)|name==&item.game)
+                            && let Some(step)=self.records[game].1.steps.iter().rposition(|v|v.state.turn==item.turn){
+                                self.page=2; self.game=game; self.step=step; self.show_move=false;self.sandbox.open(item.wave.unwrap_or(1));
+                            }
+                        rich(ui,&item.detail);
+                    }
+                });
+            }
             if !check.flags.is_empty() {
                 ui.small("No trial reproduced these results or board changes. Cards appearing later may be summons. Select a match to inspect the turn.");
                 for flag in &check.flags {
