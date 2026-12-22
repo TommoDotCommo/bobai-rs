@@ -48,6 +48,8 @@ const TRACKER_WIDTH: i32 = 352;
 const TAB_WIDTH: i32 = 51;
 #[path = "browser.rs"]
 mod browser;
+#[path = "guides.rs"]
+mod guides;
 #[path = "hud.rs"]
 mod hud;
 #[path = "marker.rs"]
@@ -58,6 +60,8 @@ mod meta;
 mod runs;
 #[path = "scout.rs"]
 mod scout;
+#[path = "stage.rs"]
+mod stage;
 use hud::*;
 // Colours are 0xBBGGRR and match the Control Centre.
 /// Keep a picture's own transparency instead of blending it.
@@ -72,6 +76,10 @@ const RED: u32 = 0x9585ff;
 const EDGE: u32 = 0x493036;
 /// Width of the advisor panel in design units.
 const ADVISOR_WIDTH: i32 = 378;
+/// Leaves room for the resource strip above it and the countdown below it.
+const ADVISOR_TOP: i32 = 84;
+/// Between the name of the tavern and the list of players.
+const TRACKER_TOP: i32 = 98;
 // Panels are designed for a 1080p game. One design unit covers this many pixels.
 static UNIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
 static OPACITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(248);
@@ -335,17 +343,22 @@ impl Images {
             {
                 continue;
             }
+            // Heroes have a painting but no card. It covers every skin too.
+            let hero = d.card_type == "HERO";
             let suffix = if d.normal_db.is_some() { "_triple" } else { "" };
-            let public = format!("{id}{suffix}.png");
+            let public = if hero {
+                format!("256x/{id}.jpg")
+            } else {
+                format!("{id}{suffix}.png")
+            };
             let mut h = std::collections::hash_map::DefaultHasher::new();
             (
                 &public, &d.name, d.tier, d.attack, d.health, d.cost, &d.text, &d.tribes,
             )
                 .hash(&mut h);
-            files.insert(
-                id.clone(),
-                (public, format!("{id}-{:016x}.png", h.finish())),
-            );
+            let kind = if hero { "jpg" } else { "png" };
+            let local = format!("{id}-{:016x}.{kind}", h.finish());
+            files.insert(id.clone(), (public, local));
         }
         let (queue, jobs) = mpsc::sync_channel::<String>(128);
         let (done, ready) = mpsc::channel();
@@ -370,19 +383,23 @@ impl Images {
                         if path.exists() {
                             return Ok(());
                         }
-                        let url = format!(
-                            "https://art.hearthstonejson.com/v1/bgs/latest/enUS/256x/{name}"
-                        );
+                        let hero = name.ends_with(".jpg");
+                        let folder = if hero { "" } else { "bgs/latest/enUS/256x/" };
+                        let url = format!("https://art.hearthstonejson.com/v1/{folder}{name}");
                         let mut buf = vec![];
                         http.get(&url)
                             .call()?
                             .into_reader()
                             .take(2000000)
                             .read_to_end(&mut buf)?;
-                        let im =
-                            image::load_from_memory_with_format(&buf, image::ImageFormat::Png)?;
+                        let format = if hero {
+                            image::ImageFormat::Jpeg
+                        } else {
+                            image::ImageFormat::Png
+                        };
+                        let im = image::load_from_memory_with_format(&buf, format)?;
                         ensure!(
-                            im.width() >= 128 && im.height() > im.width(),
+                            im.width() >= 128 && (hero || im.height() > im.width()),
                             "Incomplete card"
                         );
                         let temp = path.with_extension(format!("{}-{n}.part", std::process::id()));
@@ -516,6 +533,7 @@ impl Window {
     }
     unsafe fn hide(&self) {
         ShowWindow(self.0, SW_HIDE);
+        stage::remove(self.0);
     }
     /// Soft outer corners. Headers join the panel below them.
     unsafe fn shape(&self, s: &Surface, w: usize, h: usize, design_h: i32) {
@@ -552,13 +570,23 @@ impl Window {
         if !s.marker {
             self.shape(s, size.cx as usize, size.cy as usize, h);
         }
+        self.blit(
+            s,
+            pt,
+            size,
+            OPACITY.load(std::sync::atomic::Ordering::Relaxed),
+        );
+        ShowWindow(self.0, SW_SHOWNOACTIVATE);
+    }
+    /// Put finished pixels on the screen, everything in screen pixels.
+    unsafe fn blit(&self, s: &Surface, pt: POINT, size: SIZE, alpha: u8) {
         GdiFlush();
         SetMapMode(s.dc, MM_TEXT);
         let src = POINT { x: 0, y: 0 };
         let blend = BLENDFUNCTION {
             BlendOp: 0,
             BlendFlags: 0,
-            SourceConstantAlpha: OPACITY.load(std::sync::atomic::Ordering::Relaxed),
+            SourceConstantAlpha: alpha,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         let ok = UpdateLayeredWindow(
@@ -578,15 +606,28 @@ impl Window {
         }
         if let Some(folder) = env::var_os("BOBAI_PREVIEW_DIR") {
             let pixels = s.pixels();
-            image::RgbaImage::from_fn(size.cx as u32, size.cy as u32, |x, y| {
+            let picture = image::RgbaImage::from_fn(size.cx as u32, size.cy as u32, |x, y| {
                 let [b, g, r, a] = pixels[y as usize * s.stride + x as usize].to_le_bytes();
                 let straight = |v: u8| ((v as u16 * 255) / a.max(1) as u16).min(255) as u8;
                 image::Rgba([straight(r), straight(g), straight(b), a])
-            })
-            .save(PathBuf::from(folder).join(format!("{}.png", self.1)))
-            .expect("write preview");
+            });
+            picture
+                .save(PathBuf::from(folder).join(format!("{}.png", self.1)))
+                .expect("write preview");
+            stage::put(self.0, pt, alpha, picture);
         }
-        ShowWindow(self.0, SW_SHOWNOACTIVATE);
+    }
+    /// Show a window above BobAI's other windows without taking the focus.
+    unsafe fn raise(&self) {
+        SetWindowPos(
+            self.0,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
     }
 }
 impl Drop for Window {
@@ -629,6 +670,18 @@ struct Settings {
     picks: bool,
     rows: [[i32; 3]; 5],
     warp: [i32; 3],
+    /// When the next move appears.
+    assist: bobai::moment::Assist,
+    /// Draw moves on the table.
+    guides: bool,
+    /// Point at a card to ask about it.
+    ask: bool,
+    last_call: bool,
+    /// Flash cards that should not be rolled away.
+    flash: bool,
+    sound: bool,
+    /// Fades and pulses.
+    motion: bool,
     hotkeys: bool,
     hide_solo: Option<bool>,
     /// Panel size on top of the automatic fit, in percent.
@@ -646,7 +699,8 @@ impl Default for Settings {
             focus: true,
             keep_visible: true,
             compact: false,
-            folded: false,
+            // Open, it covers the game's own list of players.
+            folded: true,
             enabled: true,
             counters: true,
             images: true,
@@ -660,14 +714,21 @@ impl Default for Settings {
             threats: true,
             picks: true,
             rows: [
-                [500, 367, 127],
-                [500, 686, 140],
+                [500, 367, 129],
+                [500, 686, 129],
                 [475, 895, 105],
                 [500, 320, 282],
                 [500, 302, 265],
             ],
             // Unmeasured default. Align it once from the right-click menu.
             warp: [500, 367, 150],
+            assist: Default::default(),
+            guides: true,
+            ask: true,
+            last_call: true,
+            flash: true,
+            sound: false,
+            motion: true,
             hotkeys: true,
             hide_solo: None,
             size: 100,
@@ -692,6 +753,11 @@ impl Settings {
     fn place(&mut self, r: &RECT, next: i32) {
         let px = |v: i32| (v as f64 * next as f64 / 100.).round() as i32;
         let old = std::mem::replace(&mut self.unit, next).max(1);
+        let height = r.bottom - r.top;
+        // The advisor used to start lower, where it hid the game's countdown.
+        if self.advisor == [r.right - px(ADVISOR_WIDTH + 16), r.top + height / 6] {
+            self.advisor = [-1, -1];
+        }
         for (pos, w, left) in [
             (&mut self.advisor, ADVISOR_WIDTH, false),
             (&mut self.tracker, TRACKER_WIDTH, true),
@@ -712,7 +778,7 @@ impl Settings {
                     } else {
                         r.right - px(w + 16)
                     },
-                    r.top + (r.bottom - r.top) / 6,
+                    r.top + px(if left { TRACKER_TOP } else { ADVISOR_TOP }),
                 ]
             }
         }
@@ -728,9 +794,13 @@ impl Settings {
             .ok()
             .and_then(|b| serde_json::from_slice::<Self>(&b).ok())
         {
-            // Migrate only the former default. Respect hand-aligned rows.
-            if s.rows[0] == [500, 302, 140] {
-                s.rows[0] = Self::default().rows[0];
+            // Migrate only former defaults. Respect hand-aligned rows.
+            let fresh = Self::default().rows;
+            if matches!(s.rows[0], [500, 302, 140] | [500, 367, 127]) {
+                s.rows[0] = fresh[0];
+            }
+            if s.rows[1] == [500, 686, 140] {
+                s.rows[1] = fresh[1];
             }
             return s;
         }
@@ -820,6 +890,13 @@ impl Scroll {
         window.show(&crop, pos[0], pos[1], visible);
     }
 }
+/// What a marker may still say while the player thinks alone: facts, no advice.
+fn hush(label: &str) -> &str {
+    ["TRIPLE", "PAIR", "CORE", "SUPPORT"]
+        .into_iter()
+        .find(|fact| label.ends_with(fact))
+        .unwrap_or("")
+}
 fn load_pin(root: &Path, cat: &Catalog) -> Option<String> {
     let name = fs::read_to_string(root.join("pinned-build.txt")).ok()?;
     cat.builds
@@ -866,6 +943,11 @@ struct Ui {
     since: Instant,
     align: Option<usize>,
     manual: Option<usize>,
+    guides: guides::Guides,
+    /// The next move may be shown now. Off while the player thinks alone.
+    speaks: bool,
+    /// A short word in the header after a shortcut.
+    notice: Option<(String, Instant)>,
 }
 impl Ui {
     unsafe fn new(settings: Settings, images: Images) -> Self {
@@ -902,9 +984,14 @@ impl Ui {
             since: Instant::now(),
             align: None,
             manual: None,
+            // Last, so that marks and answers lie above the panels.
+            guides: guides::Guides::new(),
+            speaks: true,
+            notice: None,
         }
     }
-    unsafe fn hide(&self) {
+    unsafe fn hide(&mut self) {
+        self.guides.clear();
         for win in [
             &self.right,
             &self.left,
@@ -999,7 +1086,9 @@ impl Ui {
         let s = &self.settings;
         let [x, y] = s.advisor.map(design);
         let head = Surface::new(ADVISOR_WIDTH, HEAD);
-        head.advisor_header(v, s, self.align.is_some());
+        let quiet = !self.speaks && (v.picking || !v.plan.is_empty());
+        let notice = self.notice.as_ref().map(|(text, _)| text.as_str());
+        head.advisor_header(v, s, self.align.is_some(), quiet, notice);
         self.right.show(&head, x, y, HEAD);
         // Attach resources to the draggable advisor, moving below the header
         // only when the saved position leaves no room above it.
@@ -1046,10 +1135,25 @@ impl Ui {
         for fight in &v.prior_fights {
             py = a.fight_summary(py, fight);
         }
+        if !v.in_combat {
+            for text in &v.reminders {
+                py = a.reminder(py, text);
+            }
+        }
         let top = py;
         let mut steps = vec![];
-        py = a.advice(v, s, &mut self.images, top, &mut steps);
-        if s.images {
+        let story = v.story.as_ref().filter(|_| v.context.is_empty());
+        let next_fight = v.ready() && !v.rivals.is_empty() && !s.compact;
+        py = if let Some(story) = story {
+            a.story(top, story)
+        } else if quiet {
+            a.quiet(top, s.assist)
+        } else if next_fight {
+            a.next_fight(top, v, s.images.then_some(&mut self.images))
+        } else {
+            a.advice(v, s, &mut self.images, top, &mut steps)
+        };
+        if s.images && story.is_none() && !quiet && !next_fight {
             let end = steps.first().map_or(py, |v| v.0);
             steps.insert(0, (top, end, 0));
             for (start, end, index) in steps {
@@ -1084,14 +1188,15 @@ impl Ui {
             };
             py += a.text(14, py, 350, 16, MINT, true, &text) + 4;
         }
-        if !s.compact {
+        if !s.compact && story.is_none() {
             if v.plan.is_empty()
+                && !quiet
                 && (!v.in_combat || v.odds.is_none())
                 && !v.advice.detail.is_empty()
             {
                 py += a.text(16, py + 4, 346, 17, DIM, false, &v.advice.detail) + 6;
             }
-            if s.focus {
+            if s.focus || quiet {
                 for (label, msg) in &v.notes {
                     match label.as_str() {
                         "Hold" => py = a.insight(py, label, msg, RED),
@@ -1101,7 +1206,12 @@ impl Ui {
                 }
                 // The build panel underneath already shows the plan.
                 let planned = self.pin_guide.is_some() || self.guide.is_some();
-                if let Some((label, msg)) = v.focus_hint().filter(|(k, _)| k != "PLAN" || !planned)
+                if let Some((label, msg)) = v
+                    .focus_hint()
+                    .filter(|(k, _)| k != "PLAN" || !planned)
+                    .filter(|(k, _)| !quiet || matches!(k.as_str(), "RISK" | "CLEAVE"))
+                    // The arrow on the table says it better.
+                    .filter(|(k, _)| k != "ORDER" || !s.guides || v.cues.is_empty())
                 {
                     py += 3;
                     let color = if matches!(label.as_str(), "RISK" | "CLEAVE") {
@@ -1160,35 +1270,69 @@ impl Ui {
                     "Odds hidden · scouting is over two turns old",
                 ) + 12;
             } else if let Some(odds) = v.odds {
-                py = a.odds(py + 3, v, odds);
+                // The boards above already say how old the estimate is.
+                let note = if next_fight { "" } else { &v.matchup };
+                py = a.odds(py + 3, note, odds);
             }
         }
         let available = r.bottom - y - HEAD;
+        // The game counts down on the right edge of the table. Leave it visible:
+        // advice goes above it and the build guide below it.
+        let clock = {
+            let t = bobai::table::Table {
+                w: (screen.right - screen.left) as f64,
+                h: (screen.bottom - screen.top) as f64,
+                rows: &s.rows,
+            };
+            let spot = bobai::table::Spot::Clock;
+            let ((cx, cy), (rx, ry)) = (t.at(spot), t.reach(spot));
+            RECT {
+                left: r.left + design((cx - rx) as i32),
+                top: r.top + design((cy - ry) as i32),
+                right: r.left + design((cx + rx) as i32),
+                bottom: r.top + design((cy + ry) as i32),
+            }
+        };
+        let over = x < clock.right && x + ADVISOR_WIDTH > clock.left;
+        let below = r.bottom - clock.bottom - 16;
+        let split = over && y + HEAD + py + 5 <= clock.top - 6 && below >= 150;
         let guide = Surface::new(378, 400);
         let (height, targets) = if let Some(page) = self.pin_guide.as_ref().or(self.guide.as_ref())
             && available >= 180
         {
+            let space = if split {
+                below
+            } else {
+                available
+                    - if v.in_combat {
+                        (py + 18).min(available - 150)
+                    } else {
+                        130.min(available - 150)
+                    }
+            };
             guide.guide(
                 page,
                 &mut self.images,
                 s.images,
                 v.in_combat,
                 self.pin_guide.is_some(),
-                (available
-                    - if v.in_combat {
-                        (py + 18).min(available - 150)
-                    } else {
-                        130.min(available - 150)
-                    })
-                .clamp(78, 395),
+                space.clamp(78, 395),
             )
         } else {
             (0, vec![])
         };
-        let room = (available - height - 8).max(1);
+        let room = if split {
+            available
+        } else {
+            (available - height - 8).max(1)
+        };
         let shown = (py + 5).min(room);
         if height > 0 {
-            let top = y + HEAD + shown + 6;
+            let top = if split {
+                clock.bottom + 8
+            } else {
+                y + HEAD + shown + 6
+            };
             self.pinned.show(&guide, x, top, height);
             for (mut hit, key) in targets {
                 hit.left += x;
@@ -1499,6 +1643,16 @@ impl Ui {
             }
             let role = badge.role;
             let mut label = badge.label.as_str();
+            if self.align.is_none() && !enemy {
+                if quiet {
+                    if z >= 3 {
+                        continue;
+                    }
+                    label = hush(label);
+                } else if s.guides {
+                    label = bobai::marks::beside(&v.cues, z, badge.slot, label);
+                }
+            }
             let simple = s.focus && !enemy && z < 2 && self.align.is_none();
             if simple {
                 if !matches!(label, "BUY · TRIPLE" | "BUY · PAIR") {
@@ -1548,7 +1702,7 @@ impl Ui {
                 continue;
             }
             let shop = matches!(z, 0 | bobai::view::WARP_ZONE) && !enemy;
-            let [cx, cy, space] = if enemy && s.rows[0] == [500, 367, 127] {
+            let [cx, cy, space] = if enemy && s.rows[0] == Settings::default().rows[0] {
                 [500, 302, 140]
             } else {
                 s.row(z)
@@ -1605,6 +1759,47 @@ impl Ui {
         for w in &self.badges[used..] {
             w.hide()
         }
+    }
+    /// Whether one of the panels lies under this point.
+    unsafe fn on_panel(&self, pt: POINT) -> bool {
+        [
+            &self.right,
+            &self.left,
+            &self.advisor,
+            &self.tracker,
+            &self.pinned,
+            &self.counter,
+            &self.preview,
+            &self.scout_panel,
+        ]
+        .into_iter()
+        .any(|w| {
+            let mut r: RECT = std::mem::zeroed();
+            IsWindowVisible(w.0) != 0 && GetWindowRect(w.0, &mut r) != 0 && PtInRect(&r, pt) != 0
+        })
+    }
+    /// Marks and answers on the table. Returns true while something still moves.
+    unsafe fn layer(
+        &mut self,
+        v: &View,
+        screen: &RECT,
+        cat: &Catalog,
+        now: f64,
+        pointer: Option<POINT>,
+        live: bool,
+    ) -> bool {
+        let pin = self.pin.as_ref();
+        let scene = guides::Scene {
+            v,
+            settings: &self.settings,
+            screen: *screen,
+            now,
+            speaks: self.speaks,
+            live: live && self.align.is_none(),
+            pin: cat.builds.iter().find(|b| Some(&b.name) == pin),
+            pointer: pointer.filter(|p| !self.on_panel(*p)),
+        };
+        self.guides.update(&scene, &mut self.images)
     }
     unsafe fn tooltip(&mut self, screen: &RECT, pt: POINT, cat: &Catalog, v: &View) {
         let r = &design_rect(screen);
@@ -1793,7 +1988,12 @@ impl Ui {
             ("Choice ranks", &mut s.picks),
             ("Solo shop grades", &mut s.grades),
             ("Now and later", &mut s.outlook),
-            ("Hotkeys · Ctrl+Shift+B, F, ← →", &mut s.hotkeys),
+            ("Moves on the table", &mut s.guides),
+            ("Answers when you point at a card", &mut s.ask),
+            ("Last call before the shop closes", &mut s.last_call),
+            ("Flash triples and key cards", &mut s.flash),
+            ("Sound for flashed cards", &mut s.sound),
+            ("Hotkeys · Ctrl+Shift+A, B, F, ← →", &mut s.hotkeys),
         ];
         const SIZES: [i32; 6] = [80, 90, 100, 115, 130, 150];
         let mut items: Vec<_> = flags
@@ -1808,6 +2008,7 @@ impl Ui {
                     "Align badges…"
                 },
                 "Partner build…",
+                "When to help…",
                 "Panel size…",
                 "Reset layout",
                 "Control Centre",
@@ -1842,6 +2043,17 @@ impl Ui {
                 }
             }
             _ if extra == 3 => {
+                let all = bobai::moment::Assist::ALL;
+                let names = all
+                    .map(|a| format!("{}  {}", if a == s.assist { "✓" } else { "  " }, a.title()));
+                if let Some(&a) = menu(win, pt, &names)
+                    .checked_sub(1)
+                    .and_then(|i| all.get(i))
+                {
+                    s.assist = a;
+                }
+            }
+            _ if extra == 4 => {
                 let i = menu(
                     win,
                     pt,
@@ -1851,14 +2063,14 @@ impl Ui {
                     s.size = n;
                 }
             }
-            _ if extra == 4 => {
+            _ if extra == 5 => {
                 *s = Settings::default();
                 self.align = None
             }
-            _ if extra == 5 => {
+            _ if extra == 6 => {
                 let _ = launch("centre");
             }
-            _ if extra == 6 => PostQuitMessage(0),
+            _ if extra == 7 => PostQuitMessage(0),
             _ => {}
         }
     }
@@ -1899,9 +2111,15 @@ fn shared(v: &View, idle: bool, root: &Path, cat: &Catalog) -> Option<bobai::lin
         .build_state
         .as_deref()
         .filter(|s| !idle && matches!(s.phase.as_str(), "recruit" | "pick"))?;
-    let build = load_pin(root, cat)
-        .or_else(|| bobai::planner::fit(&s.board, cat).map(|(b, _)| b.name.clone()));
-    bobai::link::Share::new(s, v.plan.first(), build.as_deref())
+    bobai::link::Share::new(s, v.plan.first(), playing(s, root, cat).as_deref())
+}
+/// The build this board is heading for. A pinned one always counts.
+fn playing(s: &State, root: &Path, cat: &Catalog) -> Option<String> {
+    load_pin(root, cat).or_else(|| bobai::planner::fit(&s.board, cat).map(|(b, _)| b.name.clone()))
+}
+/// Tell the drawing thread that new advice is waiting.
+unsafe fn wake(thread: u32) {
+    PostThreadMessageW(thread, WM_NULL, 0, 0);
 }
 /// Shortcuts exist only while Hearthstone is in front, so other apps keep them.
 struct Hotkeys(bool);
@@ -1910,7 +2128,9 @@ impl Hotkeys {
     const FOCUS: usize = 2;
     const NEXT: usize = 3;
     const PREVIOUS: usize = 4;
-    const KEYS: [(usize, u32); 4] = [
+    const ASSIST: usize = 5;
+    const KEYS: [(usize, u32); 5] = [
+        (Self::ASSIST, b'A' as u32),
         (Self::HIDE, b'B' as u32),
         (Self::FOCUS, b'F' as u32),
         (Self::NEXT, VK_RIGHT as u32),
@@ -1985,6 +2205,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
         let (send, commands) = mpsc::channel::<Option<usize>>();
         let worker = cat.clone();
         let cache = root.to_owned();
+        let main_thread = GetCurrentThreadId();
         thread::spawn(move || {
             let mut db = bobai::history::History::open(&cache);
             let mut profile = bobai::endgame::Profile::default();
@@ -1994,9 +2215,15 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             tail.parser.recording = true;
             let mut manual = None;
             let mut reviews_page = Page::default();
+            let mut story = None;
             let mut history = (0, 0, 0);
             let mut force = true;
             let mut link = bobai::link::Runner::new(&cache);
+            let mut book = bobai::notes::Book::open(&cache);
+            let mut recall = bobai::notes::Recall::default();
+            let mut read = Instant::now();
+            let mut pace = bobai::log::Pace::default();
+            let mut fighting = false;
             loop {
                 let partner = link.poll(&worker);
                 if partner.as_ref().map(|l| l.version)
@@ -2009,8 +2236,15 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                     manual = m;
                     force = true
                 }
-                match tail.poll(&logs, &worker) {
-                    Ok(changed) if changed || force => {
+                if read.elapsed() > Duration::from_secs(1) {
+                    read = Instant::now();
+                    force |= book.refresh();
+                }
+                let polled = tail.poll(&logs, &worker);
+                let changed = polled.as_ref().is_ok_and(|c| *c);
+                let ready = pace.ready(changed, fighting, Instant::now());
+                match polled {
+                    Ok(_) if ready || force => {
                         let p = &tail.parser;
                         let mut v =
                             bobai::view::live_view(p, &worker, tail.idle, manual, Some(&profile));
@@ -2040,6 +2274,14 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                                     {
                                         profile = bobai::endgame::Profile::learn(&records);
                                     }
+                                    story = p.completed.last().map(|game| {
+                                        let lesson = db
+                                            .as_ref()
+                                            .ok()
+                                            .and_then(|db| db.recordings().ok())
+                                            .and_then(|r| bobai::insights::lesson(&r));
+                                        bobai::story::Story::tell(game, lesson.as_ref(), &worker)
+                                    });
                                     saved = run_pages(&games, &worker);
                                     if let Some(r) =
                                         p.completed.last().filter(|r| !r.tape.steps.is_empty())
@@ -2084,6 +2326,13 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                             && let Some(s) = p.displayed_state(&worker)
                         {
                             profile.apply(&mut v, &s, p);
+                            let build = (!book.notes.is_empty())
+                                .then(|| playing(&s, &cache, &worker))
+                                .flatten();
+                            v.reminders = recall.now(&book.notes, &s, build.as_deref());
+                        }
+                        if v.context.is_empty() {
+                            v.story = story.clone();
                         }
                         if !saved.is_empty() {
                             if p.results.is_empty() {
@@ -2098,20 +2347,23 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                         if !reviews_page.rows.is_empty() {
                             v.tabs[5].push(reviews_page.clone())
                         }
+                        fighting = v.in_combat;
                         if tx.send((p.games, v)).is_err() {
                             break;
                         }
+                        wake(main_thread);
                         force = false;
                     }
                     Err(_) if !force => {
                         let mut v = View::default();
                         v.advice.name = "Reconnecting to the game log".into();
                         let _ = tx.send((0, v));
+                        wake(main_thread);
                         force = true
                     }
                     _ => {}
                 }
-                thread::sleep(Duration::from_millis(175))
+                thread::sleep(bobai::log::Pace::LOOK)
             }
         });
         let mut v = View::default();
@@ -2126,6 +2378,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
         let mut last_art = Instant::now();
         let mut hotkeys = Hotkeys(false);
         let mut hidden = false;
+        let mut busy = false;
         'app: loop {
             if supervised && supervisor_check.elapsed() >= Duration::from_secs(3) {
                 if tray::status() == "Tracker off" {
@@ -2149,6 +2402,11 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                         Hotkeys::FOCUS => {
                             ui.settings.focus = !ui.settings.focus;
                             ui.settings.compact = false;
+                        }
+                        Hotkeys::ASSIST => {
+                            ui.settings.assist = ui.settings.assist.next();
+                            let title = ui.settings.assist.title();
+                            ui.notice = Some((title.into(), Instant::now()));
                         }
                         key => ui.cycle(&v, key == Hotkeys::NEXT),
                     }
@@ -2222,6 +2480,14 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                                 }
                             } else if !left && x >= 300 {
                                 ui.settings.compact = !ui.settings.compact
+                            } else if !left
+                                && (205..296).contains(&x)
+                                && v.context.is_empty()
+                                && v.story.is_some()
+                            {
+                                // A Control Centre that is already open reads this too.
+                                let _ = fs::write(root.join(centre::DOOR), "replay");
+                                let _ = launch("centre");
                             } else if !left && x >= 205 && ui.align.is_none() {
                                 ui.settings.focus = !ui.settings.focus;
                                 ui.settings.compact = false;
@@ -2316,11 +2582,10 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                 let stamp = fs::metadata(&cfg).and_then(|m| m.modified()).ok();
                 if stamp != settings_time
                     && stamp.is_some()
-                    && let Ok(bytes) = fs::read(&cfg)
-                    && let Ok(next) = serde_json::from_slice(&bytes)
+                    && fs::read(&cfg).is_ok_and(|b| serde_json::from_slice::<Settings>(&b).is_ok())
                 {
                     settings_time = stamp;
-                    ui.settings = next;
+                    ui.settings = Settings::load(&cfg);
                     dirty = true;
                 }
             }
@@ -2405,7 +2670,8 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             if visible != show {
                 visible = show;
                 if !show {
-                    ui.hide()
+                    ui.hide();
+                    busy = false;
                 }
                 dirty = true
             }
@@ -2416,6 +2682,20 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                     dirty = true;
                     old_rect = r
                 }
+                let now = guides::now();
+                let speaks = ui.settings.assist.speaks(&v.clock, now);
+                if speaks != ui.speaks {
+                    ui.speaks = speaks;
+                    dirty = true;
+                }
+                if ui
+                    .notice
+                    .as_ref()
+                    .is_some_and(|(_, at)| at.elapsed() > Duration::from_millis(2200))
+                {
+                    ui.notice = None;
+                    dirty = true;
+                }
                 if dirty {
                     ui.paint(&v, &rect, !game.is_null());
                     dirty = false
@@ -2423,8 +2703,16 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                 let mut pt = POINT { x: 0, y: 0 };
                 GetCursorPos(&mut pt);
                 ui.tooltip(&rect, pt, &cat, &v);
+                // A held button means a card is being dragged, not looked at.
+                let free = front && GetAsyncKeyState(VK_LBUTTON as i32) >= 0;
+                busy = ui.layer(&v, &rect, &cat, now, free.then_some(pt), !game.is_null());
             }
-            thread::sleep(Duration::from_millis(if drag.is_some() { 12 } else { 40 }));
+            if drag.is_some() || busy {
+                thread::sleep(Duration::from_millis(12));
+            } else {
+                // Continue at once when there is new advice or a click.
+                MsgWaitForMultipleObjects(0, null(), 0, 40, QS_ALLINPUT);
+            }
         }
 
         CloseHandle(lock);
@@ -2432,6 +2720,196 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
     }
 }
 
+/// One picture of the whole screen for every state a player can meet.
+unsafe fn scenes(ui: &mut Ui, cat: &Catalog, v: &View, rect: &RECT, folder: &Path) -> Result<()> {
+    use bobai::{
+        cues,
+        moment::{Clock, Loose, loose_ends},
+        planner::Action,
+        story::{Beat, Story},
+        table::{BOARD, SHOP, Spot, Table},
+    };
+    let s = v.build_state.as_deref().context("No shop")?.clone();
+    let now = 72_000.;
+    // Invented opponents: real ones belong to someone's game.
+    let heroes = ["TB_BaconShop_HERO_56", "TB_BaconShop_HERO_15"];
+    // Ask for all art first and give it time to arrive.
+    let cards = s.board.iter().chain(&s.shop).chain(&s.hand);
+    for id in cards.map(|c| c.card_id.as_str()).chain(heroes) {
+        ui.images.read(id, 62, 88);
+    }
+    let start = Instant::now();
+    while !ui.images.pending.is_empty() && start.elapsed() < Duration::from_secs(12) {
+        thread::sleep(Duration::from_millis(50));
+        ui.images.collect();
+    }
+    let mut shoot = |name: &str, v: &View, s: &bobai::model::State, speaks, at: Option<Spot>| {
+        ui.speaks = speaks;
+        ui.settings.motion = false;
+        ui.refresh_pin(v, cat);
+        ui.paint(v, rect, true);
+        let pointer = at.map(|spot| {
+            let t = Table {
+                w: (rect.right - rect.left) as f64,
+                h: (rect.bottom - rect.top) as f64,
+                rows: &ui.settings.rows,
+            };
+            let (x, y) = t.at(spot);
+            POINT {
+                x: rect.left + x as i32,
+                y: rect.top + y as i32,
+            }
+        });
+        for _ in 0..2 {
+            ui.layer(v, rect, cat, now, pointer, true);
+            ui.guides.rested();
+        }
+        ui.layer(v, rect, cat, now, pointer, true);
+        stage::save(
+            &folder.join(format!("Scene {name}.png")),
+            rect,
+            Some(s),
+            &mut ui.images,
+        );
+        ui.guides.clear();
+    };
+    let step = |kind: &'static str, id: i32, target: i32| Action {
+        kind,
+        target_entity_id: id,
+        effect_target_entity_id: target,
+        ..Default::default()
+    };
+    shoot("move", v, &s, true, None);
+    shoot("quiet", v, &s, false, None);
+    let mut noted = v.clone();
+    noted.reminders = vec!["Upgrade before looking for a pair".into()];
+    shoot("note", &noted, &s, false, None);
+    let mut late = v.clone();
+    late.clock = Clock::preview(now, 14.);
+    shoot("last call", &late, &s, true, None);
+    late.loose = vec![];
+    late.cues = vec![];
+    late.badges.clear();
+    late.plan = vec![step("END_TURN", 0, 0)];
+    late.advice.name = "End turn".into();
+    late.odds = Some([58, 6, 36]);
+    late.matchup = "Estimate from the last boards you saw".into();
+    late.rivals = heroes
+        .iter()
+        .enumerate()
+        .map(|(i, id)| bobai::view::Rival {
+            partner: i == 1,
+            hero: cat
+                .cards
+                .values()
+                .find(|d| d.card_id == *id)
+                .map_or_else(|| "Rival".into(), |d| d.name.clone()),
+            card_id: (*id).into(),
+            tier: 5 - i as i32,
+            hp: [24, 9][i],
+            tribe: ["4 Mech", "3 Demon"][i].into(),
+            board: s
+                .board
+                .iter()
+                .chain(&s.shop)
+                .skip(i * 3)
+                .take(6 - i)
+                .cloned()
+                .collect(),
+            age: Some([1, 4][i]),
+        })
+        .collect();
+    shoot("ready", &late, &s, true, None);
+    for zone in [SHOP, BOARD] {
+        if let Some(a) = v
+            .answers
+            .iter()
+            .filter(|a| a.zone == zone)
+            .max_by_key(|a| a.facts.len())
+        {
+            let at = Spot::Card {
+                zone,
+                slot: a.slot,
+                count: a.count,
+            };
+            let name = if zone == SHOP {
+                "ask shop"
+            } else {
+                "ask board"
+            };
+            shoot(name, v, &s, true, Some(at));
+        }
+    }
+    // Moves this shop may not call for, drawn on the same cards.
+    let hand = s.hand.iter().find(|c| c.minion()).map(|c| c.entity_id);
+    let board = s.board.iter().map(|c| c.entity_id).collect::<Vec<_>>();
+    let shop = s.shop.iter().map(|c| c.entity_id).collect::<Vec<_>>();
+    let mut plans = vec![(
+        "sell",
+        vec![
+            step("SELL", board[0], 0),
+            step("BUY", shop[0], 0),
+            step("ROLL", 0, 0),
+        ],
+    )];
+    if let Some(id) = hand {
+        plans.push((
+            "play",
+            vec![step("PLAY", id, board[0]), step("LEVEL", 0, 0)],
+        ));
+    }
+    for (name, plan) in plans {
+        let mut other = v.clone();
+        other.cues = cues::cues(&s, &plan, None);
+        other.loose = loose_ends(&s, &plan);
+        shoot(name, &other, &s, true, None);
+    }
+    let mut swap = late.clone();
+    swap.cues = cues::cues(&s, &late.plan, Some((0, s.board.len() - 1)));
+    swap.loose = vec![Loose {
+        glyph: bobai::ink::Glyph::Swap,
+        text: "Order".into(),
+    }];
+    shoot("order", &swap, &s, true, None);
+    let mut triple = s.clone();
+    let name = triple.shop[1].name.clone();
+    for c in triple.board.iter_mut().take(2) {
+        c.name = name.clone();
+        c.golden = false;
+    }
+    let mut rare = v.clone();
+    rare.build_state = Some(Box::new(triple));
+    shoot("rare", &rare, &s, true, None);
+    let mut over = View {
+        tabs: v.tabs.clone(),
+        ..Default::default()
+    };
+    over.advice.name = "Waiting for the next game".into();
+    let wins = [55, 62, 71, 48, 66, 74, 58, 41, 30, 37, 22];
+    let won = [1, 1, 1, 0, 1, 1, 1, 0, 0, 1, 0];
+    over.story = Some(Story {
+        place: 3,
+        field: 8,
+        hero: s.hero.clone().unwrap_or_default(),
+        build: "Dragons".into(),
+        turn: 11,
+        beats: wins
+            .iter()
+            .zip(won)
+            .enumerate()
+            .map(|(i, (w, won))| Beat {
+                turn: i as i32 + 1,
+                win: Some(*w),
+                won: Some(won == 1),
+            })
+            .collect(),
+        turning: Some("It turned on turn 8: 6 of 7 won before, 1 of 4 after".into()),
+        at: Some(8),
+        lesson: Some("Take the visible triple before refreshing".into()),
+    });
+    shoot("story", &over, &s, true, None);
+    Ok(())
+}
 /// Draw a real decision off the virtual desktop for a local integration check.
 unsafe fn preview(
     ui: &mut Ui,
@@ -2474,7 +2952,10 @@ unsafe fn preview(
                 right: x + 1920,
                 bottom: 1080,
             };
-            ui.settings = Settings::default();
+            ui.settings = Settings {
+                folded: false,
+                ..Default::default()
+            };
             ui.paint(&v, &rect, true);
             ensure!(!v.badges.is_empty(), "No Timewarped markers");
             for (b, win) in v.badges.iter().zip(&ui.badges) {
@@ -2532,7 +3013,14 @@ unsafe fn preview(
                 right: x + width,
                 bottom: width * 9 / 16,
             };
-            ui.settings = Settings::default();
+            ui.settings = Settings {
+                folded: false,
+                ..Default::default()
+            };
+            if env::var_os("BOBAI_PREVIEW_SCENES").is_some() {
+                ui.settings.folded = true;
+                return scenes(ui, cat, &v, &rect, folder);
+            }
             if env::var_os("BOBAI_PREVIEW_LOBBY").is_some() {
                 ui.tab = 0;
                 ui.paint(&v, &rect, true);

@@ -146,6 +146,8 @@ struct Side {
     d: Option<Deity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     w: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    p: Option<FightPower>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     s: Vec<String>,
 }
@@ -160,6 +162,7 @@ impl Side {
             t: s.tier,
             d: s.deity,
             w: s.whelp,
+            p: s.power,
             s: s.secrets.clone(),
         }
     }
@@ -190,6 +193,10 @@ impl Side {
             gems: (gem(self.g.0), gem(self.g.1)),
             deity: self.d,
             whelp: self.w.map(|n| n.clamp(0, MAX_STAT)),
+            power: self.p.map(|p| match p {
+                FightPower::Tentacle(n) => FightPower::Tentacle(n.clamp(0, MAX_STAT)),
+                p => p,
+            }),
             secrets: self.s,
             board,
             ..Default::default()
@@ -321,6 +328,11 @@ mod tests {
         );
         assert_eq!((c.name.as_str(), c.tier), ("Card A", 2));
         assert_eq!(w.left.gems, (3, 2));
+        let mut sent = wave(&cat);
+        sent.right.power = Some(FightPower::Tentacle(i32::MAX));
+        let back = decode(&encode(&sent).unwrap(), &cat).unwrap();
+        assert_eq!(back.right.power, Some(FightPower::Tentacle(MAX_STAT)));
+        assert_eq!(back.left.power, None);
         assert_eq!(simulate(&w, &cat).unwrap(), [100, 0, 0]);
     }
     #[test]

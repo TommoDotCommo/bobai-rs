@@ -1159,7 +1159,7 @@ fn expand(
             } else if let Some(d) = cat.description(c)
                 && !d.text.is_empty()
             {
-                a.detail += &format!(" · {}", d.text.chars().take(85).collect::<String>())
+                a.detail += &format!(" · {}", brief(&d.text, 85))
             }
             let mut x = line.next(a);
             if let Some((sample, weight)) = cat.turns.purchase(s, c)
@@ -2087,6 +2087,15 @@ fn refresh(s: &State) -> Action {
         cost: price,
         ..Default::default()
     }
+}
+/// The start of a text, cut between two words.
+fn brief(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_owned();
+    }
+    let head = text.chars().take(most).collect::<String>();
+    let head = head.rsplit_once(' ').map_or(head.as_str(), |(h, _)| h);
+    format!("{}…", head.trim_end_matches([' ', ',', '.', ':', ';']))
 }
 pub fn refresh_price(s: &State) -> i32 {
     if s.free_refreshes > 0 {

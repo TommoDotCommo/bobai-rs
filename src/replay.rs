@@ -51,10 +51,28 @@ pub(super) fn tile(
     ring: Option<Color>,
     label: Option<&str>,
 ) -> egui::Response {
+    let (r, res) = ui.allocate_exact_size(tile_size(w), Sense::click());
+    face(ui, art, c, r, res.hovered(), ring, label);
+    inspect(&res, &c.card_id);
+    res
+}
+pub(super) fn tile_size(w: f32) -> egui::Vec2 {
+    vec2(w, (w * 0.66).round() + 41.)
+}
+/// The look of a tile anywhere on the page.
+pub(super) fn face(
+    ui: &Panel,
+    art: &mut Art,
+    c: &Card,
+    r: Rect,
+    hot: bool,
+    ring: Option<Color>,
+    label: Option<&str>,
+) {
+    let w = r.width();
     let pic = (w * 0.66).round();
-    let (r, res) = ui.allocate_exact_size(vec2(w, pic + 41.), Sense::click());
     ui.painter()
-        .rect_filled(r, 8., if res.hovered() { LIFT } else { SURFACE });
+        .rect_filled(r, 8., if hot { LIFT } else { SURFACE });
     let picture = Rect::from_min_size(r.min + vec2(3., 3.), vec2(w - 6., pic - 3.));
     if !art.portrait(ui, &c.card_id, picture) {
         ui.painter().rect_filled(picture, 6., INK);
@@ -96,6 +114,9 @@ pub(super) fn tile(
         format!("{} / {}", c.attack, c.health)
     } else if c.card_type == "HERO" {
         "Hero".into()
+    } else if c.cost < 0 {
+        // Already paid for.
+        "Spell".into()
     } else {
         format!("{}g", c.cost)
     };
@@ -126,11 +147,10 @@ pub(super) fn tile(
         p.rect_filled(pill, 8., color);
         p.text(pill.center(), Align2::CENTER_CENTER, text, font, INK);
     }
-    inspect(&res, &c.card_id);
-    res
 }
 impl Art {
-    /// One named row of cards with the chosen ones ringed.
+    /// One named row of cards with the chosen ones ringed. Returns the card
+    /// that was clicked.
     pub(super) fn row(
         &mut self,
         ui: &mut Panel,
@@ -138,10 +158,11 @@ impl Art {
         note: &str,
         cards: &[Card],
         mark: impl Fn(&Card) -> Option<Mark>,
-    ) {
+    ) -> Option<i32> {
         if cards.is_empty() {
-            return;
+            return None;
         }
+        let mut picked = None;
         let gap = 6.;
         let side = if name.is_empty() { 0. } else { 74. };
         let n = cards.len().max(7) as f32;
@@ -163,17 +184,34 @@ impl Art {
             }
             for c in cards {
                 let look = mark(c).map(Mark::look);
-                tile(ui, self, c, w, look.map(|l| l.1), look.map(|l| l.0));
+                if tile(ui, self, c, w, look.map(|l| l.1), look.map(|l| l.0)).clicked() {
+                    picked = Some(c.entity_id);
+                }
             }
         });
         ui.add_space(4.);
+        picked
     }
-    fn table(&mut self, ui: &mut Panel, s: &State, you: &[i32], bob: &[i32]) {
+    pub(super) fn table(
+        &mut self,
+        ui: &mut Panel,
+        s: &State,
+        you: &[i32],
+        bob: &[i32],
+    ) -> Option<i32> {
         let mark = |c: &Card| Mark::of(c.entity_id, you, bob);
-        self.row(ui, "Offers", "Pick one", &s.choices, mark);
-        self.row(ui, "Shop", "", &s.shop, mark);
-        self.row(ui, "Board", &format!("{}/7", s.board.len()), &s.board, mark);
-        self.row(ui, "Hand", &format!("{}/10", s.hand.len()), &s.hand, mark);
+        let board = format!("{}/7", s.board.len());
+        let hand = format!("{}/10", s.hand.len());
+        let mut picked = None;
+        for (name, note, cards) in [
+            ("Offers", "Pick one", &s.choices),
+            ("Shop", "", &s.shop),
+            ("Board", board.as_str(), &s.board),
+            ("Hand", hand.as_str(), &s.hand),
+        ] {
+            picked = self.row(ui, name, note, cards, mark).or(picked);
+        }
+        picked
     }
 }
 fn result_color(result: &str) -> Color {
@@ -286,8 +324,10 @@ fn scrubber(
     });
 }
 /// What you did beside what BobAI wanted.
-fn verdict(ui: &mut Panel, step: &bobai::coach::Step, result: Option<&String>) {
+/// Returns true when the player wants to remember this decision.
+fn verdict(ui: &mut Panel, step: &bobai::coach::Step, result: Option<&String>) -> bool {
     let s = &step.state;
+    let mut remember = false;
     box_ui(ui, |ui| {
         ui.horizontal(|ui| {
             resources(ui, s);
@@ -319,10 +359,21 @@ fn verdict(ui: &mut Panel, step: &bobai::coach::Step, result: Option<&String>) {
                 }
             });
         }
-        if !step.detail.is_empty() {
-            styled(ui, &step.detail, 15.5, MUTED);
-        }
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                remember = ui
+                    .button("Remember this")
+                    .on_hover_text("Write a note that comes back in the game at this moment")
+                    .clicked();
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    if !step.detail.is_empty() {
+                        styled(ui, &step.detail, 15.5, MUTED);
+                    }
+                });
+            });
+        });
     });
+    remember
 }
 /// A page with nothing to show yet, and the way forward.
 pub(super) fn empty(ui: &mut Panel, title: &str, text: &str, button: &str) -> bool {
@@ -401,7 +452,7 @@ impl Desk {
         );
         let step = &tape.steps[self.step];
         let s = &step.state;
-        verdict(ui, step, tape.fights.get(&s.turn));
+        let remember = verdict(ui, step, tape.fights.get(&s.turn));
         self.art.table(
             ui,
             s,
@@ -417,6 +468,9 @@ impl Desk {
             self.tab = i;
         }
         let name = name.clone();
+        if remember {
+            self.note_from(self.game, self.step);
+        }
         match self.tab {
             0 => self.decision_tab(ui, &name),
             1 => self.combat_tab(ui, &name),
@@ -672,6 +726,11 @@ impl Desk {
                         format!("{} · Rylak triggers adjacent Battlecries", b.hero),
                     );
                 }
+            }
+            if let Some(text) = b.power.map(FightPower::explain)
+                && powers.insert(&b.hero)
+            {
+                rich(ui, format!("{} · {text}", b.hero));
             }
             if let Some(n) = b.whelp
                 && powers.insert(&b.hero)

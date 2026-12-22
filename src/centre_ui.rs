@@ -586,6 +586,47 @@ pub(super) fn toggle(ui: &mut Panel, on: &mut bool, name: &str, detail: &str) ->
     res.on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
+/// One of a few large options. Returns true when it was picked.
+pub(super) fn choice(ui: &mut Panel, on: bool, name: &str, detail: &str) -> bool {
+    let width = ui.available_width();
+    let p = ui.painter();
+    let title = p.layout(name.into(), FontId::proportional(17.), WHITE, width - 48.);
+    let text = p.layout(detail.into(), FontId::proportional(14.), MUTED, width - 24.);
+    // Neighbors keep the same height whatever their text does.
+    let lines = match width {
+        _ if detail.is_empty() => 0.,
+        360.0.. => 1.,
+        _ => 3.,
+    };
+    let height = 26. + title.size().y + lines * 19.;
+    let (r, res) = ui.allocate_exact_size(
+        vec2(width, height.max(26. + title.size().y + text.size().y)),
+        egui::Sense::click(),
+    );
+    let how = ui.ctx().animate_bool(res.id, on);
+    let p = ui.painter();
+    let fill = if res.hovered() { LIFT } else { INK };
+    p.rect_filled(r, 9., fill.lerp_to_gamma(Color::from_rgb(33, 58, 62), how));
+    p.rect_stroke(
+        r,
+        9.,
+        Stroke::new(1. + how, EDGE_LINE.lerp_to_gamma(AQUA, how)),
+        egui::StrokeKind::Inside,
+    );
+    let dot = egui::pos2(r.right() - 18., r.top() + 20.);
+    p.circle_stroke(
+        dot,
+        7.,
+        Stroke::new(1.5_f32, MUTED.lerp_to_gamma(AQUA, how)),
+    );
+    p.circle_filled(dot, 4. * how, AQUA);
+    let at = r.min + vec2(12., 9.);
+    let below = title.size().y + 4.;
+    p.galley(at, title, WHITE);
+    p.galley(at + vec2(0., below), text, MUTED);
+    res.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
 /// A key as it appears on a keyboard.
 pub(super) fn key(ui: &mut Panel, name: &str) {
     egui::Frame::new()
@@ -610,8 +651,8 @@ pub(super) fn def_stats(ui: &mut Panel, d: &Def) {
     });
 }
 
-pub(super) fn nav(ui: &mut Panel, i: usize, name: &str, active: bool) -> bool {
-    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), egui::Sense::click());
+pub(super) fn nav(ui: &mut Panel, i: usize, name: &str, active: bool, high: f32) -> bool {
+    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), high), egui::Sense::click());
     let p = ui.painter();
     let col = if active || res.hovered() {
         WHITE
@@ -695,6 +736,26 @@ pub(super) fn nav(ui: &mut Panel, i: usize, name: &str, active: bool) -> bool {
                 p.circle_stroke(point(x, 0.), 4.5, st);
             }
             line(-2., 0., 2., 0.);
+        }
+        // A page with writing on it.
+        10 => {
+            frame(0., 0., 15., 18.);
+            line(-4., -4., 4., -4.);
+            line(-4., 0., 4., 0.);
+            line(-4., 4., 1., 4.);
+        }
+        // A stopwatch.
+        11 => {
+            p.circle_stroke(point(0., 1.5), 7.5, st);
+            line(-2.5, -9., 2.5, -9.);
+            line(0., -2., 0., 2.);
+            line(0., 2., 3., 2.);
+        }
+        // Two rows of cards.
+        12 => {
+            for (x, y) in [(-6.5, -5.), (0., -5.), (6.5, -5.), (-3.5, 5.), (3.5, 5.)] {
+                frame(x, y, 5., 8.);
+            }
         }
         _ => {
             p.circle_stroke(c, 9., st);

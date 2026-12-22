@@ -127,7 +127,7 @@ fn run_app() -> Result<()> {
     );
     if matches!(cmd, "--help" | "help" | "-h") {
         println!(
-            "bobai check | combat-check | combat-auto | insights | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
+            "bobai check | combat-check | combat-auto | engine-check [--details] | engine-play [GAMES] | engine-games [GAMES [PLAYER PLAYER]] | engine-learn | insights | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
         );
         return Ok(());
     }
@@ -189,6 +189,196 @@ fn run_app() -> Result<()> {
                 "{} games reused · {} cases reproduced · {} unmatched · {} blocked · {} regressions",
                 c.reused, c.passed, c.unresolved, c.blocked, c.regressed
             );
+        }
+        "engine-play" => {
+            let rules = bobai::game::rules::Rules::new(&cat);
+            let games = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(2000);
+            let t = bobai::game::play::random_games(&rules, games, 15, 1);
+            println!(
+                "{} random games · {} turns · {} actions · {:.0} turns per second · {} illegal positions",
+                t.games,
+                t.turns,
+                t.actions,
+                t.turns as f64 / t.seconds.max(1e-9),
+                t.broken.len()
+            );
+            for b in t.broken.iter().take(20) {
+                println!("  {b}")
+            }
+        }
+        "engine-learn" => {
+            let rules = bobai::game::rules::Rules::new(&cat);
+            bobai::game::learn::serve(&rules, &cat)?
+        }
+        "engine-games" => {
+            use bobai::game::{
+                bots::{Brain, Greedy, Plan, Planner, Random},
+                learn::{Learner, Net},
+                lobby::{TEAMS, series},
+            };
+            let rules = bobai::game::rules::Rules::new(&cat);
+            println!("{} heroes with a known Hero Power", rules.heroes.len());
+            let games: usize = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(200);
+            // Planning is slow, so it gets fewer games.
+            let mut plan = vec![
+                (games, TEAMS / 2, ["greedy", "random"]),
+                (games, TEAMS, ["greedy", ""]),
+                (games.div_ceil(20), 1, ["planning", "greedy"]),
+            ];
+            // A player is a name from above or the file of a trained network.
+            if let [_, _, a, b, ..] = &args[..] {
+                plan = vec![(games, TEAMS, [a, ""]), (games, 1, [a, b])]
+            }
+            let mut nets = std::collections::HashMap::new();
+            for name in plan.iter().flat_map(|p| p.2) {
+                if !["greedy", "random", "planning", ""].contains(&name) {
+                    nets.insert(name, Net::load(name.as_ref(), &rules)?);
+                }
+            }
+            for (games, better, names) in plan {
+                let title = if better == TEAMS {
+                    format!("{TEAMS} {} teams", names[0])
+                } else {
+                    let rest = TEAMS - better;
+                    format!("{better} {} and {rest} {} teams", names[0], names[1])
+                };
+                let clock = std::time::Instant::now();
+                let make = |seat: usize, seed| -> Box<dyn Brain + '_> {
+                    let name = names[usize::from(seat >= better * 2)];
+                    if let Some(net) = nets.get(name) {
+                        return Box::new(Learner::new(net, seed));
+                    }
+                    match name {
+                        "planning" => Box::new(Planner::new(&cat, Plan::default(), seed)),
+                        "greedy" => Box::new(Greedy::new(seed)),
+                        _ => Box::new(Random::new(seed)),
+                    }
+                };
+                let all = series(&rules, &cat, games, 1, make);
+                let time = clock.elapsed().as_secs_f64();
+                let sum = |f: fn(&bobai::game::lobby::Outcome) -> usize| -> usize {
+                    all.iter().map(f).sum()
+                };
+                let mut turns: Vec<i32> = all.iter().map(|g| g.turns).collect();
+                turns.sort();
+                println!(
+                    "{games} games · {title} · {:.1} games per second · {} actions · {} refused · {} faults",
+                    games as f64 / time.max(1e-9),
+                    sum(|g| g.actions),
+                    sum(|g| g.refused),
+                    sum(|g| g.faults.len())
+                );
+                println!(
+                    "  last turn {} to {}, middle {} · {} fights",
+                    turns.first().unwrap_or(&0),
+                    turns.last().unwrap_or(&0),
+                    turns.get(turns.len() / 2).unwrap_or(&0),
+                    sum(|g| g.fights)
+                );
+                if better < TEAMS {
+                    let mean = |t: std::ops::Range<usize>| {
+                        let n = (t.len() * games).max(1) as f64;
+                        let places = all.iter().flat_map(|g| &g.places[t.clone()]);
+                        places.sum::<usize>() as f64 / n
+                    };
+                    let wins = all.iter().filter(|g| g.places[..better].contains(&1));
+                    println!(
+                        "  average place {:.2} {}, {:.2} {} · {} team first in {} of {games}",
+                        mean(0..better),
+                        names[0],
+                        mean(better..TEAMS),
+                        names[1],
+                        names[0],
+                        wins.count()
+                    );
+                } else {
+                    for turn in 0..15 {
+                        let mut v: Vec<_> = all
+                            .iter()
+                            .filter_map(|g| g.shapes.get(turn))
+                            .flatten()
+                            .collect();
+                        if v.is_empty() {
+                            break;
+                        }
+                        let n = v.len() as f64;
+                        v.sort_by_key(|s| s.stats);
+                        println!(
+                            "  turn {:>2} · tier {:.1} · {:.1} minions · {} stats in the middle",
+                            turn + 1,
+                            v.iter().map(|s| f64::from(s.tier)).sum::<f64>() / n,
+                            v.iter().map(|s| s.minions as f64).sum::<f64>() / n,
+                            v[v.len() / 2].stats
+                        );
+                    }
+                }
+                for f in all.iter().flat_map(|g| &g.faults).take(10) {
+                    println!("  {f}")
+                }
+            }
+        }
+        "engine-check" => {
+            use bobai::game::replay::{Verdict, run};
+            let r = run(&cat, &bobai::history::History::open(&root)?.recordings()?);
+            println!("{}", r.summary());
+            for a in [
+                "BUY", "PLAY", "SELL", "ROLL", "LEVEL", "FREEZE", "POWER", "BOARD", "PASS", "PICK",
+            ] {
+                let [ok, gift, gap, bad, _] = r.count(Some(a));
+                println!(
+                    "  {a:<7}{ok:>4} reproduced {gift:>4} with partner card {gap:>4} missing rules {bad:>4} differ"
+                );
+            }
+            let same = |f: fn(&bobai::game::replay::TurnCheck) -> bool| {
+                r.turns.iter().filter(|t| f(t)).count()
+            };
+            let (right, all) = r
+                .turns
+                .iter()
+                .fold((0, 0), |n, t| (n.0 + t.minions.0, n.1 + t.minions.1));
+            println!(
+                "{} turn changes · Gold {} · upgrade price {} · shop size {} · {right}/{all} minions carried over exactly",
+                r.turns.len(),
+                same(|t| t.gold.is_some_and(|x| x.0 == x.1)),
+                same(|t| t.upgrade.is_some_and(|x| x.0 == x.1)),
+                same(|t| t.shop_size.is_some_and(|x| x.0 == x.1)),
+            );
+            if env::args().any(|a| a == "--details") {
+                for t in &r.turns {
+                    if t.gold.is_some_and(|x| x.0 != x.1)
+                        || t.upgrade.is_some_and(|x| x.0 != x.1)
+                        || t.shop_size.is_some_and(|x| x.0 != x.1)
+                        || !t.notes.is_empty()
+                    {
+                        println!(
+                            "turn {} gold {:?} upgrade {:?} shop {:?} {}",
+                            t.turn,
+                            t.gold.unwrap_or_default(),
+                            t.upgrade.unwrap_or_default(),
+                            t.shop_size.unwrap_or_default(),
+                            t.notes.join(" · ")
+                        )
+                    }
+                }
+                for s in &r.steps {
+                    if let Verdict::Differs(d) = &s.verdict {
+                        println!(
+                            "game {} step {} turn {} {} {}: {}",
+                            s.game + 1,
+                            s.step,
+                            s.turn,
+                            s.action,
+                            s.card,
+                            d.join(" · ")
+                        );
+                    }
+                }
+                let mut gaps: Vec<_> = r.gaps.iter().collect();
+                gaps.sort_by_key(|x| std::cmp::Reverse(*x.1));
+                for (g, n) in gaps {
+                    println!("missing {n:>3} {g}");
+                }
+            }
         }
         "insights" => {
             let r = bobai::insights::run(&root, &cat)?;

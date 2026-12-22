@@ -667,6 +667,7 @@ fn active_battlecruiser_upgrades_use_attached_values() {
     assert_eq!(
         s.board[0].combat.cruiser,
         Some(Cruiser {
+            twice: false,
             shot: 9,
             rally: 16,
             death: 15
@@ -682,6 +683,61 @@ fn active_battlecruiser_upgrades_use_attached_values() {
             .rally,
         0
     );
+    for (id, card) in [
+        (65, "BG31_HERO_801ptie"),
+        (66, "BG31_HERO_801ptje"),
+        (67, "BG22_HERO_001p_t1e"),
+        (68, "BG22_HERO_001p_t1e"),
+    ] {
+        power(
+            &mut p,
+            &format!("FULL_ENTITY - Creating ID={id} CardID={card}"),
+        );
+        for m in [
+            "tag=CARDTYPE value=ENCHANTMENT",
+            "tag=ATTACHED value=61",
+            "tag=ZONE value=PLAY",
+        ] {
+            power(&mut p, m);
+        }
+    }
+    let tags = p.snapshot(&cat).unwrap().board[0].combat;
+    let ship = tags.cruiser.unwrap();
+    assert_eq!((ship.twice, ship.shot), (true, 9));
+    assert_eq!((tags.rebuilt, tags.earth), (true, 2));
+}
+
+#[test]
+fn moving_a_shop_card_is_not_a_purchase() {
+    let cat = Catalog::default();
+    let mut p = Parser::default();
+    p.recording = true;
+    for l in stream().lines() {
+        p.feed(l, &cat);
+    }
+    let options = [
+        "DebugPrintOptions() - id=2",
+        "DebugPrintOptions() -   option 1 type=POWER mainEntity=[entityName=Recruit id=50 zone=PLAY zonePos=1 cardId=Recruit player=12] error=NONE errorParam=",
+        "DebugPrintOptions() -   option 2 type=POWER mainEntity=[entityName=Drag To Buy id=90 zone=PLAY zonePos=0 cardId=TB_BaconShop_DragBuy player=4] error=NONE errorParam=",
+    ];
+    // The game sends the options again after every click.
+    for click in [
+        "SendOption() - selectedOption=1 selectedSubOption=-1 selectedTarget=0 selectedPosition=1",
+        "SendOption() - selectedOption=2 selectedSubOption=-1 selectedTarget=50 selectedPosition=0",
+    ] {
+        for m in options.into_iter().chain([click]) {
+            p.feed(&format!("GameState.{m}"), &cat);
+        }
+    }
+    for m in [
+        "TAG_CHANGE Entity=40 tag=PLAYER_LEADERBOARD_PLACE value=3",
+        "TAG_CHANGE Entity=11 tag=PLAYSTATE value=LOST",
+    ] {
+        p.feed(&format!("GameState.DebugPrintPower() - {m}"), &cat);
+    }
+    let steps = &p.completed[0].tape.steps;
+    let got: Vec<_> = steps.iter().map(|s| (&*s.action, s.played)).collect();
+    assert_eq!(got, [("BUY", 50)]);
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 A Hearthstone Battlegrounds advisor for Duos and Solo. It reads the game's Power log and shows suggestions over the game. It never sends input to Hearthstone.
 
-![Replay page comparing a played card with the advised one](docs/images/replay.png)
+![Game table with the next buy ringed in mint, the step after it numbered, and a short answer above the card under the pointer](docs/images/table.png)
 
 <p>
   <img src="docs/images/focus.png" alt="Overlay recommending a buy, with the next two steps" width="378">
@@ -23,7 +23,10 @@ To update, close the tray tracker and the Control Centre between games, then rep
 
 **While you play**
 
-- Ranks buy, play, sell, pass, refresh and level sequences, and marks the cards on screen
+- Ranks buy, play, sell, pass, refresh and level sequences, and draws the next move on the table itself
+- Speaks up right away, only when you pause, or only before the shop closes
+- Answers when you rest the pointer on a card, and names what you would leave undone at the end of a turn
+- Shows the next opponents with their last seen boards, and your own notes when their moment comes
 - Simulates fights in 1v1 and four-board Duos when the boards are known
 - Picks purchases in the Timewarped Tavern so no Chronum is wasted
 - Tracks a pinned build, scouted opponents and the odds of finding key cards
@@ -31,10 +34,16 @@ To update, close the tray tracker and the Control Centre between games, then rep
 
 **Between games**
 
+- **Drills** ask about decisions from your own games and bring back the ones you missed
+- **Practice table** is a full Duos game against computer players, with moves you can take back and turns you can play again
 - **Overview** recaps your session, picks one lesson from your last game and checks who was right when you ignored the advice
 - **Replay** puts your move beside BobAI's for every decision, charts fight odds and jumps to disagreements and mistakes
 - **Simulator** tests any two boards and shares them as a text code
-- **Cards** and **Builds** hold the card library and build guides
+- **Cards**, **Builds** and **Notes** hold the card library, build guides and your own reminders
+
+![Practice table on turn seven, with BobAI pointing at a card in the shop](docs/images/practice.png)
+
+![Replay page comparing a played card with the advised one](docs/images/replay.png)
 
 ![Simulator page with two Mech boards](docs/images/simulator.png)
 
@@ -57,6 +66,7 @@ These work while Hearthstone is in front. Turn them off under **Overlay**. The Ã
 | --- | --- |
 | Ctrl+Shift+B | Hide or show BobAI |
 | Ctrl+Shift+F | Switch between Focus and Details |
+| Ctrl+Shift+A | Change when BobAI speaks up |
 | Ctrl+Shift+Left / Right | Change tab |
 
 In the Control Centre:
@@ -68,11 +78,14 @@ In the Control Centre:
 | Left / Right | Previous or next decision in Replay |
 | Up / Down | Previous or next turn in Replay |
 | D / M | Next disagreement or mistake in Replay |
+| R / U / F | Refresh, upgrade or freeze in Drills and at the Practice table |
+| 1 to 7 | Buy or pick a card there |
+| Space, Ctrl+Z | Ask BobAI or take a move back at the Practice table |
 | F1 | List all shortcuts |
 
 ## Privacy
 
-Match history, recordings and the personal model stay on your computer. BobAI downloads public card data, statistics and artwork, and checks GitHub for new releases. Those requests contain no match data or player names.
+Match history, recordings, notes, drill results and the personal model stay on your computer. BobAI downloads public card data, statistics and artwork, and checks GitHub for new releases. Those requests contain no match data or player names.
 
 Duos Link is the one feature that shares game data. It sends your turn, hero, board, hand, gold, tier, build and next suggestion directly to your partner, encrypted with your shared code. There is no BobAI server.
 

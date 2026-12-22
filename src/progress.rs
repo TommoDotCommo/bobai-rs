@@ -104,147 +104,161 @@ impl Progress {
                 })
                 .collect()
         });
-        let known = curve.iter().any(|f| f.odds.is_some());
-        let height = if known || waiting { 128. } else { 46. };
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-        let p = ui.painter();
-        p.rect_filled(r, 10., SURFACE);
-        let chart = Rect::from_min_max(r.min + vec2(54., 16.), r.max - vec2(12., 44.));
-        let y = |v: f32| chart.bottom() - chart.height() * v / 100.;
-        let gap = chart.width() / curve.len() as f32;
-        let x = |i: usize| chart.left() + (i as f32 + 0.5) * gap;
         let current = tape.steps.get(*step).map_or(0, |s| s.state.turn);
-        let mut hits = vec![];
-        for (i, f) in curve.iter().enumerate() {
-            let cell = Rect::from_min_max(
-                pos2(x(i) - gap / 2. + 1., r.top() + 4.),
-                pos2(x(i) + gap / 2. - 1., r.bottom() - 4.),
-            );
-            let hit = ui
-                .interact(cell, ui.id().with(("fight", i)), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if f.turn == current || hit.hovered() {
-                p.rect_filled(
-                    cell,
-                    7.,
-                    if f.turn == current {
-                        LIFT
-                    } else {
-                        SURFACE.lerp_to_gamma(LIFT, 0.55)
-                    },
-                );
-            }
-            hits.push(hit);
+        if let Some(turn) = odds_chart(ui, &curve, current, waiting)
+            && let Some(n) = tape.steps.iter().position(|s| s.state.turn == turn)
+        {
+            *step = n;
         }
-        if known {
-            for v in [0., 50., 100.] {
-                p.line_segment(
-                    [pos2(chart.left(), y(v)), pos2(chart.right(), y(v))],
-                    Stroke::new(1.0_f32, EDGE_LINE),
-                );
-                p.text(
-                    pos2(chart.left() - 9., y(v)),
-                    Align2::RIGHT_CENTER,
-                    format!("{v}%"),
-                    FontId::proportional(12.5),
-                    MUTED,
-                );
-            }
-        } else if waiting {
-            p.text(
-                chart.center(),
-                Align2::CENTER_CENTER,
-                "Simulating each fight…",
-                FontId::proportional(14.5),
-                MUTED,
-            );
-        }
-        // Unknown odds leave a break in the line.
-        for (i, pair) in curve.windows(2).enumerate() {
-            if let (Some(a), Some(b)) = (pair[0].odds, pair[1].odds) {
-                p.line_segment(
-                    [pos2(x(i), y(a[0] as f32)), pos2(x(i + 1), y(b[0] as f32))],
-                    Stroke::new(2.0_f32, MUTED),
-                );
-            }
-        }
-        for (i, (f, hit)) in curve.iter().zip(hits).enumerate() {
-            let col = match f.result.as_str() {
-                "Win" => AQUA,
-                "Loss" => ROSE,
-                _ => MUTED,
-            };
-            if let Some([w, ..]) = f.odds {
-                let at = pos2(x(i), y(w as f32));
-                p.circle_filled(at, 7., if f.turn == current { LIFT } else { SURFACE });
-                // Shape carries the result as well as color.
-                match f.result.as_str() {
-                    "Win" => {
-                        p.circle_filled(at, 5., col);
-                    }
-                    "Loss" => {
-                        p.circle_stroke(at, 4.5, Stroke::new(2.0_f32, col));
-                    }
-                    _ => {
-                        p.rect_filled(Rect::from_center_size(at, vec2(8., 8.)), 1., col);
-                    }
-                }
-            }
-            p.text(
-                pos2(x(i), r.bottom() - 30.),
-                Align2::CENTER_CENTER,
-                f.turn,
-                FontId::proportional(14.5),
-                CREAM,
-            );
-            let font = FontId::proportional(12.5);
-            let room = p
-                .layout_no_wrap(f.result.clone(), font.clone(), col)
-                .size()
-                .x
-                < gap - 4.;
-            let short = if matches!(f.result.as_str(), "Win" | "Loss" | "Tie") {
-                &f.result[..1]
-            } else {
-                "–"
-            };
-            p.text(
-                pos2(x(i), r.bottom() - 14.),
-                Align2::CENTER_CENTER,
-                if room { f.result.as_str() } else { short },
-                font,
-                col,
-            );
-            let text = f.odds.map_or_else(
-                || {
-                    if waiting {
-                        "Simulating…".to_owned()
-                    } else {
-                        "No complete boards to simulate".to_owned()
-                    }
-                },
-                |[w, t, l]| format!("Simulated: win {w}% · tie {t}% · loss {l}%"),
-            );
-            if hit
-                .on_hover_text(format!("Turn {} · {}\n{text}", f.turn, f.result))
-                .clicked()
-                && let Some(n) = tape.steps.iter().position(|s| s.state.turn == f.turn)
-            {
-                *step = n;
-            }
-        }
-        p.text(
-            pos2(r.left() + 12., r.bottom() - 30.),
-            Align2::LEFT_CENTER,
-            "Turn",
-            FontId::proportional(12.5),
-            MUTED,
-        );
     }
     /// How lucky the open match was, once its fights are simulated.
     pub(super) fn luck(&self, game: usize) -> Option<String> {
         insights::luck(self.curves.get(&game)?).map(|l| l.summary())
     }
+}
+/// The chance to win every fight and how it ended. Returns the selected turn.
+pub(super) fn odds_chart(
+    ui: &mut Panel,
+    curve: &[Fight],
+    current: i32,
+    waiting: bool,
+) -> Option<i32> {
+    let known = curve.iter().any(|f| f.odds.is_some());
+    let height = if known || waiting { 128. } else { 46. };
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, 10., SURFACE);
+    let chart = Rect::from_min_max(r.min + vec2(54., 16.), r.max - vec2(12., 44.));
+    let y = |v: f32| chart.bottom() - chart.height() * v / 100.;
+    let gap = chart.width() / curve.len() as f32;
+    let x = |i: usize| chart.left() + (i as f32 + 0.5) * gap;
+    let mut picked = None;
+    let mut hits = vec![];
+    for (i, f) in curve.iter().enumerate() {
+        let cell = Rect::from_min_max(
+            pos2(x(i) - gap / 2. + 1., r.top() + 4.),
+            pos2(x(i) + gap / 2. - 1., r.bottom() - 4.),
+        );
+        let hit = ui
+            .interact(cell, ui.id().with(("fight", i)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if f.turn == current || hit.hovered() {
+            p.rect_filled(
+                cell,
+                7.,
+                if f.turn == current {
+                    LIFT
+                } else {
+                    SURFACE.lerp_to_gamma(LIFT, 0.55)
+                },
+            );
+        }
+        hits.push(hit);
+    }
+    if known {
+        for v in [0., 50., 100.] {
+            p.line_segment(
+                [pos2(chart.left(), y(v)), pos2(chart.right(), y(v))],
+                Stroke::new(1.0_f32, EDGE_LINE),
+            );
+            p.text(
+                pos2(chart.left() - 9., y(v)),
+                Align2::RIGHT_CENTER,
+                format!("{v}%"),
+                FontId::proportional(12.5),
+                MUTED,
+            );
+        }
+    } else if waiting {
+        p.text(
+            chart.center(),
+            Align2::CENTER_CENTER,
+            "Simulating each fight…",
+            FontId::proportional(14.5),
+            MUTED,
+        );
+    }
+    // Unknown odds leave a break in the line.
+    for (i, pair) in curve.windows(2).enumerate() {
+        if let (Some(a), Some(b)) = (pair[0].odds, pair[1].odds) {
+            p.line_segment(
+                [pos2(x(i), y(a[0] as f32)), pos2(x(i + 1), y(b[0] as f32))],
+                Stroke::new(2.0_f32, MUTED),
+            );
+        }
+    }
+    for (i, (f, hit)) in curve.iter().zip(hits).enumerate() {
+        let col = match f.result.as_str() {
+            "Win" => AQUA,
+            "Loss" => ROSE,
+            _ => MUTED,
+        };
+        if let Some([w, ..]) = f.odds {
+            let at = pos2(x(i), y(w as f32));
+            p.circle_filled(at, 7., if f.turn == current { LIFT } else { SURFACE });
+            // Shape carries the result as well as color.
+            match f.result.as_str() {
+                "Win" => {
+                    p.circle_filled(at, 5., col);
+                }
+                "Loss" => {
+                    p.circle_stroke(at, 4.5, Stroke::new(2.0_f32, col));
+                }
+                _ => {
+                    p.rect_filled(Rect::from_center_size(at, vec2(8., 8.)), 1., col);
+                }
+            }
+        }
+        p.text(
+            pos2(x(i), r.bottom() - 30.),
+            Align2::CENTER_CENTER,
+            f.turn,
+            FontId::proportional(14.5),
+            CREAM,
+        );
+        let font = FontId::proportional(12.5);
+        let room = p
+            .layout_no_wrap(f.result.clone(), font.clone(), col)
+            .size()
+            .x
+            < gap - 4.;
+        let short = if matches!(f.result.as_str(), "Win" | "Loss" | "Tie") {
+            &f.result[..1]
+        } else {
+            "–"
+        };
+        p.text(
+            pos2(x(i), r.bottom() - 14.),
+            Align2::CENTER_CENTER,
+            if room { f.result.as_str() } else { short },
+            font,
+            col,
+        );
+        let text = f.odds.map_or_else(
+            || {
+                if waiting {
+                    "Simulating…".to_owned()
+                } else {
+                    "No complete boards to simulate".to_owned()
+                }
+            },
+            |[w, t, l]| format!("Simulated: win {w}% · tie {t}% · loss {l}%"),
+        );
+        if hit
+            .on_hover_text(format!("Turn {} · {}\n{text}", f.turn, f.result))
+            .clicked()
+        {
+            picked = Some(f.turn);
+        }
+    }
+    p.text(
+        pos2(r.left() + 12., r.bottom() - 30.),
+        Align2::LEFT_CENTER,
+        "Turn",
+        FontId::proportional(12.5),
+        MUTED,
+    );
+    picked
 }
 impl Art {
     /// Crop the round illustration out of a full card render.
@@ -252,12 +266,20 @@ impl Art {
         let Some(t) = self.texture(ui.ctx(), id) else {
             return false;
         };
-        let tall = (0.254 * r.height() / r.width().max(1.)).min(0.254);
-        let top = 0.172 + (0.254 - tall) * 0.4;
-        egui::Image::new(t)
-            .uv(Rect::from_min_max(pos2(0.315, top), pos2(0.7, top + tall)))
-            .corner_radius(6)
-            .paint_at(ui, r);
+        let shape = r.height() / r.width().max(1.);
+        let uv = if t.size()[0] == t.size()[1] {
+            // A hero is a square painting without a frame.
+            let wide = 0.74 + 0.12 * (1. - shape).clamp(0., 1.);
+            let left = 0.47 - wide / 2.;
+            let tall = (wide * shape).min(0.96);
+            let top = (0.96 - tall) * 0.16;
+            Rect::from_min_max(pos2(left, top), pos2(left + wide, top + tall))
+        } else {
+            let tall = (0.254 * shape).min(0.254);
+            let top = 0.172 + (0.254 - tall) * 0.4;
+            Rect::from_min_max(pos2(0.315, top), pos2(0.7, top + tall))
+        };
+        egui::Image::new(t).uv(uv).corner_radius(6).paint_at(ui, r);
         true
     }
     /// One row of board portraits with golden borders and card previews.

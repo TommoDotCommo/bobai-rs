@@ -11,9 +11,16 @@ pub(super) const BUILDS: usize = 4;
 pub(super) const OVERLAY: usize = 5;
 pub(super) const DATA: usize = 6;
 pub(super) const CHECKS: usize = 7;
+pub(super) const SIMULATOR: usize = 8;
+pub(super) const LINK: usize = 9;
+pub(super) const NOTES: usize = 10;
+pub(super) const DRILLS: usize = 11;
+pub(super) const TABLE: usize = 12;
 /// Page numbers are fixed. The menu lists them in this order.
-pub(super) const ORDER: [usize; 9] = [HOME, LIVE, REPLAY, 8, CARDS, BUILDS, OVERLAY, 9, DATA];
-pub(super) const MENU: [&str; 10] = [
+pub(super) const ORDER: [usize; 12] = [
+    HOME, LIVE, REPLAY, DRILLS, TABLE, SIMULATOR, CARDS, BUILDS, NOTES, OVERLAY, LINK, DATA,
+];
+pub(super) const MENU: [&str; 13] = [
     "Overview",
     "Live game",
     "Replay",
@@ -24,8 +31,11 @@ pub(super) const MENU: [&str; 10] = [
     "Data",
     "Simulator",
     "Duos Link",
+    "Notes",
+    "Drills",
+    "Practice table",
 ];
-const KEYS: [(&str, &[(&str, &str)]); 3] = [
+const KEYS: [(&str, &[(&str, &str)]); 4] = [
     (
         "Anywhere",
         &[
@@ -45,8 +55,19 @@ const KEYS: [(&str, &[(&str, &str)]); 3] = [
         ],
     ),
     (
+        "Drills and practice table",
+        &[
+            ("R  U  F", "Refresh, upgrade or freeze"),
+            ("1–7", "Buy or pick that card"),
+            ("Enter", "Next question or end turn"),
+            ("Space", "Ask BobAI at the practice table"),
+            ("Ctrl Z", "Take back a move at the practice table"),
+        ],
+    ),
+    (
         "In Hearthstone",
         &[
+            ("Ctrl Shift A", "Choose when BobAI speaks up"),
             ("Ctrl Shift B", "Hide or show BobAI"),
             ("Ctrl Shift F", "Switch Focus and Details"),
             ("Ctrl Shift ←  →", "Change tracker tab"),
@@ -66,6 +87,7 @@ enum Hit {
     Job(&'static str),
     Overlay,
     Keys,
+    Note,
 }
 pub(super) struct Shell {
     toasts: Vec<Toast>,
@@ -218,6 +240,10 @@ impl Desk {
                     .frame(egui::Frame::new())
                     .show_separator_line(false)
                     .show_inside(ui, |ui| self.tracker_card(ui, &status, action, narrow));
+                // Every page stays in sight, also in a short window.
+                let around = if narrow { 50. } else { 62. + 4. * 32. };
+                let row = (ui.available_height() - around) / ORDER.len() as f32 - 3.;
+                let row = row.clamp(27., 38.);
                 egui::ScrollArea::vertical()
                     .id_salt("navigation")
                     .show(ui, |ui| {
@@ -231,6 +257,7 @@ impl Desk {
                         for i in ORDER {
                             let section = match i {
                                 HOME => Some("Play"),
+                                DRILLS => Some("Train"),
                                 CARDS => Some("Library"),
                                 OVERLAY => Some("Setup"),
                                 _ => None,
@@ -239,7 +266,7 @@ impl Desk {
                                 ui.add_space(10.);
                                 ui.label(Text::new(format!("   {section}")).size(13.).color(MUTED));
                             }
-                            if nav(ui, i, MENU[i], i == page) {
+                            if nav(ui, i, MENU[i], i == page, row) {
                                 self.page = i;
                             }
                         }
@@ -333,14 +360,21 @@ impl Desk {
         if ctx.input(|i| i.key_pressed(Key::F1)) {
             self.shell.keys = !self.shell.keys;
         }
-        if self.shell.open() || ctx.wants_keyboard_input() || ctx.memory(|m| m.any_popup_open()) {
+        if self.shell.open()
+            || self.pad.open()
+            || ctx.wants_keyboard_input()
+            || ctx.memory(|m| m.any_popup_open())
+        {
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::Questionmark)) {
             self.shell.keys = true;
         }
-        if self.page == REPLAY {
-            self.replay_keys(ctx);
+        match self.page {
+            REPLAY => self.replay_keys(ctx),
+            DRILLS => self.drill_keys(ctx),
+            TABLE => self.table_keys(ctx),
+            _ => {}
         }
     }
     fn hits(&self) -> Vec<(u32, &'static str, String, Hit)> {
@@ -359,11 +393,14 @@ impl Desk {
         for i in ORDER {
             let extra = match i {
                 REPLAY => "match history games review",
-                8 => "combat fight odds board code",
+                SIMULATOR => "combat fight odds board code",
+                NOTES => "remember reminder tips",
+                DRILLS => "train quiz practice mistakes repeat",
+                TABLE => "train play bots offline game sandbox tavern",
                 BUILDS => "strategy guide pin composition",
-                OVERLAY => "settings size opacity layout hotkeys badges",
+                OVERLAY => "settings size opacity layout hotkeys badges assist sound motion",
                 DATA => "import logs refresh update validation accuracy",
-                9 => "partner connect host join",
+                LINK => "partner connect host join",
                 _ => "",
             };
             add("Page", MENU[i].into(), extra, Hit::Page(i), 0);
@@ -384,6 +421,7 @@ impl Desk {
                 "download patch update",
                 Hit::Job("refresh"),
             ),
+            ("New note", "remember reminder write", Hit::Note),
             ("Keyboard shortcuts", "keys help hotkeys", Hit::Keys),
         ] {
             add("Action", text.into(), extra, hit, 1);
@@ -545,6 +583,7 @@ impl Desk {
     fn go(&mut self, hit: Hit) {
         match hit {
             Hit::Page(i) => self.page = i,
+            Hit::Note => self.pad.write(Default::default()),
             Hit::Card(id) => {
                 self.page = CARDS;
                 self.category = 0;
@@ -623,7 +662,7 @@ impl Desk {
             });
     }
 }
-fn window_frame() -> egui::Frame {
+pub(super) fn window_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(SURFACE)
         .stroke(egui::Stroke::new(1.0_f32, EDGE_LINE))

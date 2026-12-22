@@ -35,7 +35,7 @@ fn enrich_board(saved: &mut serde_json::Value, b: &crate::log::Seen) -> bool {
     }
     let mut changed = false;
     let incoming = json!(b);
-    for key in ["whelp", "secrets", "deity"] {
+    for key in ["whelp", "power", "secrets", "deity"] {
         if saved[key].is_null() && !incoming[key].is_null() {
             saved[key] = incoming[key].clone();
             changed = true;
@@ -53,6 +53,24 @@ fn enrich_board(saved: &mut serde_json::Value, b: &crate::log::Seen) -> bool {
         {
             tags["cruiser"] = json!(cruiser);
             changed = true;
+        }
+        if let Some(tags) = saved["board"][i].get_mut("combat")
+            && tags.is_object()
+        {
+            let fresh = &incoming["board"][i]["combat"];
+            for key in ["earth", "rebuilt", "half"] {
+                if tags[key].is_null() && !fresh[key].is_null() {
+                    tags[key] = fresh[key].clone();
+                    changed = true;
+                }
+            }
+            if tags["cruiser"].is_object()
+                && tags["cruiser"]["twice"].is_null()
+                && !fresh["cruiser"]["twice"].is_null()
+            {
+                tags["cruiser"]["twice"] = fresh["cruiser"]["twice"].clone();
+                changed = true;
+            }
         }
         for key in [
             "combat",
@@ -268,7 +286,7 @@ impl History {
             .and_then(|s| s.to_str())
             .unwrap_or("Power.log");
         // Raise the revision to read every remaining log once more after a parser fix.
-        let stamp = format!("{}-{:?}-r2", meta.len(), meta.modified()?);
+        let stamp = format!("{}-{:?}-r3", meta.len(), meta.modified()?);
         if changed_only
             && self.0.query_row(
                 "SELECT EXISTS(SELECT 1 FROM scanned WHERE session=? AND name=? AND stamp=?)",
@@ -404,6 +422,9 @@ impl History {
             );
             let mut tape = decode(&r.get::<_, String>(3)?)?;
             tape.restore_effects();
+            // Up to v0.44, moving a card inside the shop was saved as buying it.
+            // Real purchases never have a position.
+            tape.steps.retain(|s| s.action != "BUY" || s.position <= 0);
             games.push((name, tape));
         }
         Ok(games)
@@ -574,6 +595,8 @@ mod tests {
         r.tape.engine = "new".into();
         r.tape.waves[0].left.board[0].immune_while_attacking = Some(true);
         r.tape.waves[0].left.whelp = Some(9);
+        r.tape.waves[0].left.power = Some(crate::model::FightPower::CopyAttack);
+        r.tape.waves[0].left.board[0].combat.half = Some(99116);
         r.tape.waves[0]
             .left
             .secrets
@@ -588,6 +611,11 @@ mod tests {
         assert_eq!(t.engine, "old");
         assert_eq!(t.waves[0].left.board[0].immune_while_attacking, Some(true));
         assert_eq!(t.waves[0].left.whelp, Some(9));
+        assert_eq!(
+            t.waves[0].left.power,
+            Some(crate::model::FightPower::CopyAttack)
+        );
+        assert_eq!(t.waves[0].left.board[0].combat.half, Some(99116));
         assert_eq!(t.waves[0].left.secrets, ["TB_Bacon_Secrets_15"]);
         assert_eq!(t.teams[&5][1].whelp, Some(5));
         assert_eq!(t.teams[&5][2].whelp, None);
@@ -632,6 +660,28 @@ mod tests {
             saved.state.hand[0].restriction(),
             Some(HandRestriction::DiesOnPlay)
         );
+    }
+    #[test]
+    fn cards_moved_inside_the_shop_are_not_purchases() {
+        let mut db = History::init(Connection::open_in_memory().unwrap()).unwrap();
+        let mut r = Finish {
+            start: "12:01".into(),
+            place: 1,
+            ..Default::default()
+        };
+        r.tape.engine = "old".into();
+        r.tape.steps = [("BUY", 0), ("BUY", 3), ("PLAY", 3)]
+            .map(|(action, position)| crate::coach::Step {
+                action: action.into(),
+                position,
+                ..Default::default()
+            })
+            .into();
+        db.save(Path::new("session/Power.log"), &[r]).unwrap();
+        let games = db.recordings().unwrap();
+        let steps = &games[0].1.steps;
+        let kept: Vec<_> = steps.iter().map(|s| (&*s.action, s.position)).collect();
+        assert_eq!(kept, [("BUY", 0), ("PLAY", 3)]);
     }
     #[test]
     fn attack_backfill_preserves_original_advice_and_richer_timeline() {

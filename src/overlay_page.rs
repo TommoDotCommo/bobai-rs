@@ -40,10 +40,46 @@ impl Desk {
                 });
             });
         });
+        self.assist(ui);
         self.canvas(ui);
         let mut hide = hide_solo;
         let s = &mut self.settings;
-        let groups: [(&str, Vec<Switch>); 3] = [
+        let groups: [(&str, Vec<Switch>); 4] = [
+            (
+                "On the table",
+                vec![
+                    (
+                        &mut s.guides,
+                        "Moves on the table",
+                        "Rings, arrows and numbers on the cards themselves",
+                    ),
+                    (
+                        &mut s.ask,
+                        "Point at a card to ask",
+                        "Rest the pointer on a card and BobAI says what it thinks of it",
+                    ),
+                    (
+                        &mut s.last_call,
+                        "Last call",
+                        "Name what is left to do before the shop closes",
+                    ),
+                    (
+                        &mut s.flash,
+                        "Flash rare cards",
+                        "Triples and key cards light up as a new shop opens",
+                    ),
+                    (
+                        &mut s.sound,
+                        "Sound for rare cards",
+                        "A soft chime with every flash",
+                    ),
+                    (
+                        &mut s.motion,
+                        "Movement",
+                        "Fades and slow pulses. Off keeps everything still",
+                    ),
+                ],
+            ),
             (
                 "Panels",
                 vec![
@@ -126,7 +162,7 @@ impl Desk {
                     (
                         &mut s.hotkeys,
                         "Hotkeys in Hearthstone",
-                        "Ctrl Shift with B, F, Left or Right. Press F1 for the list",
+                        "Ctrl Shift with A, B, F, Left or Right. Press F1 for the list",
                     ),
                     (
                         &mut hide,
@@ -139,7 +175,8 @@ impl Desk {
         ui.columns(if wide { 3 } else { 1 }, |cols| {
             let n = cols.len();
             for (i, (title, flags)) in groups.into_iter().enumerate() {
-                box_ui(&mut cols[i % n], |ui| {
+                // The last group goes under the shortest one.
+                box_ui(&mut cols[i.min(n - 1)], |ui| {
                     heading(ui, title);
                     for (flag, name, detail) in flags {
                         if !hide_solo || name != "Solo shop grades" {
@@ -174,6 +211,27 @@ impl Desk {
                     }
                 });
             }
+        });
+    }
+    /// When help appears. The one choice that changes how a game feels.
+    fn assist(&mut self, ui: &mut Panel) {
+        use bobai::moment::Assist;
+        let now = &mut self.settings.assist;
+        box_ui(ui, |ui| {
+            bar_wrapped(ui, |ui| {
+                heading(ui, "When BobAI speaks up");
+                ui.add_space(6.);
+                key(ui, "Ctrl Shift A");
+                ui.small("changes it during a game");
+            });
+            ui.add_space(2.);
+            ui.columns(Assist::ALL.len(), |cols| {
+                for (ui, level) in cols.iter_mut().zip(Assist::ALL) {
+                    if choice(ui, *now == level, level.title(), level.detail()) {
+                        *now = level;
+                    }
+                }
+            });
         });
     }
     /// A scaled copy of the game window with panels and card rows to drag.

@@ -2,6 +2,8 @@
 
 How each part of BobAI works and where its estimates can be wrong. For installation and an overview, see the [README](../README.md).
 
+- [Help on the table](#help-on-the-table)
+- [Notes, drills and the practice table](#notes-drills-and-the-practice-table)
 - [Control centre](#control-centre)
 - [Opening shops and combat playback](#opening-shops-and-combat-playback)
 - [Discover and positioning reviews](#discover-and-positioning-reviews)
@@ -29,6 +31,34 @@ How each part of BobAI works and where its estimates can be wrong. For installat
 - [Combat triggers and overflow](#combat-triggers-and-overflow)
 - [Keep or pass](#keep-or-pass)
 
+## Help on the table
+
+BobAI draws on the game table and reads only the Power log. It never clicks, and it cannot see the screen, so every mark is placed from the size of the Hearthstone window. If the rings sit beside the cards, open **Overlay** in the Control Centre and drag the shop, board and hand rows into place.
+
+- **The next move.** A mint ring marks the card to act on, and small numbers mark the steps after it. Arrows show where a card goes: to your board, to a target, to the seller or to your partner. Upgrade, Refresh, Freeze and the Hero Power light up on their own buttons.
+- **When BobAI speaks up.** *Right away* shows every move. *When I pause* stays quiet until you have done nothing for four seconds. *Last call only* leaves the whole turn to you. Ctrl+Shift+A changes it during a game.
+- **Last call.** Before the shop closes, one short line beside the End turn button names what is left: gold to spend, cards in hand, a free refresh or a better order. The time comes from the limit in the log. In a test on 81 recorded turns the line appeared every time, usually about 20 seconds before the end. The limit in the log can be off by some seconds, so treat it as a nudge.
+- **Point at a card.** Rest the pointer on a card in the shop or on your board for half a second. The answer says whether to buy, keep or sell it, and why. It uses the same advice as the panel. The game may enlarge the same card at that moment, and the two can overlap.
+- **Next fight.** Once there is nothing left to do, the advisor shows whom you face, with the last boards you saw. Gold text marks an old board.
+- **Rare cards.** A triple or a key card for your build lights up as the shop opens. A soft sound is available and off by default.
+- **After the game.** The advisor shows your place, the chance to win each fight, the turn the game changed and one thing for next time. Select Replay to open that game.
+
+Every part has its own switch under **Overlay**. Turn off Movement to remove fades and pulses.
+
+## Notes, drills and the practice table
+
+**Notes** are your own words, shown by the advisor when their moment comes. A note can belong to a turn or a range of turns, a hero, a build, a card on offer, or any mix of them. A note without any of these shows as a game begins. At most two show at once. **Remember this** in Replay and in Drills starts a note with the turn and hero filled in. Notes are kept in notes.json in the data folder.
+
+**Drills** take ten decisions from your recorded games and ask what you would do now. Moments that cost you a fight come first. BobAI then shows your answer, your move in that game and its own. A quick answer in line with BobAI stays away longer each time, from one day up to ten weeks. A miss comes back the next day. BobAI can be wrong: *I still prefer mine* retires a question for good. Drills measure how often you agree with BobAI, which is not the same as playing well.
+
+The **Practice table** is a Duos game in the Control Centre with a computer partner and six computer opponents. Cards move as in Hearthstone. *Take back* undoes a move, and any earlier turn can be played again with the same shop and the same luck. *Ask BobAI* marks the advised move. After each fight you see the four boards and how often they would win.
+
+- *Quick* opponents take the move that looks best now. *Thoughtful* opponents try a few turns ahead, and late turns can take a few seconds.
+- Both are weaker than strong players. Winning here does not predict your rating.
+- There are no trinkets and no Timewarped Tavern, and only heroes whose power the engine fully knows.
+- Cards are played from their text. When part of a text is not understood, the card carries a ≈ sign and the line below the table says what is missing.
+- Practice games are not saved and never count toward your statistics.
+
 ## Control centre
 
 Open **BobAI** (bobai-overlay.exe) to open or focus Control centre and start the tray tracker. Closing Control centre leaves tracking enabled. Click the tray icon to reopen it or right-click for status and controls.
@@ -44,7 +74,7 @@ Open **BobAI** (bobai-overlay.exe) to open or focus Control centre and start the
 - Overlay lets you drag panels and card rows, and set the panel size and opacity. Switch between Tavern, Offers, Hero pick and Timewarp to move each row. Changes apply to the running overlay at once. Hand cards stay clear in every mode. The advisor lists plays by name.
 - Data imports logs, reloads local history and artwork, and displays patch changes and model results. The optional sign-in launcher keeps BobAI in the tray and hides the panels until Hearthstone opens. Fresh installs leave it off by default. Its toggle manages a BobAI Rust.cmd file in the current user's Startup folder.
 
-The Windows app checks for data updates at launch once per day by default. You can disable checks under Data. Only public data requests go to external services. The candidate catalog is checked for missing pool data and sampled against up to five recent recordings for target and cost errors. The check covers legality. It cannot predict whether a suggestion would win. The local pool-changes.json lists added or removed cards, new mechanic tags and guides with missing engines. Restart the app after updates to use the refreshed data. Full card images load on demand from HearthstoneJSON’s Battlegrounds renderer. The request contains the public card ID and version, not match logs or player names. BobAI stores the images under cache/full-cards and uses a new cache key when the card definition changes.
+The Windows app checks for data updates at launch once per day by default. You can disable checks under Data. Only public data requests go to external services. The candidate catalog is checked for missing pool data and sampled against up to five recent recordings for target and cost errors. The check covers legality. It cannot predict whether a suggestion would win. The local pool-changes.json lists added or removed cards, new mechanic tags and guides with missing engines. Restart the app after updates to use the refreshed data. Full card images and hero paintings load on demand from HearthstoneJSON. The request contains the public card ID and version, not match logs or player names. BobAI stores the images under cache/full-cards and uses a new cache key when the card definition changes.
 
 ## Opening shops and combat playback
 
@@ -184,7 +214,7 @@ Hover a scouted hero’s name in Lobby → Standings to see the last observed li
 - The × on the advisor hides BobAI while recording continues. Ctrl+Shift+B or the tray icon brings it back.
 - Choose Align badges and select a row. Scroll over a header to move vertically. Hold Ctrl for horizontal movement or Shift for spacing. Right-click and select Done aligning.
 
-Rust saves overlay-rust.json beside the cache directory and can import the original overlay.json. Only full card renders are displayed. Missing images fall back to text.
+Rust saves overlay-rust.json beside the cache directory and can import the original overlay.json. Cards use full renders and heroes use their painting. Missing images fall back to text.
 
 ## Duos and planning
 
@@ -247,6 +277,8 @@ Later identifies an engine or support piece for your inferred composition, an al
 In Control centre → Replay, select a decision, open the Combat tab and expand Recorded attacks. Each wave lists the confirmed minion attacker and defender, their board slots and stats, then their remaining health when the attack flag cleared. Negative HP means excess damage. You and Ally refer to the friendly board in that wave. Missing pairs and hero attacks are skipped. The timeline does not reconstruct every spell, trigger or summon between attacks.
 
 Import logs can add this timeline to older recordings when the original logs are still available. The attack backfill keeps existing advice for matching decision counts. Known effect blockers appear next to the timeline. Replay shows the next Whelp size at first sighting when the active Broodmother power supplies consistent stats. The simulator counts actual friendly deaths, summons a growing Whelp every fourth death and gives it an immediate attack. It assumes a fresh Avenge counter at the opening and inserts the Whelp on the right. Simultaneous triggers and older scouting information can affect the estimate. Duos forecasts remain unavailable for Onyxia with missing power stats or insufficient evidence for Catacomb Crasher overflow. Import logs can fill missing power observations in matching historical waves and team openings.
+
+The simulator also follows Hero Powers that act once a fight is running. Drek'Thar and Vanndar copy a minion as soon as there is space, Ozumat's Tentacle joins the same way, Greybough strengthens summoned minions, Rokara rewards each kill, the Fish of N'Zoth repeats Deathrattles it saw, and combined Undead use both halves. The log never names the minion that Tavish fires, so those forecasts stay unavailable until it has been fired. No recorded fight shows Ozumat, Greybough or the Fish yet, so their rules come from the card text.
 
 ## Combat triggers and overflow
 

@@ -6,6 +6,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 #[derive(Default)]
 struct Entity {
@@ -56,6 +57,8 @@ pub struct Seen {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whelp: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<FightPower>,
     pub turn: i32,
     pub hero: String,
     pub tier: i32,
@@ -132,6 +135,8 @@ pub struct Parser {
     finished: bool,
     pub changes: u64,
     pub games: u32,
+    /// Only the live tail keeps this. It starts when the shop is on screen.
+    pub clock: crate::moment::Clock,
 }
 impl Parser {
     pub fn displayed_state(&self, cat: &Catalog) -> Option<State> {
@@ -163,6 +168,7 @@ impl Parser {
                 self.animating = val.trim() == "1";
                 if !self.animating {
                     self.clear_playback();
+                    self.open_clock(line);
                 }
                 self.changes += 1;
             } else if self.animating
@@ -183,6 +189,7 @@ impl Parser {
         }
         let waiting = self.opening.is_none();
         self.feed(line, cat);
+        self.follow_clock(line);
         if line.contains("GameState.SendOption()") {
             self.clear_playback();
         } else if line.contains("GameState.DebugPrintPower()") {
@@ -201,6 +208,28 @@ impl Parser {
                 state.gems = w.left.gems;
                 state.enemy_gems = w.right.gems;
             }
+        }
+    }
+    fn open_clock(&mut self, line: &str) {
+        let limit = self.local().map_or(0, |(_, p)| p.n("TIMEOUT"));
+        if let Some(at) = crate::moment::stamp(line) {
+            self.clock.open(at, limit);
+        }
+    }
+    fn follow_clock(&mut self, line: &str) {
+        const VISIT: &str = "Entity=GameEntity tag=BACON_ALT_TAVERN_IN_PROGRESS value=";
+        if line.contains("GameState.Send") {
+            if let Some(at) = crate::moment::stamp(line) {
+                self.clock.act(at);
+            }
+        } else if !line.contains(" Entity=GameEntity tag=") {
+        } else if line.contains("tag=BACON_IN_COMBAT_PHASE value=1") {
+            self.clock.close();
+        } else if line.contains("tag=STEP value=MAIN_ACTION") && self.turn() == 1 {
+            // Nothing is fought before the first shop, so no fight ends to open it.
+            self.open_clock(line);
+        } else if let Some((_, val)) = line.split_once(VISIT) {
+            self.clock.visit(val.trim() == "1");
         }
     }
     pub fn decision_count(&self) -> usize {
@@ -302,17 +331,21 @@ impl Parser {
                             k if k.contains("TechUp") => ("LEVEL", 0, 0),
                             k if k.contains("LockAll_Button") => ("FREEZE", 0, 0),
                             _ if s.hand.iter().any(|c| c.entity_id == id) => ("PLAY", id, t),
-                            _ if s.shop.iter().any(|c| c.entity_id == id) => ("BUY", id, 0),
+                            // Purchases always use DragBuy. This card only moved.
+                            _ if s.shop.iter().any(|c| c.entity_id == id) => ("MOVE", id, 0),
                             _ if s.hero_power.as_ref().is_some_and(|c| c.entity_id == id) => {
                                 ("POWER", id, t)
                             }
                             _ if s.board.iter().any(|c| c.entity_id == id) => ("BOARD", id, t),
                             _ => ("UNKNOWN", id, t),
                         };
-                        let mut step = crate::coach::Step::new(s, self, cat, kind, played, target);
-                        step.time = timestamp();
-                        step.position = int(field(msg, "selectedPosition="));
-                        self.tape.steps.push(step);
+                        if kind != "MOVE" {
+                            let mut step =
+                                crate::coach::Step::new(s, self, cat, kind, played, target);
+                            step.time = timestamp();
+                            step.position = int(field(msg, "selectedPosition="));
+                            self.tape.steps.push(step);
+                        }
                     }
                 }
                 self.ready = false;
@@ -850,6 +883,15 @@ impl Parser {
             "Vindictive Preacher" | "Timewarped Cage Gnawer" => 3,
             _ => 0,
         };
+        // A minion made of two carries the card of one and names both.
+        let parts = ["MODULAR_ENTITY_PART_1", "MODULAR_ENTITY_PART_2"].map(|k| e.n(k));
+        let own = |n: i32| cat.by_db.get(&n) == Some(&e.key);
+        c.combat.half = match parts {
+            [0, 0] => None,
+            [a, b] if own(a) => Some(b),
+            [a, b] if own(b) => Some(a),
+            _ => Some(0),
+        };
         let remaining = e.n("TAG_SCRIPT_DATA_NUM_1");
         if (1..=threshold).contains(&remaining) {
             c.combat.avenge_progress = (threshold - remaining) as u8;
@@ -1020,6 +1062,19 @@ impl Parser {
                     ),
                     "TB_BaconShop_HP_069e" => attachments.entry(id).or_default().wingmen = true,
                     "BG20_HERO_282e2" => attachments.entry(id).or_default().sacrifice = true,
+                    "BG22_HERO_001p_t1e" => {
+                        let n = &mut attachments.entry(id).or_default().earth;
+                        *n = n.saturating_add(1);
+                    }
+                    "BG31_HERO_801ptje" => attachments.entry(id).or_default().rebuilt = true,
+                    "BG31_HERO_801ptie" => {
+                        attachments
+                            .entry(id)
+                            .or_default()
+                            .cruiser
+                            .get_or_insert_default()
+                            .twice = true
+                    }
                     "BG32_172e" | "BG32_172_Ge" => {
                         let n = &mut attachments.entry(id).or_default().assemblers
                             [usize::from(e.key == "BG32_172_Ge")];
@@ -1126,6 +1181,8 @@ impl Parser {
                 c.combat.assemblers = tags.assemblers;
                 c.combat.golem = tags.golem;
                 c.combat.sacrifice = tags.sacrifice;
+                c.combat.earth = tags.earth;
+                c.combat.rebuilt = tags.rebuilt;
                 c.combat.wingmen = tags.wingmen;
                 c.combat.beast_aura = tags.beast_aura;
                 c.combat.cruiser = tags.cruiser;
@@ -1293,6 +1350,11 @@ impl Parser {
             tier: s.tavern_tier,
             secrets: self.secrets(id),
             whelp: self.whelp(hero),
+            // Placing your own minions must not wait for details that only the
+            // fight will show.
+            power: self
+                .fight_power(hero, s.turn, None)
+                .filter(|p| !matches!(p, FightPower::Shot | FightPower::Tentacle(0))),
             gems: s.gems,
             deity: s.deity,
             ..Default::default()
@@ -1328,6 +1390,50 @@ impl Parser {
             && (1..=10000).contains(&n)
             && power.n("TAG_SCRIPT_DATA_NUM_3") == n - 1)
             .then_some(n)
+    }
+    /// What this fighter's Hero Power still has to do. `fighting` is the board
+    /// once the fight has started, when a spent power shows as such.
+    fn fight_power(
+        &self,
+        hero: &Entity,
+        turn: i32,
+        fighting: Option<&[Card]>,
+    ) -> Option<FightPower> {
+        let mut powers = self.entities.values().filter(|e| {
+            matches!(
+                e.key.as_str(),
+                "BG22_HERO_002p"
+                    | "BG22_HERO_003p"
+                    | "BG23_HERO_201p"
+                    | "BG22_HERO_000p_Alt"
+                    | "TB_BaconShop_HP_107"
+                    | "BG20_HERO_100p"
+            ) && e.s("ZONE") == "PLAY"
+                && e.n("CONTROLLER") == hero.n("CONTROLLER")
+        });
+        let e = powers.next()?;
+        if powers.next().is_some() {
+            return None;
+        }
+        // The log clears this mark when a waiting power goes off.
+        let waits = fighting.is_none() || e.yes("TRIGGER_VISUAL");
+        let n = e.n("TAG_SCRIPT_DATA_NUM_1");
+        match e.key.as_str() {
+            "TB_BaconShop_HP_107" => Some(FightPower::Sprout),
+            "BG20_HERO_100p" => Some(FightPower::Glory),
+            "BG22_HERO_002p" if waits && turn >= 7 => Some(FightPower::CopyAttack),
+            "BG22_HERO_003p" if waits && turn >= 7 => Some(FightPower::CopyHealth),
+            // A Tentacle that found space at once is on the board already.
+            "BG23_HERO_201p" if waits && fighting.is_none_or(|b| b.len() >= 7) => {
+                Some(FightPower::Tentacle(if (2..=10000).contains(&n) {
+                    n
+                } else {
+                    0
+                }))
+            }
+            "BG22_HERO_000p_Alt" if waits && n == 1 => Some(FightPower::Shot),
+            _ => None,
+        }
     }
     fn attachments<'a>(
         &self,
@@ -1383,6 +1489,7 @@ impl Parser {
             secrets: self.secrets(local),
             deity: s.deity,
             whelp: self.whelp(hero),
+            power: self.fight_power(hero, turn, Some(&s.board)),
             turn,
             hero: self.card(hero, cat).name,
             tier: hero.n("PLAYER_TECH_LEVEL"),
@@ -1396,6 +1503,7 @@ impl Parser {
             secrets: self.secrets(dummy),
             deity: self.deity(dummy),
             whelp: self.whelp(e),
+            power: self.fight_power(e, turn, Some(&s.opponent_board)),
             turn,
             hero: self.card(e, cat).name,
             tier: e.n("PLAYER_TECH_LEVEL"),
@@ -1621,13 +1729,56 @@ pub struct Tail {
     path: PathBuf,
     offset: u64,
     pub idle: bool,
+    searched: Option<Instant>,
+}
+/// Decides when a change in the log is worth showing. The game writes one
+/// action as many lines, and half an action is a wrong board.
+#[derive(Default)]
+pub struct Pace {
+    since: Option<Instant>,
+}
+impl Pace {
+    /// How often to look at the log. One look takes well under a millisecond.
+    pub const LOOK: Duration = Duration::from_millis(20);
+    /// Show an action at the latest after this, even if lines keep coming.
+    const LATEST: Duration = Duration::from_millis(110);
+    /// Fights write all the time and nobody acts on them.
+    const COMBAT: Duration = Duration::from_millis(175);
+    pub fn ready(&mut self, changed: bool, combat: bool, now: Instant) -> bool {
+        if changed && self.since.is_none() {
+            self.since = Some(now);
+        }
+        let Some(since) = self.since else {
+            return false;
+        };
+        let age = now.saturating_duration_since(since);
+        let done = if combat {
+            age >= Self::COMBAT
+        } else {
+            !changed || age >= Self::LATEST
+        };
+        if done {
+            self.since = None;
+        }
+        done
+    }
 }
 impl Tail {
+    /// The newest log. Looking through every past session is slow, so an open
+    /// log is only checked against newer ones once a second.
+    fn find(&mut self, dir: &Path) -> Option<PathBuf> {
+        const AGAIN: Duration = Duration::from_secs(1);
+        if self.searched.is_some_and(|t| t.elapsed() < AGAIN) && self.path.is_file() {
+            return Some(self.path.clone());
+        }
+        self.searched = Some(Instant::now());
+        crate::data::latest(dir)
+    }
     pub fn path(&self) -> &Path {
         &self.path
     }
     pub fn poll(&mut self, dir: &Path, cat: &Catalog) -> Result<bool> {
-        let Some(path) = crate::data::latest(dir) else {
+        let Some(path) = self.find(dir) else {
             let change = !self.idle;
             self.idle = true;
             return Ok(change);
@@ -1667,6 +1818,34 @@ impl Tail {
     }
 }
 
+#[cfg(test)]
+mod pace_tests {
+    use super::*;
+    #[test]
+    fn an_action_is_shown_once_its_lines_stop() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut p = Pace::default();
+        assert!(!p.ready(false, false, at(0)));
+        assert!(!p.ready(true, false, at(20)));
+        assert!(!p.ready(true, false, at(40)));
+        assert!(p.ready(false, false, at(60)));
+        assert!(!p.ready(false, false, at(80)));
+    }
+    #[test]
+    fn a_long_burst_and_a_fight_still_get_through() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut p = Pace::default();
+        let shown = |p: &mut Pace, combat| {
+            (0..50)
+                .filter(|i| p.ready(true, combat, at(i * 20)))
+                .count()
+        };
+        assert_eq!(shown(&mut p, false), 7);
+        assert!(shown(&mut Pace::default(), true) <= 6);
+    }
+}
 #[cfg(test)]
 mod attack_tests {
     use super::*;
@@ -1769,6 +1948,61 @@ mod attack_tests {
         p.set(1, "ZONE", "PLAY", &cat);
         p.set(1, "CONTROLLER", "2", &cat);
         assert_eq!(p.whelp(&hero), None);
+    }
+    #[test]
+    fn a_hero_power_is_read_only_while_it_still_has_something_to_do() {
+        let cat = Catalog::default();
+        let hero = Entity {
+            tags: HashMap::from([("CONTROLLER".into(), "11".into())]),
+            ..Default::default()
+        };
+        let read = |key: &str, n: &str, ready: &str, turn, board: Option<&[Card]>| {
+            let mut p = Parser::default();
+            let power = Entity {
+                key: key.into(),
+                tags: HashMap::from([
+                    ("CONTROLLER".into(), "11".into()),
+                    ("ZONE".into(), "PLAY".into()),
+                    ("TRIGGER_VISUAL".into(), ready.into()),
+                    ("TAG_SCRIPT_DATA_NUM_1".into(), n.into()),
+                ]),
+                ..Default::default()
+            };
+            p.entities.insert(1, power);
+            let found = p.fight_power(&hero, turn, board);
+            p.set(1, "CONTROLLER", "2", &cat);
+            assert_eq!(p.fight_power(&hero, turn, board), None);
+            found
+        };
+        let full = vec![Card::default(); 7];
+        let (full, some) = (Some(&full[..]), Some(&full[..5]));
+        let drek = "BG22_HERO_002p";
+        assert_eq!(read(drek, "1", "1", 7, full), Some(FightPower::CopyAttack));
+        assert_eq!(read(drek, "1", "1", 6, full), None);
+        assert_eq!(read(drek, "0", "0", 9, full), None);
+        assert_eq!(read(drek, "1", "0", 9, None), Some(FightPower::CopyAttack));
+        let vann = "BG22_HERO_003p";
+        assert_eq!(read(vann, "1", "1", 8, full), Some(FightPower::CopyHealth));
+        let ozumat = "BG23_HERO_201p";
+        assert_eq!(
+            read(ozumat, "9", "1", 5, full),
+            Some(FightPower::Tentacle(9))
+        );
+        assert_eq!(
+            read(ozumat, "0", "1", 5, full),
+            Some(FightPower::Tentacle(0))
+        );
+        assert_eq!(read(ozumat, "9", "1", 5, some), None);
+        let tavish = "BG22_HERO_000p_Alt";
+        assert_eq!(read(tavish, "1", "1", 4, some), Some(FightPower::Shot));
+        assert_eq!(read(tavish, "0", "0", 4, some), None);
+        let always = [
+            ("TB_BaconShop_HP_107", FightPower::Sprout),
+            ("BG20_HERO_100p", FightPower::Glory),
+        ];
+        for (key, power) in always {
+            assert_eq!(read(key, "0", "0", 2, some), Some(power));
+        }
     }
     #[test]
     fn confirmed_pair_records_both_sides_once_and_excludes_hero_hits() {

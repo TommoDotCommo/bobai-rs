@@ -386,7 +386,7 @@ impl Desk {
                             s.state.hero_card_id.as_deref().filter(|id| !id.is_empty())
                         });
                         let picture = id.is_some_and(|id| {
-                            self.art.thumbnail(
+                            self.art.portrait(
                                 ui,
                                 id,
                                 Rect::from_min_size(c + vec2(0., 20.), vec2(45., 52.)),

@@ -36,6 +36,12 @@ pub fn stats(b: &[Card]) -> i64 {
         .sum()
 }
 
+/// Copies of one minion in the shared pool, by tier. Priors, not server counts.
+const POOL: [i32; 8] = [0, 16, 14, 12, 10, 8, 6, 4];
+pub fn pool_size(tier: i32) -> Option<i32> {
+    (1..=7).contains(&tier).then(|| POOL[tier as usize])
+}
+
 #[derive(Default)]
 pub struct Pool {
     pub total: i32,
@@ -93,7 +99,7 @@ impl Pool {
                 .copied()
                 .unwrap_or(0)
                 .clamp(0, 100);
-            let weight = [0, 16, 14, 12, 10, 8, 6, 4][d.tier as usize];
+            let weight = POOL[d.tier as usize];
             let mut left = (weight - own - known).max(0);
             // A missing tribe is weak evidence only. Specials can add off-tribe cards.
             if s.available_tribes.is_empty()

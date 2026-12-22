@@ -1,7 +1,13 @@
 //! Native control centre. Rendering stays independent of log parsing and network work.
 use super::*;
+#[path = "drill_page.rs"]
+mod drill_page;
+#[path = "notes_page.rs"]
+mod notes_page;
 #[path = "overlay_page.rs"]
 mod overlay_page;
+#[path = "practice_page.rs"]
+mod practice_page;
 #[path = "progress.rs"]
 mod progress;
 #[path = "replay.rs"]
@@ -22,10 +28,14 @@ use bobai::{
 };
 use eframe::egui::{self, Color32 as Color, RichText as Text, Ui as Panel, vec2};
 use progress::section;
-use shell::{BUILDS, CARDS, CHECKS, DATA, HOME, LIVE, MENU, OVERLAY, REPLAY};
+use shell::{
+    BUILDS, CARDS, CHECKS, DATA, DRILLS, HOME, LIVE, MENU, NOTES, OVERLAY, REPLAY, SIMULATOR, TABLE,
+};
 use std::os::windows::process::CommandExt;
 use tavern::*;
 use widgets::*;
+/// The overlay names a page in this file and then opens the Control Centre.
+pub(super) const DOOR: &str = "open-page.txt";
 const AQUA: Color = Color::from_rgb(100, 225, 190);
 const HONEY: Color = Color::from_rgb(255, 201, 109);
 const INK: Color = Color::from_rgb(16, 14, 29);
@@ -362,6 +372,9 @@ struct Desk {
     snapshot: (View, Option<State>),
     task: Option<(&'static str, mpsc::Receiver<String>)>,
     shell: shell::Shell,
+    pad: notes_page::Pad,
+    drill: drill_page::Drill,
+    table: practice_page::Table,
     /// Open section of the replay page.
     tab: usize,
     status: String,
@@ -477,6 +490,9 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
     let settings = Settings::load(&root.with_file_name("overlay-rust.json"));
     let app = Desk {
         shell: shell::Shell::new(&settings),
+        pad: notes_page::Pad::new(root),
+        drill: drill_page::Drill::new(root),
+        table: Default::default(),
         tab: 0,
         progress: progress::Progress::new(root, &games),
         simulator: Default::default(),
@@ -604,6 +620,25 @@ fn comparison(ui: &mut Panel, c: &bobai::decision::Comparison) {
     });
 }
 impl Desk {
+    /// Opens the page the overlay asked for.
+    fn enter(&mut self, ctx: &egui::Context) {
+        let door = self.root.join(DOOR);
+        let Ok(name) = fs::read_to_string(&door) else {
+            return;
+        };
+        if fs::remove_file(door).is_err() {
+            return;
+        }
+        if name.trim() == "replay" {
+            if let Err(e) = self.reload() {
+                self.status = e.to_string();
+            }
+            self.page = REPLAY;
+            self.tab = 0;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
     fn reload(&mut self) -> Result<()> {
         let db = History::open(&self.root)?;
         self.games = db.recent()?;
@@ -614,6 +649,7 @@ impl Desk {
         self.show_move = false;
         self.profile = bobai::endgame::Profile::learn(&self.records);
         self.lab = Lab::default();
+        self.drill.reload();
         self.step = 0;
         self.game = 0;
         self.art.textures.clear();
@@ -1638,7 +1674,8 @@ impl Desk {
     }
 }
 /// `BOBAI_TEST_INPUT` as a list such as `Ctrl+K|=shield|Enter|@600,300`.
-/// `=` types text, `@` clicks and `~` drags from one point to another.
+/// `=` types text, `@` clicks, `~` drags from one point to another and `^`
+/// does the same without letting go.
 fn script() -> Vec<Option<egui::Event>> {
     let Ok(raw) = env::var("BOBAI_TEST_INPUT") else {
         return vec![];
@@ -1664,7 +1701,7 @@ fn script() -> Vec<Option<egui::Event>> {
     for item in raw.split('|') {
         if let Some(text) = item.strip_prefix('=') {
             all.push(Some(egui::Event::Text(text.into())));
-        } else if let Some(line) = item.strip_prefix(['@', '~']) {
+        } else if let Some(line) = item.strip_prefix(['@', '~', '^']) {
             let line = points(line);
             let (Some(&a), Some(&b)) = (line.first(), line.last()) else {
                 continue;
@@ -1674,8 +1711,10 @@ fn script() -> Vec<Option<egui::Event>> {
                 Some(button(a, true)),
                 Some(egui::Event::PointerMoved(a.lerp(b, 0.5))),
                 Some(egui::Event::PointerMoved(b)),
-                Some(button(b, false)),
             ]);
+            if !item.starts_with('^') {
+                all.push(Some(button(b, false)));
+            }
         } else {
             let (command, name) = match item.strip_prefix("Ctrl+") {
                 Some(name) => (true, name),
@@ -1705,6 +1744,7 @@ fn script() -> Vec<Option<egui::Event>> {
 impl eframe::App for Desk {
     fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
         if self.shot.is_some()
+            && !self.table.busy()
             && let Some(event) = self.script.pop()
         {
             input.events.extend(event);
@@ -1749,7 +1789,7 @@ impl eframe::App for Desk {
                 self.review_stamp = stamp;
             }
         }
-        if matches!(self.page, HOME | REPLAY | CHECKS) {
+        if matches!(self.page, HOME | REPLAY | CHECKS | NOTES | DRILLS) {
             let stamp = fs::metadata(self.root.join("matches.sqlite3"))
                 .and_then(|m| m.modified())
                 .ok();
@@ -1771,6 +1811,7 @@ impl eframe::App for Desk {
                 self.status = e.to_string()
             }
         }
+        self.enter(ctx);
         let narrow = ctx.screen_rect().width() < 960.;
         self.sync_settings(ctx);
         self.shortcuts(ctx);
@@ -1810,18 +1851,23 @@ impl eframe::App for Desk {
                         OVERLAY => self.layout(ui),
                         DATA => self.data_panel(ui),
                         CHECKS => self.validation(ui),
-                        8 => self.simulator_page(ui),
+                        SIMULATOR => self.simulator_page(ui),
+                        NOTES => self.notes_page(ui),
+                        DRILLS => self.drill_page(ui),
+                        TABLE => self.practice_page(ui),
                         _ => self.duos_link(ui),
                     }
                 });
             });
         self.windows(ctx);
+        self.note_window(ctx);
         self.toasts(ctx);
         card_preview(ctx, &self.cat, &mut self.art);
         if let Some(folder) = &self.shot {
             if self.script.is_empty()
                 && !self.progress.busy()
                 && !self.simulator.busy()
+                && !self.table.busy()
                 && (self.art.images.pending.is_empty() || env::var_os("BOBAI_WAIT_ART").is_none())
             {
                 self.frames += 1;

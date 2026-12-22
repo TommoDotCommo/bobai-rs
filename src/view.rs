@@ -281,8 +281,62 @@ pub struct View {
     pub picking: bool,
     #[serde(skip)]
     pub tabs: [Vec<Page>; 6],
+    /// Opening moves the planner ranked right behind its first choice.
+    #[serde(skip)]
+    pub others: Vec<Action>,
+    /// Board positions to trade, counted from zero, once the turn is spent.
+    #[serde(skip)]
+    pub swap: Option<(usize, usize)>,
+    #[serde(skip)]
+    pub cues: Vec<crate::cues::Cue>,
+    #[serde(skip)]
+    pub answers: Vec<crate::answer::Answer>,
+    #[serde(skip)]
+    pub loose: Vec<crate::moment::Loose>,
+    #[serde(skip)]
+    pub clock: crate::moment::Clock,
+    #[serde(skip)]
+    pub rivals: Vec<Rival>,
+    #[serde(skip)]
+    pub story: Option<crate::story::Story>,
+    /// The player's own notes for this moment.
+    #[serde(skip)]
+    pub reminders: Vec<String>,
+}
+/// Who the next fight is against, and how fresh our picture of them is.
+#[derive(Clone, Debug, Default)]
+pub struct Rival {
+    /// The partner's opponent in Duos.
+    pub partner: bool,
+    pub hero: String,
+    pub card_id: String,
+    pub tier: i32,
+    pub hp: i32,
+    pub tribe: String,
+    pub board: Vec<Card>,
+    /// Turns since that board was seen. Empty when they are new.
+    pub age: Option<i32>,
+}
+impl Rival {
+    /// Boards change too much after two turns to plan around.
+    pub fn stale(&self) -> bool {
+        self.age.is_none_or(|n| n > 2)
+    }
+    pub fn seen(&self) -> String {
+        match self.age {
+            None => "Not met yet".into(),
+            Some(0) => "Seen this turn".into(),
+            Some(1) => "Seen last turn".into(),
+            Some(n) if n > 2 => format!("Old board · {n} turns ago"),
+            Some(n) => format!("Seen {n} turns ago"),
+        }
+    }
 }
 impl View {
+    /// The shop is spent. Only the order of the board is left to think about.
+    pub fn ready(&self) -> bool {
+        !self.in_combat && !self.picking && self.plan.first().is_some_and(|a| a.kind == "END_TURN")
+    }
     pub fn focus_hint(&self) -> Option<&(String, String)> {
         if self.survival_warning {
             return self.notes.iter().find(|(k, _)| k == "RISK");
@@ -814,6 +868,7 @@ fn build_view(
         }
     }
     let mut standings = vec![];
+    v.clock = p.clock;
     for (place, pid, c, t, hp, role) in p.lobby(cat) {
         let obs = if role == "Ally" {
             p.ally.as_ref()
@@ -829,6 +884,18 @@ fn build_view(
         } else {
             "Unseen".into()
         };
+        if pid > 0 && (pid == s.next || s.mode == "duos" && pid == s.next_partner) {
+            v.rivals.push(Rival {
+                partner: pid != s.next,
+                hero: c.name.clone(),
+                card_id: c.card_id.clone(),
+                tier: t,
+                hp,
+                tribe: obs.map_or_else(String::new, |seen| composition(&seen.board)),
+                board: obs.map_or_else(Vec::new, |seen| seen.board.clone()),
+                age: obs.map(|seen| s.turn - seen.turn),
+            });
+        }
         let mut entry = row(
             format!("{place}  {}  {role}", c.name),
             format!("Tier {t} · {hp} HP · {tribe}"),
@@ -847,6 +914,7 @@ fn build_view(
         standings.push(entry);
     }
     v.tabs[0].insert(0, page("Standings · last seen", standings));
+    v.rivals.sort_by_key(|r| r.partner);
     let seen = p
         .scouted
         .get(&s.next)
@@ -958,6 +1026,7 @@ fn build_view(
             .collect();
         v.tabs[1].push(page("Ranked opening moves", rows));
     }
+    v.others = alternatives;
     v.plan_art = v
         .plan
         .iter()
@@ -1151,6 +1220,7 @@ fn build_view(
             v.tabs[3].insert(1, dash);
         }
         recruit(&mut v, &s, cat, seen, &partner, manual, p);
+        v.cues = crate::cues::cues(&s, &v.plan, v.swap);
         if let Some(team) = crate::decision::team_plan(&s, &partner) {
             v.note("ALLY", &team);
             v.tabs[1].push(page(
@@ -1164,7 +1234,8 @@ fn build_view(
         }
         shop_grades(&mut v, &s, cat);
         shop_outlook(&mut v, &s, cat, partner.build);
-        if calibration
+        // Before a fight, all that is left to know is how it may go.
+        if (calibration || v.ready())
             && let (Some(ally), Some(enemy), Some(other)) = (partner.seen, seen, partner.rival)
             && s.next != s.next_partner
             && (1..=4).contains(&(s.turn - other.turn))
@@ -1227,6 +1298,9 @@ fn build_view(
                 );
             }
         }
+    }
+    if matches!(s.phase.as_str(), "recruit" | "pick") {
+        v.loose = crate::moment::loose_ends(&s, &v.plan);
     }
     if !calibration && matches!(s.phase.as_str(), "recruit" | "pick") && !s.alternate {
         v.build_state = Some(Box::new(s));
@@ -1604,6 +1678,7 @@ fn recruit(
             order = None;
         }
     }
+    v.swap = order.as_ref().map(|o| (o.0, o.1));
     let mut rows = vec![];
     let crate::replacement::Comparisons { swaps, passes } = seen
         .map(|e| crate::replacement::analyze(s, cat, e, partner))
@@ -1663,6 +1738,17 @@ fn recruit(
         }
         v.passes = passes;
     }
+    v.answers = crate::answer::answers(
+        s,
+        cat,
+        &crate::answer::Known {
+            plan: &v.plan,
+            others: &v.others,
+            swaps: &swaps,
+            build,
+            exposed: &exposed,
+        },
+    );
     for (zone, cards) in [&s.shop, &s.board].into_iter().enumerate() {
         for (idx, c) in cards.iter().enumerate() {
             let mut mark = if zone == 0 && pass_id > 0 && c.entity_id == pass_id {

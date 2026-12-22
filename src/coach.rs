@@ -296,6 +296,8 @@ impl Tape {
                             "BG34_Giant_362e2" => card.combat.observe_beasts(effect.values),
                             "TB_BaconShop_HP_069e" if first => card.combat.wingmen = true,
                             "BG20_HERO_282e2" => card.combat.sacrifice = true,
+                            "BG22_HERO_001p_t1e" => card.combat.earth = card.combat.earth.max(1),
+                            "BG31_HERO_801ptje" => card.combat.rebuilt = true,
                             "BG32_172e" | "BG32_172_Ge" => {
                                 let n = &mut attached[usize::from(effect.card == "BG32_172_Ge")];
                                 *n = n.saturating_add(1);
@@ -314,6 +316,8 @@ impl Tape {
                             .filter(|c| c.entity_id == card.entity_id && c.card_id == card.card_id)
                         {
                             c.combat.sacrifice |= card.combat.sacrifice;
+                            c.combat.earth = c.combat.earth.max(card.combat.earth);
+                            c.combat.rebuilt |= card.combat.rebuilt;
                             c.combat.wingmen |= card.combat.wingmen;
                             c.combat.beast_aura = c.combat.beast_aura.or(card.combat.beast_aura);
                             if c.combat.assemblers == [0, 0] {

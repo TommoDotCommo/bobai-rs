@@ -38,6 +38,14 @@ pub(super) fn calm(text: &str) -> String {
         })
         .collect()
 }
+/// Late boards have stats too long for a thumbnail.
+fn short(n: i32) -> String {
+    if n >= 10_000 {
+        format!("{}k", n / 1000)
+    } else {
+        n.to_string()
+    }
+}
 /// The imperative in front of a recommended card, such as Buy or Play.
 fn verb(text: &str) -> Option<(&str, &str)> {
     let (word, rest) = text.split_once(' ')?;
@@ -115,7 +123,14 @@ impl Surface {
         self.round(x, y, w, 25, 7, tint(color));
         self.center(x + 2, y + 2, w - 4, 15, color, t);
     }
-    pub(super) unsafe fn advisor_header(&self, v: &View, s: &Settings, align: bool) {
+    pub(super) unsafe fn advisor_header(
+        &self,
+        v: &View,
+        s: &Settings,
+        align: bool,
+        quiet: bool,
+        notice: Option<&str>,
+    ) {
         self.fill(0, 0, ADVISOR_WIDTH, HEAD, BAR);
         self.fill(0, HEAD - 1, ADVISOR_WIDTH, 1, EDGE);
         if align {
@@ -144,8 +159,17 @@ impl Surface {
                 DI_NORMAL,
             );
             RestoreDC(self.dc, saved);
-            let (title, color) = if v.in_combat {
+            let over = v.context.is_empty() && v.story.is_some();
+            let (title, color) = if let Some(notice) = notice {
+                (notice, MINT)
+            } else if v.in_combat {
                 ("Combat", GOLD)
+            } else if over {
+                ("Last game", LIGHT)
+            } else if quiet {
+                ("Your turn", LIGHT)
+            } else if v.ready() && !v.rivals.is_empty() {
+                ("Next fight", LIGHT)
             } else if v.picking {
                 ("Choose", MINT)
             } else if v.plan.is_empty() {
@@ -161,7 +185,13 @@ impl Surface {
                 86,
                 14,
                 LIGHT,
-                if s.focus { "Details" } else { "Focus" },
+                if over {
+                    "Replay"
+                } else if s.focus {
+                    "Details"
+                } else {
+                    "Focus"
+                },
             );
         }
         self.center(300, 5, 40, 21, DIM, if s.compact { "+" } else { "−" });
@@ -329,27 +359,45 @@ impl Surface {
             .filter(|(cost, _)| cost.trim().ends_with('g'))
             .map(|(_, slot)| format!("On board slot {slot}"));
         let detail = target.as_deref().unwrap_or(detail);
-        if !detail.is_empty() {
-            y += self.text(x, y, width, 15, DIM, false, detail) + 3;
+        let then = if bobai::cues::implied(&v.plan, 1.min(v.plan.len() - 1)) {
+            if detail.is_empty() {
+                "Then play it".to_owned()
+            } else {
+                format!("{detail} · then play it")
+            }
+        } else {
+            detail.to_owned()
+        };
+        if !then.is_empty() {
+            y += self.text(x, y, width, 15, DIM, false, &then) + 3;
         }
         if pic {
             y = y.max(top + 92);
         }
-        if v.plan.len() > 1 {
+        // The same numbers as on the table.
+        let later: Vec<_> = bobai::cues::steps(&v.plan).enumerate().skip(1).collect();
+        if !later.is_empty() {
             y += 4;
             self.fill(16, y, 346, 1, EDGE);
             y += 7;
-            for (i, step) in v.plan.iter().enumerate().take(3).skip(1) {
+            for (n, i) in later {
                 let start = y;
                 self.round(16, y, 22, 22, 11, RAISED);
-                self.center(16, y + 1, 22, 14, LIGHT, &(i + 1).to_string());
-                y += self.text(47, y, 316, 16, LIGHT, true, &step.text).max(22) + 4;
+                self.center(16, y + 1, 22, 14, LIGHT, &(n + 1).to_string());
+                y += self
+                    .text(47, y, 316, 16, LIGHT, true, &v.plan[i].text)
+                    .max(22)
+                    + 4;
                 steps.push((start, y, i));
             }
         }
         let cmp = &first.comparison;
-        if cmp.choices.len() > 1 && (!s.focus || close) {
-            let alt = cmp.choices.get(1).map(|v| v.text.as_str()).unwrap_or("");
+        let alt = cmp.choices.get(1).map_or("", |v| v.text.as_str());
+        // The runner-up is often simply the next step. Say it once.
+        let next = bobai::cues::steps(&v.plan)
+            .skip(1)
+            .any(|i| v.plan[i].text == alt);
+        if !alt.is_empty() && (!s.focus || close && !next) {
             let label = if s.focus {
                 "Or start with"
             } else {
@@ -363,6 +411,251 @@ impl Surface {
             y += h + 14;
         }
         y
+    }
+    /// Something the player wanted to be told at this moment, in their words.
+    pub(super) unsafe fn reminder(&self, y: i32, text: &str) -> i32 {
+        let h = self.text(400, 0, 306, 16, LIGHT, true, text).max(20);
+        self.round(10, y + 2, 358, h + 14, 9, 0x2c3f4d);
+        self.glyph(
+            bobai::ink::Glyph::Note,
+            17,
+            y + 2 + (h + 14 - 20) / 2,
+            20,
+            bobai::ink::RARE,
+        );
+        self.text(48, y + 9, 306, 16, LIGHT, true, text);
+        y + h + 22
+    }
+    /// The panel while the player thinks alone. One line, nothing to solve.
+    pub(super) unsafe fn quiet(&self, y: i32, assist: bobai::moment::Assist) -> i32 {
+        use bobai::moment::Assist;
+        let text = match assist {
+            Assist::Late => "BobAI speaks up before the shop closes.",
+            _ => "Pause for a moment to see the next move.",
+        };
+        self.text(16, y + 2, 346, 16, DIM, false, text) + y + 8
+    }
+    /// The turn is done. Show who is next instead of an empty plan.
+    pub(super) unsafe fn next_fight(
+        &self,
+        top: i32,
+        v: &View,
+        mut images: Option<&mut Images>,
+    ) -> i32 {
+        let mut y = top + 2;
+        let both = v.rivals.len() > 1;
+        for (i, r) in v.rivals.iter().enumerate() {
+            if i > 0 {
+                self.fill(16, y + 1, 346, 1, EDGE);
+                y += 7;
+            }
+            // A face is known before its name is read.
+            let pic = images
+                .as_deref_mut()
+                .is_some_and(|art| self.face(art, &r.card_id, 14, y + 1, 42, false));
+            let x = if pic { 64 } else { 16 };
+            self.pill(
+                306,
+                y + 1,
+                56,
+                if r.hp <= 10 { RED } else { LIGHT },
+                &format!("♥ {}", r.hp),
+            );
+            self.pill(238, y + 1, 62, LIGHT, &format!("Tier {}", r.tier));
+            let name = self.width_of(&r.hero, 17);
+            let width = 230 - x;
+            self.draw_text(
+                x,
+                y + if name > width { 2 } else { 1 },
+                width,
+                if name > width { 14 } else { 17 },
+                LIGHT,
+                true,
+                &r.hero,
+                DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            let who = match (both, r.partner) {
+                (true, false) => "You · ",
+                (true, true) => "Partner · ",
+                _ => "",
+            };
+            let known = !r.tribe.is_empty() && r.age.is_some();
+            let tribe = if known {
+                format!("{} · ", calm(&r.tribe))
+            } else {
+                String::new()
+            };
+            let lead = format!("{who}{tribe}");
+            let used = self.width_of(&lead, 14).min(200);
+            self.line(x, y + 30, used + 4, 14, DIM, &lead);
+            // An old board is the one thing here that can mislead.
+            let old = r.stale() && r.age.is_some();
+            self.line(
+                x + used,
+                y + 30,
+                362 - x - used,
+                14,
+                if old { GOLD } else { DIM },
+                &r.seen(),
+            );
+            y += 53;
+            if r.board.is_empty() {
+                continue;
+            }
+            const STEP: i32 = 50;
+            for (n, c) in r.board.iter().take(7).enumerate() {
+                let x = 13 + n as i32 * STEP;
+                let shown = images
+                    .as_deref_mut()
+                    .is_some_and(|art| self.face(art, &c.card_id, x + 3, y, 44, c.golden));
+                self.center(
+                    x - 3,
+                    y + if shown { 44 } else { 0 },
+                    STEP + 6,
+                    13,
+                    if c.golden { GOLD } else { LIGHT },
+                    &format!("{}/{}", short(c.attack), short(c.health)),
+                );
+            }
+            y += if images.is_some() { 62 } else { 22 };
+        }
+        y
+    }
+    /// The finished game: place, every fight, what turned it and what to try.
+    pub(super) unsafe fn story(&self, top: i32, story: &bobai::story::Story) -> i32 {
+        use bobai::ink::{self, Glyph};
+        let mut y = top + 2;
+        let color = match story.place {
+            1 => GOLD,
+            _ if story.good() => MINT,
+            _ => LIGHT,
+        };
+        let head = story.headline();
+        self.line(16, y - 8, 100, 40, color, &head);
+        let x = 16 + self.width_of(&head, 40) + 14;
+        self.draw_text(
+            x,
+            y,
+            362 - x,
+            17,
+            LIGHT,
+            true,
+            &story.hero,
+            DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        let build = if story.build.is_empty() {
+            format!("{} turns", story.turn)
+        } else {
+            format!("{} · {} turns", story.build, story.turn)
+        };
+        self.draw_text(
+            x,
+            y + 22,
+            362 - x,
+            14,
+            DIM,
+            false,
+            &build,
+            DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        y += 50;
+        if story.beats.len() > 1 {
+            const H: i32 = 62;
+            self.round(10, y, 358, H + 52, 10, TILE);
+            self.line(20, y + 5, 150, 12, DIM, "Chance to win");
+            for (x, word, color, solid) in
+                [(258, "Won", ink::GO, true), (310, "Lost", ink::LOSE, false)]
+            {
+                self.dot(x, y + 14, 4., color, solid);
+                self.line(x + 9, y + 5, 40, 12, DIM, word);
+            }
+            y += 18;
+            let n = story.beats.len() as i32 - 1;
+            let at = |i: usize| 30 + 318 * i as i32 / n;
+            // Height is the chance the boards gave you. The mark is the result.
+            let level = |win: i32| y + 10 + H - H * win / 100;
+            self.fill(20, level(50), 338, 1, 0x57383f);
+            let points: Vec<(i32, i32)> = story
+                .beats
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| Some((at(i), level(b.win?))))
+                .collect();
+            self.path(&points, 0x8a6a74);
+            let turned = story.at;
+            for (i, b) in story.beats.iter().enumerate() {
+                let (x, y0) = (at(i), level(b.win.unwrap_or(50)));
+                match b.won {
+                    Some(true) => self.dot(x, y0, 5.5, ink::GO, true),
+                    Some(false) => self.dot(x, y0, 5.5, ink::LOSE, false),
+                    None => self.dot(x, y0, 3., 0xb8b0cf, true),
+                }
+                let near = turned.is_some_and(|t| (t - b.turn).abs() == 1);
+                if (i == 0 || i as i32 == n) && !near || turned == Some(b.turn) {
+                    let tone = if turned == Some(b.turn) { LIGHT } else { DIM };
+                    self.center(x - 20, y + H + 15, 40, 12, tone, &b.turn.to_string());
+                }
+            }
+            y += H + 42;
+        }
+        if let Some(turning) = &story.turning {
+            y += self.text(16, y, 346, 15, LIGHT, true, turning) + 7;
+        }
+        if let Some(lesson) = &story.lesson {
+            self.glyph(Glyph::Note, 15, y + 1, 19, ink::RARE);
+            y += self.text(
+                42,
+                y,
+                320,
+                15,
+                LIGHT,
+                false,
+                &format!("Next time: {lesson}"),
+            ) + 6;
+        }
+        y
+    }
+    /// The face on a card in a circle. Easier to know at this size than a card.
+    unsafe fn face(
+        &self,
+        images: &mut Images,
+        id: &str,
+        x: i32,
+        y: i32,
+        size: i32,
+        golden: bool,
+    ) -> bool {
+        use bobai::ink::{self, Ink};
+        let Some(art) = guides::crop(images, id) else {
+            return false;
+        };
+        let (w, h) = art.dimensions();
+        let top = h.saturating_sub(w) / 3;
+        let art = image::imageops::crop_imm(&art, 0, top, w, w.min(h)).to_image();
+        let n = px(size).max(4);
+        let mut ink = Ink::new(n as usize, n as usize);
+        let c = n as f32 / 2.;
+        let r = c - 1.5;
+        let picture = (art.as_raw().as_slice(), w as usize, w.min(h) as usize);
+        ink.portrait((c, c), (r, r), picture, 1.);
+        let edge = if golden { ink::RARE } else { 0x57496a };
+        ink.ring((c, c), (r, r), 1.8 * unit() as f32, 0., edge);
+        self.ink(&ink, px(x), px(y));
+        true
+    }
+    /// A thin joined line in design units.
+    unsafe fn path(&self, points: &[(i32, i32)], color: u32) {
+        if points.len() < 2 {
+            return;
+        }
+        let pen = CreatePen(PS_SOLID, 2, color);
+        let old = SelectObject(self.dc, pen);
+        MoveToEx(self.dc, points[0].0, points[0].1, null_mut());
+        for p in &points[1..] {
+            LineTo(self.dc, p.0, p.1);
+        }
+        SelectObject(self.dc, old);
+        DeleteObject(pen);
     }
     pub(super) unsafe fn width_of(&self, text: &str, size: i32) -> i32 {
         self.draw_text(
@@ -398,7 +691,7 @@ impl Surface {
         self.bar(y + 25, fight.odds);
         y + 42
     }
-    pub(super) unsafe fn odds(&self, y: i32, v: &View, odds: [i32; 3]) -> i32 {
+    pub(super) unsafe fn odds(&self, y: i32, note: &str, odds: [i32; 3]) -> i32 {
         let [w, t, l] = odds;
         for (x, label, n, color, align) in [
             (16, "Win", w, MINT, DT_LEFT),
@@ -417,7 +710,7 @@ impl Surface {
             );
         }
         self.bar(y + 33, odds);
-        y + 48 + self.text(16, y + 48, 346, 15, DIM, false, &v.matchup)
+        y + 48 + self.text(16, y + 48, 346, 15, DIM, false, note)
     }
     /// Win, tie and loss as one bar that adds up to the whole width.
     unsafe fn bar(&self, y: i32, [w, t, _]: [i32; 3]) {

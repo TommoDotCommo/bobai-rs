@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.45 · On the table and in practice
+
+### In the game
+
+- **The next move is on the table.** A ring marks the card, an arrow shows where it goes and numbers mark the steps after it. Upgrade, Refresh, Freeze and the Hero Power light up on their own buttons.
+- **You choose when BobAI speaks up.** Right away, when you pause for four seconds, or only before the shop closes. Ctrl+Shift+A changes it during a game.
+- **Last call.** Before the shop closes, one line names what is left to do.
+- **Point at a card to ask.** Rest the pointer on a card in the shop or on your board and BobAI says what it thinks of it.
+- **Next fight.** With nothing left to do, the advisor shows both opponents, their last seen boards and your odds.
+- **Faster.** Advice follows the log more quickly, and triples and key cards flash as a shop opens. A sound is optional.
+- **Your game as a story.** After a game, the advisor shows your place, the turn it changed and one thing for next time. Replay opens that game.
+
+### Control Centre
+
+- **Notes.** Write a reminder and pick its moment: a turn, a hero, a build or a card on offer. BobAI shows it in the game when that moment comes.
+- **Drills.** Ten decisions from your own games, against the clock. Misses come back the next day, and what you know stays away longer each time.
+- **Practice table.** A full Duos game against computer players. Drag cards as in Hearthstone, take moves back, play a turn again and see your odds after every fight.
+- **Overlay settings** have a switch for each new part.
+- Heroes now have pictures, in both the Control Centre and the overlay.
+
+### Fixes
+
+- **Replay and Who was right?** Moving a card inside the shop no longer counts as buying it. Saved games are corrected when they load.
+- **Combat odds.** Fights now follow the Hero Powers of Drek'Thar, Vanndar, Ozumat, Greybough, Rokara and N'Zoth, Bru'kan's Earth, two more Battlecruiser upgrades and both halves of Putricide's Undead. Odds are withheld while Tavish still has a minion to fire, because the log does not name it.
+
 ## 0.44 · New interface
 
 ### Overlay

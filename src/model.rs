@@ -89,12 +89,62 @@ pub struct CombatTags {
     #[serde(skip_serializing_if = "CombatTags::no_menace")]
     pub menace: [u8; 2],
     pub builder_ready: Option<bool>,
+    /// Bru'kan's "Deathrattle: Summon a 1/1 Elemental", once per copy.
+    #[serde(skip_serializing_if = "nothing")]
+    pub earth: u8,
+    /// Reborn brings it back with full Health and everything attached.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rebuilt: bool,
+    /// The other half of a minion that Professor Putricide put together.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub half: Option<i32>,
+}
+fn nothing(n: &u8) -> bool {
+    *n == 0
+}
+/// A Hero Power that still has something to do once the fight is running.
+///
+/// Powers that act as the fight starts are not listed, because a captured board
+/// already shows what they did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FightPower {
+    /// Drek'Thar's copy of the highest-Attack minion waits for space.
+    CopyAttack,
+    /// Vanndar's copy of the highest-Health minion waits for space.
+    CopyHealth,
+    /// Ozumat's Tentacle waits for space. Zero when its size is unknown.
+    Tentacle(i32),
+    /// Tavish still has to fire a minion that the log does not name.
+    Shot,
+    /// Greybough: summoned minions get +1/+2 and Taunt.
+    Sprout,
+    /// Rokara: a minion that kills an enemy gains +1 Attack.
+    Glory,
+}
+impl FightPower {
+    pub fn explain(self) -> String {
+        match self {
+            Self::CopyAttack => "Copies the highest-Attack minion once there is space".into(),
+            Self::CopyHealth => "Copies the highest-Health minion once there is space".into(),
+            Self::Tentacle(n) if n > 0 => {
+                format!("A {n}/{n} Tentacle with Taunt joins once there is space")
+            }
+            Self::Tentacle(_) => "A Tentacle of unknown size joins once there is space".into(),
+            Self::Shot => "Fires a minion that the log does not name".into(),
+            Self::Sprout => "Summoned minions get +1/+2 and Taunt".into(),
+            Self::Glory => "Minions that kill an enemy gain +1 Attack for good".into(),
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Cruiser {
     pub shot: i32,
     pub rally: i32,
     pub death: i32,
+    /// Its cannon fires twice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub twice: bool,
 }
 impl CombatTags {
     pub(crate) fn observe_beasts(&mut self, stats: [Option<i32>; 2]) {
@@ -286,6 +336,9 @@ pub struct Def {
     pub dbf_id: Option<i32>,
     #[serde(alias = "heroPowerDbfId")]
     pub hero_power_dbf_id: Option<i32>,
+    pub armor: i32,
+    #[serde(alias = "battlegroundsHero")]
+    pub is_hero: bool,
     #[serde(rename = "battlegroundsNormalDbfId")]
     pub normal_db: Option<i32>,
     #[serde(rename = "battlegroundsPremiumDbfId")]
