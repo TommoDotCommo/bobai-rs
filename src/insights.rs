@@ -72,6 +72,24 @@ impl Tape {
             })
             .collect()
     }
+    /// The first decision of the next turn, or of this turn and then the one before.
+    pub fn turn_from(&self, now: usize, forward: bool) -> usize {
+        let Some(turn) = self.steps.get(now).map(|s| s.state.turn) else {
+            return 0;
+        };
+        let first = |turn| self.steps.iter().position(|s| s.state.turn == turn);
+        if forward {
+            return self.steps[now..]
+                .iter()
+                .position(|s| s.state.turn > turn)
+                .map_or(now, |i| now + i);
+        }
+        let start = first(turn).unwrap_or(now);
+        if start < now || start == 0 {
+            return start;
+        }
+        first(self.steps[start - 1].state.turn).unwrap_or(0)
+    }
 }
 
 /// The next listed decision after `now`, wrapping to the start.

@@ -13,7 +13,7 @@ pub(super) struct Progress {
     curves: HashMap<usize, Vec<Fight>>,
     job: Option<(usize, mpsc::Receiver<Vec<Fight>>)>,
     pub(super) duos_only: bool,
-    logging: Option<bool>,
+    pub(super) logging: Option<bool>,
     update: Option<String>,
     link: link::Config,
     checked: Instant,
@@ -78,8 +78,9 @@ impl Progress {
         }
         self.curves.get(&game)
     }
-    /// Win chance per fight against what happened. Selecting a point jumps there.
-    pub(super) fn odds_graph(
+    /// Every fight in the match: simulated chance above, what happened below.
+    /// Selecting a column opens that turn.
+    pub(super) fn turns(
         &mut self,
         ui: &mut Panel,
         game: usize,
@@ -90,41 +91,74 @@ impl Progress {
         if tape.fights.is_empty() {
             return;
         }
-        let Some(curve) = self.curve(game, tape, cat) else {
-            ui.small("Simulating each fight…");
-            return;
-        };
-        if curve.iter().all(|f| f.odds.is_none()) {
-            ui.small("Fight odds unavailable for this recording.");
-            return;
-        }
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 150.), Sense::hover());
+        let curve = self.curve(game, tape, cat).cloned();
+        let waiting = curve.is_none();
+        // Results show at once. The chances follow when the simulation ends.
+        let curve = curve.unwrap_or_else(|| {
+            tape.fights
+                .iter()
+                .map(|(turn, result)| Fight {
+                    turn: *turn,
+                    result: result.clone(),
+                    odds: None,
+                })
+                .collect()
+        });
+        let known = curve.iter().any(|f| f.odds.is_some());
+        let height = if known || waiting { 128. } else { 46. };
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(r, 13., SURFACE);
-        p.text(
-            r.min + vec2(16., 16.),
-            Align2::LEFT_CENTER,
-            "SIMULATED WIN CHANCE BY FIGHT",
-            FontId::proportional(13.),
-            MUTED,
-        );
-        let chart = Rect::from_min_max(r.min + vec2(52., 38.), r.max - vec2(22., 32.));
+        p.rect_filled(r, 10., SURFACE);
+        let chart = Rect::from_min_max(r.min + vec2(54., 16.), r.max - vec2(12., 44.));
         let y = |v: f32| chart.bottom() - chart.height() * v / 100.;
-        for v in [0., 50., 100.] {
-            p.line_segment(
-                [pos2(chart.left(), y(v)), pos2(chart.right(), y(v))],
-                Stroke::new(1.0_f32, EDGE_LINE),
+        let gap = chart.width() / curve.len() as f32;
+        let x = |i: usize| chart.left() + (i as f32 + 0.5) * gap;
+        let current = tape.steps.get(*step).map_or(0, |s| s.state.turn);
+        let mut hits = vec![];
+        for (i, f) in curve.iter().enumerate() {
+            let cell = Rect::from_min_max(
+                pos2(x(i) - gap / 2. + 1., r.top() + 4.),
+                pos2(x(i) + gap / 2. - 1., r.bottom() - 4.),
             );
+            let hit = ui
+                .interact(cell, ui.id().with(("fight", i)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if f.turn == current || hit.hovered() {
+                p.rect_filled(
+                    cell,
+                    7.,
+                    if f.turn == current {
+                        LIFT
+                    } else {
+                        SURFACE.lerp_to_gamma(LIFT, 0.55)
+                    },
+                );
+            }
+            hits.push(hit);
+        }
+        if known {
+            for v in [0., 50., 100.] {
+                p.line_segment(
+                    [pos2(chart.left(), y(v)), pos2(chart.right(), y(v))],
+                    Stroke::new(1.0_f32, EDGE_LINE),
+                );
+                p.text(
+                    pos2(chart.left() - 9., y(v)),
+                    Align2::RIGHT_CENTER,
+                    format!("{v}%"),
+                    FontId::proportional(12.5),
+                    MUTED,
+                );
+            }
+        } else if waiting {
             p.text(
-                pos2(chart.left() - 9., y(v)),
-                Align2::RIGHT_CENTER,
-                format!("{v}%"),
-                FontId::proportional(12.),
+                chart.center(),
+                Align2::CENTER_CENTER,
+                "Simulating each fight…",
+                FontId::proportional(14.5),
                 MUTED,
             );
         }
-        let gap = chart.width() / curve.len() as f32;
-        let x = |i: usize| chart.left() + (i as f32 + 0.5) * gap;
         // Unknown odds leave a break in the line.
         for (i, pair) in curve.windows(2).enumerate() {
             if let (Some(a), Some(b)) = (pair[0].odds, pair[1].odds) {
@@ -134,27 +168,15 @@ impl Progress {
                 );
             }
         }
-        let current = tape.steps.get(*step).map_or(0, |s| s.state.turn);
-        for (i, f) in curve.iter().enumerate() {
+        for (i, (f, hit)) in curve.iter().zip(hits).enumerate() {
             let col = match f.result.as_str() {
                 "Win" => AQUA,
                 "Loss" => ROSE,
-                _ => LILAC,
+                _ => MUTED,
             };
-            let hit = ui.interact(
-                Rect::from_center_size(pos2(x(i), r.center().y + 12.), vec2(gap, r.height() - 26.)),
-                ui.id().with(("odds", i)),
-                Sense::click(),
-            );
-            if hit.hovered() {
-                p.line_segment(
-                    [pos2(x(i), chart.top()), pos2(x(i), chart.bottom())],
-                    Stroke::new(1.0_f32, MUTED),
-                );
-            }
             if let Some([w, ..]) = f.odds {
                 let at = pos2(x(i), y(w as f32));
-                p.circle_filled(at, 7., SURFACE);
+                p.circle_filled(at, 7., if f.turn == current { LIFT } else { SURFACE });
                 // Shape carries the result as well as color.
                 match f.result.as_str() {
                     "Win" => {
@@ -168,21 +190,42 @@ impl Progress {
                     }
                 }
             }
-            if gap > 30. || i % 2 == 0 {
-                p.text(
-                    pos2(x(i), chart.bottom() + 16.),
-                    Align2::CENTER_CENTER,
-                    format!("T{} {}", f.turn, f.result.get(..1).unwrap_or("?")),
-                    FontId::proportional(12.),
-                    if f.turn == current { HONEY } else { CREAM },
-                );
-            }
+            p.text(
+                pos2(x(i), r.bottom() - 30.),
+                Align2::CENTER_CENTER,
+                f.turn,
+                FontId::proportional(14.5),
+                CREAM,
+            );
+            let font = FontId::proportional(12.5);
+            let room = p
+                .layout_no_wrap(f.result.clone(), font.clone(), col)
+                .size()
+                .x
+                < gap - 4.;
+            let short = if matches!(f.result.as_str(), "Win" | "Loss" | "Tie") {
+                &f.result[..1]
+            } else {
+                "–"
+            };
+            p.text(
+                pos2(x(i), r.bottom() - 14.),
+                Align2::CENTER_CENTER,
+                if room { f.result.as_str() } else { short },
+                font,
+                col,
+            );
             let text = f.odds.map_or_else(
-                || "No complete boards to simulate".to_owned(),
-                |[w, t, l]| format!("Win {w}% · Tie {t}% · Loss {l}%"),
+                || {
+                    if waiting {
+                        "Simulating…".to_owned()
+                    } else {
+                        "No complete boards to simulate".to_owned()
+                    }
+                },
+                |[w, t, l]| format!("Simulated: win {w}% · tie {t}% · loss {l}%"),
             );
             if hit
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!("Turn {} · {}\n{text}", f.turn, f.result))
                 .clicked()
                 && let Some(n) = tape.steps.iter().position(|s| s.state.turn == f.turn)
@@ -190,11 +233,17 @@ impl Progress {
                 *step = n;
             }
         }
-        if let Some(luck) = insights::luck(curve) {
-            rich(ui, luck.summary()).on_hover_text(
-                "Uses the recorded opening boards. Simulation errors and missing effects also move this number.",
-            );
-        }
+        p.text(
+            pos2(r.left() + 12., r.bottom() - 30.),
+            Align2::LEFT_CENTER,
+            "Turn",
+            FontId::proportional(12.5),
+            MUTED,
+        );
+    }
+    /// How lucky the open match was, once its fights are simulated.
+    pub(super) fn luck(&self, game: usize) -> Option<String> {
+        insights::luck(self.curves.get(&game)?).map(|l| l.summary())
     }
 }
 impl Art {
@@ -203,8 +252,10 @@ impl Art {
         let Some(t) = self.texture(ui.ctx(), id) else {
             return false;
         };
+        let tall = (0.254 * r.height() / r.width().max(1.)).min(0.254);
+        let top = 0.172 + (0.254 - tall) * 0.4;
         egui::Image::new(t)
-            .uv(Rect::from_min_max(pos2(0.315, 0.172), pos2(0.7, 0.426)))
+            .uv(Rect::from_min_max(pos2(0.315, top), pos2(0.7, top + tall)))
             .corner_radius(6)
             .paint_at(ui, r);
         true
@@ -282,18 +333,19 @@ impl Desk {
         }
         if let Some(tag) = &self.progress.update {
             box_ui(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    styled(ui, format!("BobAI {tag} is available"), 17., HONEY);
+                bar_wrapped(ui, |ui| {
+                    styled(ui, format!("BobAI {tag} is available"), 17., CREAM);
                     ui.hyperlink_to("Open the download page", setup::RELEASES);
                     ui.small(format!("You have v{}", env!("CARGO_PKG_VERSION")));
                 });
             });
         }
     }
-    fn open_step(&mut self, game: usize, step: usize) {
+    pub(super) fn open_step(&mut self, game: usize, step: usize) {
         self.game = game;
         self.step = step;
-        self.page = 2;
+        self.show_move = false;
+        self.page = REPLAY;
     }
     pub(super) fn session(&mut self, ui: &mut Panel) {
         if self.games.is_empty() {
@@ -302,7 +354,7 @@ impl Desk {
         let games = self.progress.session.games(&self.games).to_vec();
         let mut save = false;
         box_ui(ui, |ui| {
-            ui.horizontal(|ui| {
+            bar(ui, |ui| {
                 heading(ui, "This session");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
@@ -353,11 +405,14 @@ impl Desk {
                     .copied()
                     .unwrap_or_default();
                 let mut next = rating;
-                ui.horizontal_wrapped(|ui| {
+                bar_wrapped(ui, |ui| {
                     ui.label(format!(
                         "{} rating",
                         if mode == "duos" { "Duos" } else { "Solo" }
-                    ));
+                    ))
+                    .on_hover_text(
+                        "Typed by hand. Hearthstone's log does not include your rating.",
+                    );
                     for (v, label) in next.iter_mut().zip(["Start  ", "Now  "]) {
                         ui.add(egui::DragValue::new(v).range(0..=99_999).prefix(label));
                     }
@@ -370,9 +425,7 @@ impl Desk {
                             if gain < 0 { ROSE } else { AQUA },
                         );
                     }
-                })
-                .response
-                .on_hover_text("Typed by hand. Hearthstone's log does not include your rating.");
+                });
                 if next != rating {
                     self.progress.session.ratings.insert(mode.into(), next);
                     save = true;
@@ -388,16 +441,24 @@ impl Desk {
                             .and_then(|(_, t)| insights::final_board(t));
                         let (r, _) =
                             ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::hover());
+                        let size = ((r.width() * 0.62) / 7. - 4.).min(44.).floor();
+                        let boards = 7. * (size + 4.);
+                        let font = FontId::proportional(15.);
                         ui.painter().text(
                             r.left_center(),
                             Align2::LEFT_CENTER,
-                            format!("#{}  {}", g.place, g.hero),
-                            FontId::proportional(16.),
-                            if g.place == 1 { HONEY } else { CREAM },
+                            fit(
+                                ui,
+                                &format!("#{}  {}", g.place, g.hero),
+                                font.clone(),
+                                r.width() - boards - 10.,
+                            ),
+                            font,
+                            CREAM,
                         );
                         if let Some(b) = board {
-                            let at = pos2(r.right() - 7. * 48., r.top() + 2.);
-                            self.art.strip(ui, b, at, 44., ui.id().with(&g.start));
+                            let at = pos2(r.right() - boards, r.center().y - size / 2.);
+                            self.art.strip(ui, b, at, size, ui.id().with(&g.start));
                         }
                     }
                 });
@@ -413,11 +474,13 @@ impl Desk {
         };
         let mut open = false;
         box_ui(ui, |ui| {
-            tag(ui, "ONE THING FROM YOUR LAST GAME");
+            tag(ui, "One thing from your last game");
             heading(ui, &l.title);
             rich(ui, &l.detail);
-            open = l.step.is_some() && ui.button("Show me").clicked();
-            ui.small("The overlay repeats this at the start of your next game.");
+            bar_wrapped(ui, |ui| {
+                open = l.step.is_some() && ui.button("Show me").clicked();
+                ui.small("The overlay repeats this when your next game starts.");
+            });
         });
         if open && let Some(step) = l.step {
             self.open_step(0, step);
@@ -441,7 +504,7 @@ impl Desk {
                             15.,
                             match g.verdict.as_str() {
                                 "Your choice came out ahead" => AQUA,
-                                "BobAI's advice came out ahead" => HONEY,
+                                "BobAI's advice came out ahead" => CREAM,
                                 _ => MUTED,
                             },
                         );
@@ -472,7 +535,7 @@ impl Desk {
         let saved = link::Config::load(&self.root);
         let cfg = &mut self.progress.link;
         box_ui(ui, |ui| {
-            tag(ui, "CONNECTION");
+            heading(ui, "Connection");
             ui.horizontal_wrapped(|ui| {
                 for (mode, name) in [
                     (Mode::Off, "Off"),
@@ -493,9 +556,9 @@ impl Desk {
                             Err(e) => self.status = e.to_string(),
                         }
                     }
-                    ui.horizontal_wrapped(|ui| {
+                    bar_wrapped(ui, |ui| {
                         ui.label("Code");
-                        styled(ui, &cfg.code, 19., HONEY);
+                        styled(ui, &cfg.code, 19., CREAM);
                         if ui.button("Copy code").clicked() {
                             ui.ctx().copy_text(cfg.code.clone());
                         }
@@ -509,7 +572,7 @@ impl Desk {
                             ui,
                             self.progress.address.as_deref().unwrap_or("Not found"),
                             17.,
-                            AQUA,
+                            CREAM,
                         );
                     });
                     ui.small(format!(
@@ -518,7 +581,7 @@ impl Desk {
                     ));
                 }
                 Mode::Join => {
-                    ui.horizontal_wrapped(|ui| {
+                    bar_wrapped(ui, |ui| {
                         ui.label("Partner's address");
                         ui.add(
                             egui::TextEdit::singleline(&mut cfg.address)
@@ -530,7 +593,7 @@ impl Desk {
                     });
                 }
             }
-            ui.horizontal_wrapped(|ui| {
+            bar_wrapped(ui, |ui| {
                 let changed = *cfg != saved;
                 if ui
                     .add_enabled(changed, primary("Save and connect"))
@@ -552,13 +615,13 @@ impl Desk {
                         ui,
                         text,
                         16.,
-                        if text == "Connected" { AQUA } else { HONEY },
+                        if text == "Connected" { AQUA } else { MUTED },
                     );
                 }
             });
         });
         box_ui(ui, |ui| {
-            tag(ui, "WHAT YOUR PARTNER RECEIVES");
+            heading(ui, "What your partner receives");
             ui.label("Your turn, hero, board, hand, gold, tier, build and BobAI's next suggestion. Only during recruitment in Duos.");
             ui.label("No account name, match history or log text. Data goes directly between your two computers and is encrypted with the code. BobAI has no server.");
             ui.small("Anyone with the code who can reach your computer can connect. Make a new code when you change partners. Both of you need BobAI v0.43 or later.");

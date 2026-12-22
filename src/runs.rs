@@ -41,36 +41,40 @@ impl Surface {
                 let avg = placements.iter().sum::<i32>() as f64 / games as f64;
                 let wins = placements.iter().filter(|&&p| p == 1).count();
                 let top = placements.iter().filter(|&&p| p <= cut).count();
-                self.wash(y, 30, 0x49322b, TEAL);
-                self.line(14, y + 6, 154, 17, MINT, &mode.to_uppercase());
+                self.line(
+                    14,
+                    y + 6,
+                    154,
+                    17,
+                    LIGHT,
+                    if mode == "duos" { "Duos" } else { "Solo" },
+                );
                 self.center(
                     221,
                     y + 6,
                     120,
-                    15,
-                    LIGHT,
+                    14,
+                    DIM,
                     &format!("{games} {}", if games == 1 { "game" } else { "games" }),
                 );
                 for (i, (label, val, c)) in [
-                    ("AVG. PLACE".to_string(), format!("{avg:.2}"), HUD_LILAC),
+                    ("Average".to_string(), format!("{avg:.2}"), LIGHT),
                     (
-                        format!("TOP {cut}"),
+                        format!("Top {cut}"),
                         format!("{:.0}%", 100. * top as f64 / games as f64),
-                        MINT,
+                        LIGHT,
                     ),
-                    ("WINS".to_string(), wins.to_string(), GOLD),
+                    ("Wins".to_string(), wins.to_string(), GOLD),
                 ]
                 .iter()
                 .enumerate()
                 {
                     let x = 8 + i as i32 * 114;
-                    self.round(x, y + 34, 108, 50, 11, tint(*c));
-                    self.center(x, y + 36, 108, 14, *c, label);
-                    self.center(x, y + 52, 108, 23, LIGHT, val);
+                    self.stat(x, y + 34, 108, label, val, *c);
                 }
                 let n = games.min(10);
-                self.line(13, y + 89, 220, 14, DIM, "RECENT PLACEMENTS");
-                self.line(270, y + 89, 78, 14, MINT, "Latest ›");
+                self.line(13, y + 89, 220, 14, DIM, "Recent placements");
+                self.line(270, y + 89, 78, 14, DIM, "Latest ›");
                 let w = (336 / n as i32).min(50);
                 for (i, &p) in placements.iter().take(n).rev().enumerate() {
                     let x = 344 - w * (n - i) as i32;
@@ -103,7 +107,7 @@ impl Surface {
             } => {
                 let mut top = y;
                 if *first {
-                    self.line(14, top, 159, 14, HUD_LILAC, "INFERRED BUILDS");
+                    self.line(14, top, 159, 14, DIM, "Builds");
                     for (x, t) in [(171, "Plays"), (230, "Wins"), (286, "Avg.")] {
                         self.center(x, top, 54, 14, DIM, t);
                     }
@@ -113,16 +117,16 @@ impl Surface {
                 self.fill(14, top, 324, 1, EDGE);
                 self.text(14, top + 5, 157, 16, LIGHT, true, name);
                 for (x, t, c) in [
-                    (171, played.to_string(), DIM),
-                    (230, wins.to_string(), GOLD),
-                    (286, format!("{average:.2}"), MINT),
+                    (171, played.to_string(), LIGHT),
+                    (230, wins.to_string(), LIGHT),
+                    (286, format!("{average:.2}"), LIGHT),
                 ] {
                     self.center(x, top + (h - 21) / 2, 54, 16, c, &t);
                 }
                 Some(top + h - 6)
             }
             TrackerRow::Section(label) => {
-                self.line(14, y + 4, 318, 14, MINT, label);
+                self.line(14, y + 4, 318, 14, DIM, label);
                 Some(y + 21)
             }
             TrackerRow::Match {
@@ -141,7 +145,7 @@ impl Surface {
                 self.center(10, y + 35, 54, 13, DIM, &mode.to_uppercase());
                 self.center(15, y + 6, 44, 20, c, &format!("#{place}"));
                 self.text(69, y + 6, 207, 17, LIGHT, true, hero);
-                self.pill(281, y + 7, 53, HUD_LILAC, &format!("T{turn}"));
+                self.pill(281, y + 7, 53, LIGHT, &format!("T{turn}"));
                 if date.is_empty() {
                     self.line(69, y + title + 6, 245, 14, DIM, "This session");
                 } else {

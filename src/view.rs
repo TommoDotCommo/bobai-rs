@@ -1855,7 +1855,7 @@ pub fn run_pages(records: &[crate::history::Finish], cat: &Catalog) -> Vec<Page>
         }
     }
     summary.push(Row {
-        display: TrackerRow::Section("LATEST GAMES".into()),
+        display: TrackerRow::Section("Latest games".into()),
         ..Default::default()
     });
     summary.extend(records.iter().take(3).map(|r| match_row(r, cat)));

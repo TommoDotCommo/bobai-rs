@@ -2,7 +2,7 @@
 
 A Hearthstone Battlegrounds advisor for Duos and Solo. It reads the game's Power log and shows suggestions over the game. It never sends input to Hearthstone.
 
-![Simulator page with two Mech boards](docs/images/simulator.png)
+![Replay page comparing a played card with the advised one](docs/images/replay.png)
 
 <p>
   <img src="docs/images/focus.png" alt="Overlay recommending a buy, with the next two steps" width="378">
@@ -32,9 +32,11 @@ To update, close the tray tracker and the Control Centre between games, then rep
 **Between games**
 
 - **Overview** recaps your session, picks one lesson from your last game and checks who was right when you ignored the advice
-- **Replay** steps through every decision, charts fight odds and jumps to disagreements and mistakes
+- **Replay** puts your move beside BobAI's for every decision, charts fight odds and jumps to disagreements and mistakes
 - **Simulator** tests any two boards and shares them as a text code
-- **Cards** and **Strategy** hold the card library and build guides
+- **Cards** and **Builds** hold the card library and build guides
+
+![Simulator page with two Mech boards](docs/images/simulator.png)
 
 The [guide](docs/GUIDE.md) explains each part and its limits. The [changelog](CHANGELOG.md) lists what changed in each version.
 
@@ -49,13 +51,24 @@ The host's computer must be reachable on TCP port 47655. The same home network o
 
 ## Hotkeys
 
-These work while Hearthstone is in front. Turn them off under **Overlay**.
+These work while Hearthstone is in front. Turn them off under **Overlay**. The × on the advisor also hides BobAI and keeps recording.
 
 | Keys | Action |
 | --- | --- |
 | Ctrl+Shift+B | Hide or show BobAI |
 | Ctrl+Shift+F | Switch between Focus and Details |
 | Ctrl+Shift+Left / Right | Change tab |
+
+In the Control Centre:
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+K | Search cards, builds, matches and pages |
+| Ctrl+1 to Ctrl+9 | Open a page |
+| Left / Right | Previous or next decision in Replay |
+| Up / Down | Previous or next turn in Replay |
+| D / M | Next disagreement or mistake in Replay |
+| F1 | List all shortcuts |
 
 ## Privacy
 
@@ -102,4 +115,4 @@ The engine and CLI also run on Linux:
     cargo clippy --all-targets --locked -- -D warnings
     cargo clippy --release --target x86_64-pc-windows-gnu --locked -- -D warnings
 
-To render the interface without the game, set `BOBAI_PREVIEW_DIR` to an output folder and run `bobai.exe overlay` with a recorded Power log. Add `BOBAI_PREVIEW_WARP=1` for the Timewarped Tavern. Set `BOBAI_CENTRE_TEST` to an output folder and run `bobai.exe centre` for the Control Centre pages. Unset them for normal use.
+To render the interface without the game, set `BOBAI_PREVIEW_DIR` to an output folder and run `bobai.exe overlay` with a recorded Power log. Add `BOBAI_PREVIEW_WARP=1` for the Timewarped Tavern. Set `BOBAI_CENTRE_TEST` to an output folder and run `bobai.exe centre` for the Control Centre pages. `BOBAI_TEST_INPUT` feeds that run key presses and clicks, such as `Ctrl+K|=shield|Enter`. Unset them for normal use.

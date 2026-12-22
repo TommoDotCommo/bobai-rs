@@ -224,6 +224,28 @@ impl Step {
         }
         text
     }
+    /// The played action in the planner's wording.
+    pub fn spoken(&self) -> String {
+        let name = |id| self.state.get(id).map_or("", |c| c.name.as_str());
+        let verb = match self.action.as_str() {
+            "ROLL" => return "Refresh".into(),
+            "LEVEL" => return format!("Upgrade to Tier {}", self.state.tavern_tier + 1),
+            "FREEZE" => return "Freeze the shop".into(),
+            "POWER" if name(self.played).is_empty() => return "Use Hero Power".into(),
+            "BUY" => "Buy",
+            "PLAY" => "Play",
+            "SELL" => "Sell",
+            "PICK" => "Pick",
+            "PASS" => "Pass",
+            "POWER" | "BOARD" => "Use",
+            _ => return "Action not recognized".into(),
+        };
+        let mut text = format!("{verb} {}", name(self.played)).trim().to_owned();
+        if self.target > 0 && !name(self.target).is_empty() {
+            text += &format!(" on {}", name(self.target));
+        }
+        text
+    }
     pub fn agrees(&self) -> Option<bool> {
         if matches!(self.action.as_str(), "UNKNOWN" | "BOARD") || self.kind.is_empty() {
             return None;

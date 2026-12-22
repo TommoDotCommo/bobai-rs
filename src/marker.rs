@@ -7,45 +7,26 @@ const SCALE: i32 = 3;
 const HEIGHT: i32 = 160;
 impl Surface {
     pub(super) unsafe fn marker(limit: i32) -> Self {
-        let mut info: BITMAPINFO = std::mem::zeroed();
-        let header = &mut info.bmiHeader;
-        header.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        header.biWidth = limit * SCALE;
-        header.biHeight = -HEIGHT * SCALE;
-        header.biPlanes = 1;
-        header.biBitCount = 32;
-        let dc = CreateCompatibleDC(null_mut());
-        let mut bits = null_mut();
-        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        assert!(!bmp.is_null() && !bits.is_null());
-        // Initialise the entire stride, including padding outside the measured label.
-        bits.cast::<u32>()
-            .write_bytes(0, (limit * HEIGHT * SCALE * SCALE) as usize);
-        let old = SelectObject(dc, bmp);
-        SetBkMode(dc, TRANSPARENT as i32);
-        SetMapMode(dc, MM_ANISOTROPIC);
-        SetWindowExtEx(dc, 1, 1, null_mut());
-        SetViewportExtEx(dc, SCALE, SCALE, null_mut());
-        Self {
-            dc,
-            bmp,
-            old,
-            width: limit,
-            marker_bits: Some((bits.cast(), info.bmiHeader.biWidth as usize)),
-            art_bounds: Default::default(),
-        }
+        let mut s = Self::canvas(limit, HEIGHT, SCALE as f64 * unit());
+        s.marker = true;
+        // Zero the whole stride, including padding outside the measured label.
+        s.pixels().fill(0);
+        s
     }
 
     unsafe fn resolve_marker(&self, h: i32) {
-        let (ptr, stride) = self.marker_bits.unwrap();
-        assert!((1..=HEIGHT).contains(&h) && self.width * SCALE <= stride as i32);
-        GdiFlush();
-        SetMapMode(self.dc, MM_TEXT);
+        assert!((1..=HEIGHT).contains(&h));
+        let stride = self.stride;
+        let k = unit();
+        let (w, h) = (
+            ((self.width as f64 * k).ceil() as usize).min(stride / SCALE as usize),
+            ((h as f64 * k).ceil() as usize).min(self.rows / SCALE as usize),
+        );
         // Each output precedes the next unread source block. UpdateLayeredWindow
         // expects premultiplied BGRA, so zero samples already have the right weight.
-        let pixels = std::slice::from_raw_parts_mut(ptr, stride * (h * SCALE) as usize);
-        for y in 0..h as usize {
-            for x in 0..self.width as usize {
+        let pixels = self.pixels();
+        for y in 0..h {
+            for x in 0..w {
                 let mut sums = [0u16; 4];
                 for dy in 0..SCALE as usize {
                     let i = (y * SCALE as usize + dy) * stride + x * SCALE as usize;
@@ -211,7 +192,7 @@ impl Surface {
             .iter()
             .map(
                 |(line, _)| match self.text(400, 0, w - 10, 13, LIGHT, true, line) {
-                    19..=34 => 34,
+                    21..=60 => 34,
                     _ => 18,
                 },
             )
@@ -224,25 +205,19 @@ impl Surface {
                 line_heights.iter().sum::<i32>() + 7
             };
 
-        self.round(0, 0, w - 1, h - 1, 9, 0x120b0a);
+        self.round(0, 0, w - 1, h - 1, 9, 0x140a0c);
         let (edge, shade) = match role {
             Some(BuildRole::Key) => (0x476480, 0x253347),
             Some(BuildRole::Support) => (0x986442, 0x492f1b),
             None if color == MINT => (0x716736, 0x353920),
-            _ => (0x584638, 0x362420),
+            _ => (0x5a3f48, 0x3a262d),
         };
         self.round(1, 1, w - 3, h - 3, 8, edge);
-        let region = CreateRoundRectRgn(
-            2 * SCALE,
-            2 * SCALE,
-            (w - 2) * SCALE + 1,
-            (h - 2) * SCALE + 1,
-            14 * SCALE,
-            14 * SCALE,
-        );
+        let d = |v: i32| ((v * SCALE) as f64 * unit()).round() as i32;
+        let region = CreateRoundRectRgn(d(2), d(2), d(w - 2) + 1, d(h - 2) + 1, d(14), d(14));
         SelectClipRgn(self.dc, region);
         DeleteObject(region);
-        self.wash(0, h, 0x251711, shade);
+        self.wash(0, h, 0x2a171a, shade);
         SelectClipRgn(self.dc, null_mut());
         if role.is_some() && action_w > 0 && inline > 0 && !split {
             self.fill(x + slot_w + action_w + grade_w - 1, 8, 1, 14, 0x57473f);

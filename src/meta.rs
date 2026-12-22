@@ -46,20 +46,20 @@ pub(super) fn select(pages: &[Page], index: usize, x: i32) -> usize {
 }
 impl Surface {
     pub(super) unsafe fn meta_header(&self, pages: &[Page], page: &Page) {
-        self.center(0, NAV, 32, 26, HUD_LILAC, "‹");
-        self.center(320, NAV, 32, 26, HUD_LILAC, "›");
+        self.center(0, NAV, 32, 26, DIM, "‹");
+        self.center(320, NAV, 32, 26, DIM, "›");
         let list = sections(pages);
         let w = 288 / list.len().max(1) as i32;
         for (i, (title, short)) in list.iter().enumerate() {
             let x = 34 + i as i32 * w;
             let active = *title == page.title;
-            self.round(x, NAV + 4, w - 4, 30, 9, if active { MINT } else { TILE });
+            self.round(x, NAV + 4, w - 4, 30, 9, if active { RAISED } else { BG });
             self.center(
                 x,
                 NAV + 8,
                 w - 4,
                 16,
-                if active { BG } else { LIGHT },
+                if active { LIGHT } else { DIM },
                 short,
             );
         }
@@ -79,7 +79,6 @@ impl Surface {
             .filter(|p| p.title == page.title)
             .map(|p| p.rows.len())
             .sum::<usize>();
-        self.wash(0, 36, 0x48312c, TEAL);
         self.line(14, 4, 212, 20, LIGHT, &page.title);
         let Some(TrackerRow::Ranking { rank, .. }) = page.rows.first().map(|r| &r.display) else {
             let h = self.text(
@@ -98,7 +97,7 @@ impl Surface {
             7,
             139,
             15,
-            MINT,
+            DIM,
             &if total == 1 {
                 "1 eligible".into()
             } else {
@@ -126,11 +125,11 @@ impl Surface {
         ) + 5;
         for (x, w, t) in [
             (6, 38, if total > 1 { "#" } else { "" }),
-            (45, 158, if tribes { "TRIBE" } else { "HERO" }),
-            (207, 65, "AVG."),
-            (274, 72, "GAMES"),
+            (45, 158, if tribes { "Tribe" } else { "Hero" }),
+            (207, 65, "Average"),
+            (274, 72, "Games"),
         ] {
-            self.center(x, y, w, 14, HUD_LILAC, t);
+            self.center(x, y, w, 13, DIM, t);
         }
         y += 23;
         for row in &page.rows {
@@ -139,7 +138,7 @@ impl Surface {
             };
             let color = match rank {
                 1 => GOLD,
-                2 | 3 => MINT,
+                2 | 3 => LIGHT,
                 _ => DIM,
             };
             let art = if let Some(img) = images.as_deref_mut()
@@ -182,7 +181,7 @@ impl Surface {
                 if avg < if duos { 2.5 } else { 4.5 } {
                     MINT
                 } else {
-                    HUD_LILAC
+                    LIGHT
                 },
                 &format!("{avg:.2}"),
             );
@@ -225,7 +224,7 @@ impl Surface {
                 y + 4,
                 336,
                 15,
-                HUD_LILAC,
+                DIM,
                 "‹    Use the header arrows for more heroes    ›",
             );
             y += 27;

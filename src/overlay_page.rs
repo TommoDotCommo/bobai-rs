@@ -1,0 +1,340 @@
+//! Overlay settings. Every change applies to the running overlay at once.
+use super::*;
+use egui::{Align2, FontId, Rect, Sense, Stroke, StrokeKind, pos2};
+
+/// Card rows that can be aligned, by overlay zone.
+const ROWS: [(usize, &str); 5] = [
+    (0, "Shop"),
+    (1, "Board"),
+    (3, "Offers"),
+    (4, "Heroes"),
+    (bobai::view::WARP_ZONE, "Timewarp"),
+];
+const SCREENS: [&str; 4] = ["Tavern", "Offers", "Hero pick", "Timewarp"];
+
+/// A setting with its name and description.
+type Switch<'a> = (&'a mut bool, &'a str, &'a str);
+
+impl Desk {
+    pub(super) fn layout(&mut self, ui: &mut Panel) {
+        let wide = ui.available_width() > 820.;
+        let hide_solo = self.hide_solo();
+        ui.label(Text::new("Changes apply right away, also while you play.").color(MUTED));
+        ui.add_space(2.);
+        box_ui(ui, |ui| {
+            ui.columns(if wide { 3 } else { 1 }, |cols| {
+                let last = cols.len() - 1;
+                let s = &mut self.settings;
+                slider(&mut cols[0], "Panel size", &mut s.size, 80..=150);
+                slider(&mut cols[1.min(last)], "Opacity", &mut s.opacity, 40..=100);
+                let ui = &mut cols[2.min(last)];
+                ui.label(Text::new("Advisor").size(16.).color(CREAM));
+                ui.horizontal(|ui| {
+                    for (on, name, tip) in [
+                        (true, "Focus", "The next plays and one priority tip"),
+                        (false, "Details", "Every note, with numbers on cards"),
+                    ] {
+                        ui.selectable_value(&mut s.focus, on, name)
+                            .on_hover_text(tip);
+                    }
+                });
+            });
+        });
+        self.canvas(ui);
+        let mut hide = hide_solo;
+        let s = &mut self.settings;
+        let groups: [(&str, Vec<Switch>); 3] = [
+            (
+                "Panels",
+                vec![
+                    (
+                        &mut s.enabled,
+                        "Tracker",
+                        "Scouted boards, the lobby and past fights",
+                    ),
+                    (
+                        &mut s.counters,
+                        "Turn and resources",
+                        "Turn, tier, health and gold in the advisor",
+                    ),
+                    (
+                        &mut s.compact,
+                        "Compact advisor",
+                        "Only the next move, without notes below it",
+                    ),
+                    (
+                        &mut s.keep_visible,
+                        "Stay visible",
+                        "Keep the overlay up while another window is active",
+                    ),
+                    (&mut s.images, "Card artwork", "Pictures in the panels"),
+                    (
+                        &mut s.previews,
+                        "Card previews",
+                        "Show the full card when you point at its name",
+                    ),
+                ],
+            ),
+            (
+                "Card markers",
+                vec![
+                    (
+                        &mut s.show,
+                        "Card badges",
+                        "Markers on the shop, your board and offers",
+                    ),
+                    (
+                        &mut s.key_alerts,
+                        "Key cards before pinning",
+                        "Mark cards for likely builds before you pin one",
+                    ),
+                    (
+                        &mut s.extras,
+                        "Pairs and passes",
+                        "Mark pairs, triples and cards your partner needs",
+                    ),
+                    (
+                        &mut s.threats,
+                        "Enemy threats",
+                        "Point out dangerous minions in combat",
+                    ),
+                    (
+                        &mut s.picks,
+                        "Choice ranks",
+                        "Rank heroes and offered cards",
+                    ),
+                ],
+            ),
+            (
+                "Extra detail",
+                vec![
+                    (
+                        &mut s.metrics,
+                        "Fit and win changes",
+                        "Numbers on markers in Details view",
+                    ),
+                    (
+                        &mut s.outlook,
+                        "Now and later",
+                        "Current and future strength in Details view",
+                    ),
+                    (
+                        &mut s.grades,
+                        "Solo shop grades",
+                        "How each card finished in past Solo games",
+                    ),
+                    (
+                        &mut s.hotkeys,
+                        "Hotkeys in Hearthstone",
+                        "Ctrl Shift with B, F, Left or Right. Press F1 for the list",
+                    ),
+                    (
+                        &mut hide,
+                        "Hide Solo-only sections",
+                        "For Duos players. Solo games still show everything",
+                    ),
+                ],
+            ),
+        ];
+        ui.columns(if wide { 3 } else { 1 }, |cols| {
+            let n = cols.len();
+            for (i, (title, flags)) in groups.into_iter().enumerate() {
+                box_ui(&mut cols[i % n], |ui| {
+                    heading(ui, title);
+                    for (flag, name, detail) in flags {
+                        if !hide_solo || name != "Solo shop grades" {
+                            toggle(ui, flag, name, detail);
+                        }
+                    }
+                });
+            }
+        });
+        if hide != hide_solo {
+            self.settings.hide_solo = Some(hide);
+        }
+        let s = &mut self.settings;
+        section(ui, "Exact card row positions", |ui| {
+            ui.small("Horizontal and vertical position and the gap between cards, in thousandths of the game window.");
+            for &(i, label) in &ROWS {
+                bar(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(80., 36.),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(80.);
+                            ui.label(label);
+                        },
+                    );
+                    for (j, k) in ["Across", "Down", "Gap"].iter().enumerate() {
+                        ui.add(
+                            egui::DragValue::new(&mut s.row_mut(i)[j])
+                                .range(40..=960)
+                                .prefix(format!("{k}  ")),
+                        );
+                    }
+                });
+            }
+        });
+    }
+    /// A scaled copy of the game window with panels and card rows to drag.
+    fn canvas(&mut self, ui: &mut Panel) {
+        let game = unsafe { FindWindowW(null(), wide("Hearthstone").as_ptr()) };
+        let bounds = unsafe { bounds(game) };
+        let (w, h) = (
+            (bounds.right - bounds.left).max(1) as f32,
+            (bounds.bottom - bounds.top).max(1) as f32,
+        );
+        box_ui(ui, |ui| {
+            bar_wrapped(ui, |ui| {
+                heading(ui, "Positions");
+                ui.add_space(8.);
+                for (i, name) in SCREENS.iter().enumerate() {
+                    ui.selectable_value(&mut self.layout_zone, i, *name);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button("Reset positions")
+                        .on_hover_text("Moves the panels and card rows back. Other settings stay.")
+                        .clicked()
+                    {
+                        let fresh = Settings::default();
+                        let s = &mut self.settings;
+                        (s.advisor, s.tracker) = (fresh.advisor, fresh.tracker);
+                        (s.rows, s.warp) = (fresh.rows, fresh.warp);
+                    }
+                });
+            });
+            ui.label(
+                Text::new("Drag the panels, or a row of cards to line it up with the game.")
+                    .size(14.5)
+                    .color(MUTED),
+            );
+            let width = ui.available_width().min(330. * w / h);
+            let (area, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), width * h / w), Sense::hover());
+            let r = Rect::from_center_size(area.center(), vec2(width, area.height()));
+            let scale = r.width() / w;
+            let p = ui.painter().with_clip_rect(r);
+            p.rect_filled(r, 8., INK);
+            let zone = self.layout_zone;
+            let s = &mut self.settings;
+            for &(i, label) in &ROWS {
+                if (i < 3 && zone != 0) || (i >= 3 && i != zone + 2) {
+                    continue;
+                }
+                let row = s.row_mut(i);
+                let center = r.min
+                    + vec2(
+                        row[0] as f32 * r.width() / 1000.,
+                        row[1] as f32 * r.height() / 1000.,
+                    );
+                // The gap is stored against the window height, like the overlay's.
+                let gap = row[2] as f32 * r.height() / 1000.;
+                let n = if i == 4 { 4 } else { 5 };
+                let card = vec2((gap * 0.86).max(12.), (gap * 1.1).max(18.));
+                let rect =
+                    Rect::from_center_size(center, vec2(gap * (n - 1) as f32 + card.x, card.y));
+                let res = ui
+                    .interact(rect, ui.id().with(("row", i)), Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::Grab);
+                if res.dragged() {
+                    let move_by = res.drag_delta();
+                    let at = center + move_by;
+                    row[0] = ((at.x - r.left()) / r.width() * 1000.)
+                        .round()
+                        .clamp(40., 960.) as i32;
+                    row[1] = ((at.y - r.top()) / r.height() * 1000.)
+                        .round()
+                        .clamp(40., 960.) as i32;
+                }
+                let live = res.hovered() || res.dragged();
+                for j in 0..n {
+                    let x = center.x + gap * (j as f32 - (n - 1) as f32 / 2.);
+                    let c = Rect::from_center_size(pos2(x, center.y), card);
+                    p.rect_filled(c, 4., SURFACE);
+                    p.rect_stroke(
+                        c,
+                        4.,
+                        Stroke::new(1.0_f32, if live { AQUA } else { EDGE_LINE }),
+                        StrokeKind::Inside,
+                    );
+                }
+                p.text(center, Align2::CENTER_CENTER, label, display(14.), CREAM);
+            }
+            // Place the panels the way the overlay will after a size change.
+            let next = unit_for(bounds.bottom - bounds.top, s.size);
+            let mut shown = s.clone();
+            shown.place(&bounds, next);
+            let mut moved = false;
+            for (label, pos, wide) in [
+                ("Tracker", &mut shown.tracker, super::TRACKER_WIDTH),
+                ("Advisor", &mut shown.advisor, super::ADVISOR_WIDTH),
+            ] {
+                let px = |v: i32| (v * next / 100) as f32;
+                let size = vec2(px(wide), px(300)) * scale;
+                let at = r.min
+                    + vec2(
+                        (pos[0] - bounds.left) as f32 * scale,
+                        (pos[1] - bounds.top) as f32 * scale,
+                    );
+                let rect = Rect::from_min_size(at, size);
+                let res = ui
+                    .interact(rect, ui.id().with(label), Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::Grab);
+                if res.dragged() {
+                    let to = (at - r.min + res.drag_delta())
+                        .max(vec2(0., 0.))
+                        .min((r.size() - size).max(vec2(0., 0.)));
+                    *pos = [
+                        bounds.left + (to.x / scale).round() as i32,
+                        bounds.top + (to.y / scale).round() as i32,
+                    ];
+                    moved = true;
+                }
+                let live = res.hovered() || res.dragged();
+                p.rect_filled(rect, 6., LIFT.gamma_multiply(s.opacity as f32 / 100.));
+                p.rect_stroke(
+                    rect,
+                    6.,
+                    Stroke::new(1.0_f32, if live { AQUA } else { MUTED }),
+                    StrokeKind::Inside,
+                );
+                p.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    FontId::proportional(14.),
+                    CREAM,
+                );
+            }
+            if moved {
+                s.tracker = shown.tracker;
+                s.advisor = shown.advisor;
+                s.unit = shown.unit;
+            }
+            ui.painter()
+                .rect_stroke(r, 8., Stroke::new(1.0_f32, EDGE_LINE), StrokeKind::Inside);
+        });
+    }
+}
+fn slider(ui: &mut Panel, name: &str, value: &mut i32, range: std::ops::RangeInclusive<i32>) {
+    ui.horizontal(|ui| {
+        ui.label(Text::new(name).size(16.).color(CREAM));
+        ui.label(Text::new(format!("{value}%")).size(16.).color(MUTED));
+    });
+    ui.spacing_mut().slider_width = (ui.available_width() - 24.).min(270.);
+    // A saved value between two steps stays until someone moves the slider.
+    let mut next = *value;
+    if ui
+        .add(
+            egui::Slider::new(&mut next, range)
+                .step_by(5.)
+                .show_value(false)
+                .trailing_fill(true),
+        )
+        .changed()
+    {
+        *value = next;
+    }
+    ui.add_space(6.);
+}

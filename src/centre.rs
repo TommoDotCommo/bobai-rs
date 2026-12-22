@@ -1,7 +1,13 @@
 //! Native control centre. Rendering stays independent of log parsing and network work.
 use super::*;
+#[path = "overlay_page.rs"]
+mod overlay_page;
 #[path = "progress.rs"]
 mod progress;
+#[path = "replay.rs"]
+mod replay;
+#[path = "shell.rs"]
+mod shell;
 #[path = "simulator.rs"]
 mod simulator;
 #[path = "stages.rs"]
@@ -15,6 +21,8 @@ use bobai::{
     history::{Finish, History},
 };
 use eframe::egui::{self, Color32 as Color, RichText as Text, Ui as Panel, vec2};
+use progress::section;
+use shell::{BUILDS, CARDS, CHECKS, DATA, HOME, LIVE, MENU, OVERLAY, REPLAY};
 use std::os::windows::process::CommandExt;
 use tavern::*;
 use widgets::*;
@@ -22,39 +30,32 @@ const AQUA: Color = Color::from_rgb(100, 225, 190);
 const HONEY: Color = Color::from_rgb(255, 201, 109);
 const INK: Color = Color::from_rgb(16, 14, 29);
 const SURFACE: Color = Color::from_rgb(32, 28, 49);
-/// Page numbers are fixed. ORDER sets how the menu lists them.
-const ORDER: [usize; 10] = [0, 1, 2, 8, 3, 4, 5, 9, 6, 7];
-const MENU: [&str; 10] = [
-    "Overview",
-    "Live game",
-    "Replay",
-    "Cards",
-    "Strategy",
-    "Overlay",
-    "Data & learning",
-    "Validation",
-    "Simulator",
-    "Duos Link",
-];
-/// Card rows that can be aligned, by overlay zone.
-const ROWS: [(usize, &str); 5] = [
-    (0, "Shop"),
-    (1, "Board"),
-    (3, "Offers"),
-    (4, "Heroes"),
-    (bobai::view::WARP_ZONE, "Timewarp"),
-];
 fn tag(ui: &mut Panel, s: impl Into<String>) {
-    ui.label(Text::new(s).size(14.).color(AQUA).strong());
+    ui.label(Text::new(s).size(14.).color(MUTED));
+}
+/// A row whose text and buttons share one center line.
+fn bar<R>(ui: &mut Panel, add: impl FnOnce(&mut Panel) -> R) -> R {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 36.;
+        ui.horizontal(add).inner
+    })
+    .inner
+}
+fn bar_wrapped<R>(ui: &mut Panel, add: impl FnOnce(&mut Panel) -> R) -> R {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 36.;
+        ui.horizontal_wrapped(add).inner
+    })
+    .inner
 }
 fn heading(ui: &mut Panel, s: impl Into<String>) {
-    ui.label(Text::new(s).font(display(21.)).color(CREAM));
+    ui.label(Text::new(s).font(display(18.)).color(CREAM));
 }
 fn box_ui(ui: &mut Panel, add: impl FnOnce(&mut Panel)) {
     egui::Frame::new()
         .fill(SURFACE)
         .stroke(egui::Stroke::new(1.0_f32, EDGE_LINE))
-        .corner_radius(13)
+        .corner_radius(10)
         .inner_margin(14)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -72,7 +73,7 @@ impl Art {
             self.textures.clear()
         }
         let tex = self.textures.entry(id.into()).or_insert_with(|| {
-            let im = self.images.read(id, 290, 460)?;
+            let im = self.images.read_on(id, 290, 460, CLEAR)?;
             let mut pixels = im.as_raw().clone();
             for p in pixels.as_chunks_mut::<4>().0 {
                 p.swap(0, 2)
@@ -106,99 +107,10 @@ impl Art {
         }
     }
     fn cards(&mut self, ui: &mut Panel, title: &str, cards: &[Card]) {
-        if cards.is_empty() {
-            return;
+        if !cards.is_empty() {
+            tag(ui, title);
+            self.row(ui, "", "", cards, |_| None);
         }
-        styled(ui, title, 15., AQUA);
-        // Measure buffed stats before splitting a board into rows. Both chips must fit.
-        let number_width = |n: i32| {
-            ui.painter()
-                .layout_no_wrap(n.to_string(), egui::FontId::proportional(15.), CREAM)
-                .size()
-                .x
-        };
-        let minimum = cards
-            .iter()
-            .filter(|c| c.minion())
-            .map(|c| 78. + number_width(c.attack) + number_width(c.health))
-            .fold(122_f32, f32::max);
-        let cols = ((ui.available_width() + 6.) / (minimum + 6.))
-            .floor()
-            .clamp(1., 7.) as usize;
-        let width = ((ui.available_width() + 6.) / cols as f32 - 6.)
-            .floor()
-            .min(minimum.max(158.));
-
-        for cards in cards.chunks(cols) {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.;
-                for c in cards {
-                    let row = egui::Frame::new()
-                        .fill(SURFACE)
-                        .stroke(egui::Stroke::new(
-                            1.0_f32,
-                            if c.golden { HONEY } else { EDGE_LINE },
-                        ))
-                        .inner_margin(7)
-                        .corner_radius(9)
-                        .show(ui, |ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(width - 16.);
-                                ui.spacing_mut().item_spacing.y = 4.;
-                                if self.texture(ui.ctx(), &c.card_id).is_some() {
-                                    let (r, _) = ui.allocate_exact_size(
-                                        vec2(width - 16., 134.),
-                                        egui::Sense::hover(),
-                                    );
-                                    self.thumbnail(ui, &c.card_id, r);
-                                }
-                                if c.tier > 0 {
-                                    ui.horizontal(|ui| {
-                                        chip(ui, "Tier", format!("Tier {}", c.tier));
-                                    });
-                                }
-                                ui.allocate_ui(vec2(width - 16., 40.), |ui| {
-                                    ui.set_min_height(40.);
-                                    ui.label(Text::new(&c.name).color(BLUE).size(15.).strong());
-                                });
-                                if let Some(reason) = c.restriction() {
-                                    ui.label(Text::new(reason.label()).strong().color(HONEY));
-                                }
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 3.;
-                                    if c.minion() {
-                                        chip(ui, "ATK", c.attack);
-                                        chip(ui, "HP", c.health);
-                                    } else if c.card_type == "HERO" {
-                                        chip(ui, "Hero", "Hero");
-                                    } else if c.cost > 0 || c.card_type == "SPELL" {
-                                        chip(ui, "Cost", c.cost);
-                                    }
-                                });
-                                let keywords = [
-                                    (c.golden, "Golden"),
-                                    (c.taunt, "Taunt"),
-                                    (c.divine_shield, "Shield"),
-                                    (c.reborn, "Reborn"),
-                                    (c.venomous, "Venomous"),
-                                    (c.poisonous, "Poisonous"),
-                                    (c.windfury, "Windfury"),
-                                ]
-                                .into_iter()
-                                .filter_map(|(on, name)| on.then_some(name))
-                                .collect::<Vec<_>>();
-                                if !keywords.is_empty() {
-                                    ui.label(
-                                        Text::new(keywords.join(" · ")).size(13.).color(HONEY),
-                                    );
-                                }
-                            });
-                        });
-                    inspect(&row.response, &c.card_id);
-                }
-            });
-        }
-        ui.add_space(10.);
     }
 }
 #[derive(Default)]
@@ -332,15 +244,23 @@ impl Lab {
     }
 }
 
+fn minion<'a>(cat: &'a Catalog, name: &str) -> Option<&'a bobai::model::Def> {
+    cat.cards
+        .values()
+        .find(|d| d.is_pool_minion && d.name == name)
+}
 fn outlook_ui(ui: &mut Panel, rows: impl Iterator<Item = (String, bobai::view::Outlook)>) {
     let mut rows = rows.peekable();
     if rows.peek().is_none() {
         return;
     }
-    ui.collapsing("Shop · Now and later",|ui|{
-        for (name,info) in rows{
-            rich(ui,format!("{name}   ·   Now {}   ·   Later {}",info.now,info.later));
-            rich(ui,info.reason);
+    section(ui, "Shop · Now and later", |ui| {
+        for (name, info) in rows {
+            rich(
+                ui,
+                format!("{name}   ·   Now {}   ·   Later {}", info.now, info.later),
+            );
+            rich(ui, info.reason);
         }
         ui.small("T Taunt · S Divine Shield · R Reborn · V Venomous or Poisonous · W Windfury. A question mark means scaling is unknown.");
     });
@@ -355,7 +275,7 @@ fn companions_ui(ui: &mut Panel, cat: &Catalog, s: &bobai::model::State) {
         box_ui(ui, |ui| {
             tag(
                 ui,
-                format!("FIRESTONE   /   SOLO TURN {}   /   TOP 10% MMR", s.turn),
+                format!("Firestone · Solo turn {} · Top 10% rating", s.turn),
             );
             for (card, sample, w) in samples {
                 let note = if w == 0. { " · display only" } else { "" };
@@ -372,7 +292,7 @@ fn companions_ui(ui: &mut Panel, cat: &Catalog, s: &bobai::model::State) {
         return;
     }
     box_ui(ui, |ui| {
-        tag(ui, "WINNING BOARDS");
+        tag(ui, "Winning boards like yours");
         ui.label(format!(
             "{matches} of {} examples share at least two different minions with you",
             cat.winners.len()
@@ -391,7 +311,7 @@ fn companions_ui(ui: &mut Panel, cat: &Catalog, s: &bobai::model::State) {
 fn score_ui(ui: &mut Panel, card: &bobai::scorecard::Scorecard) -> Option<usize> {
     let mut jump = None;
     box_ui(ui, |ui| {
-        tag(ui, "COMBAT RESULTS   /   PERSONAL COMPARISON");
+        tag(ui, "Combat results against your earlier games");
         heading(ui, card.heading());
         ui.small(
             "Resolved fights only. A ≥75% wins, B ≥60%, C ≥45%, D below 45%. Five fights required.",
@@ -440,11 +360,16 @@ struct Desk {
     history_stamp: Option<std::time::SystemTime>,
     review_stamp: Option<std::time::SystemTime>,
     snapshot: (View, Option<State>),
-    task: Option<mpsc::Receiver<String>>,
+    task: Option<(&'static str, mpsc::Receiver<String>)>,
+    shell: shell::Shell,
+    /// Open section of the replay page.
+    tab: usize,
     status: String,
     combat_review: Option<bobai::combat_review::Review>,
     report: Option<bobai::validation::Report>,
     shot: Option<PathBuf>,
+    /// Input for offline previews, last event first.
+    script: Vec<Option<egui::Event>>,
     frames: usize,
 }
 fn load_combat_review(root: &Path) -> Option<bobai::combat_review::Review> {
@@ -549,7 +474,10 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
         images: Images::new(root, &cat),
         textures: Default::default(),
     };
+    let settings = Settings::load(&root.with_file_name("overlay-rust.json"));
     let app = Desk {
+        shell: shell::Shell::new(&settings),
+        tab: 0,
         progress: progress::Progress::new(root, &games),
         simulator: Default::default(),
         landscape: Landscape::default(),
@@ -558,7 +486,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
         sandbox: Default::default(),
         profile,
         lab: Lab::default(),
-        settings: Settings::load(&root.with_file_name("overlay-rust.json")),
+        settings,
         cat,
         root: root.into(),
         games,
@@ -591,6 +519,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
             .and_then(|m| m.modified())
             .ok(),
         shot: env::var_os("BOBAI_CENTRE_TEST").map(Into::into),
+        script: script(),
         frames: 0,
     };
     let options = eframe::NativeOptions {
@@ -602,7 +531,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
             .with_inner_size(if preview && env::var_os("BOBAI_TEST_SMALL").is_some() {
                 [800., 560.]
             } else {
-                [1200., 820.]
+                [1280., 900.]
             })
             .with_min_inner_size([800., 540.]),
         ..Default::default()
@@ -631,16 +560,16 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
             }
             // Keep empty checkboxes visible on panels.
             style.visuals.widgets.inactive.bg_fill = Color::from_rgb(74, 64, 104);
-            style.visuals.widgets.hovered.weak_bg_fill = Color::from_rgb(82, 64, 107);
-            style.visuals.widgets.hovered.bg_stroke.color = LILAC;
-            style.visuals.widgets.active.weak_bg_fill = Color::from_rgb(101, 78, 122);
-            style.visuals.selection.stroke.color = HONEY;
+            style.visuals.widgets.hovered.weak_bg_fill = Color::from_rgb(64, 57, 90);
+            style.visuals.widgets.hovered.bg_stroke.color = MUTED;
+            style.visuals.widgets.active.weak_bg_fill = Color::from_rgb(74, 66, 104);
+            style.visuals.selection.stroke.color = AQUA;
 
             style.visuals.panel_fill = INK;
-            style.visuals.selection.bg_fill = Color::from_rgb(79, 57, 110);
-            style.visuals.widgets.noninteractive.fg_stroke.color = Color::from_rgb(221, 214, 237);
-            style.visuals.widgets.inactive.fg_stroke.color = Color::from_rgb(244, 235, 255);
-            style.visuals.widgets.inactive.weak_bg_fill = Color::from_rgb(55, 47, 78);
+            style.visuals.selection.bg_fill = Color::from_rgb(38, 82, 77);
+            style.visuals.widgets.noninteractive.fg_stroke.color = Color::from_rgb(226, 221, 238);
+            style.visuals.widgets.inactive.fg_stroke.color = CREAM;
+            style.visuals.widgets.inactive.weak_bg_fill = LIFT;
             style
                 .text_styles
                 .insert(egui::TextStyle::Button, egui::FontId::proportional(15.));
@@ -662,18 +591,11 @@ fn comparison(ui: &mut Panel, c: &bobai::decision::Comparison) {
     if c.choices.is_empty() {
         return;
     }
-    ui.colored_label(
-        if c.confidence == "Close call" {
-            HONEY
-        } else {
-            AQUA
-        },
-        c.headline(),
-    );
+    ui.label(Text::new(c.headline().replace('→', "on")).color(MUTED));
     ui.collapsing("Compare plans",|ui|{
         ui.small("Points relative to the leading plan. Stats are the modeled change in attack + health before combat. Unknown effects and future shops can change the result.");
         for x in &c.choices {
-            styled(ui,&x.text,18.,HONEY);
+            styled(ui,&x.text,17.,CREAM);
             // Timewarped baskets buy cards only, so gold and stat changes say nothing.
             rich(ui,if x.sequence.is_empty() {format!("{:+.1} pts",x.points)} else {format!("{:+.1} pts   ·   {}g left   ·   {:+} stats",x.points,x.gold_left,x.board_delta)});
             if x.sequence.len()>1 {rich(ui,format!("Then {}",x.sequence[1..].join(" / ")));}
@@ -703,8 +625,7 @@ impl Desk {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        self.task = Some(rx);
-        self.status = format!("Running {cmd}…");
+        self.task = Some((cmd, rx));
         thread::spawn(move || {
             let result = env::current_exe().and_then(|p| {
                 std::process::Command::new(p.with_file_name("bobai.exe"))
@@ -725,19 +646,21 @@ impl Desk {
         if let Ok(error) = fs::read_to_string(self.root.join("recovery-error.txt"))
             && !error.is_empty()
         {
-            ui.colored_label(HONEY, error);
-        }
-        if self.games.is_empty() {
-            ui.label("Play a match or import your Hearthstone logs under Data & learning.");
+            ui.colored_label(ROSE, error);
         }
         ui.add_space(10.);
         if !self.records.is_empty() {
-            progress::section(ui, "Who was right? You or BobAI", |ui| {
+            section(ui, "Who was right? You or BobAI", |ui| {
                 self.who_was_right(ui)
             });
-            ui.collapsing("Coaching, positioning and gold use", |ui| self.coaching(ui));
+            section(ui, "Coaching, positioning and gold use", |ui| {
+                self.coaching(ui)
+            });
         }
-        ui.collapsing("Hero and build performance", |ui| {
+        if self.games.is_empty() {
+            return;
+        }
+        section(ui, "Hero and build performance", |ui| {
             for mode in ["solo", "duos"] {
                 for kind in ["Hero", "Inferred build"] {
                     let mut grouped = std::collections::BTreeMap::new();
@@ -758,7 +681,14 @@ impl Desk {
                     if grouped.is_empty() {
                         continue;
                     }
-                    tag(ui, format!("{mode}   /   {kind}"));
+                    tag(
+                        ui,
+                        format!(
+                            "{} · {}",
+                            if mode == "duos" { "Duos" } else { "Solo" },
+                            if kind == "Hero" { "Heroes" } else { "Builds" }
+                        ),
+                    );
                     for (name, (n, sum, w)) in grouped {
                         rich(
                             ui,
@@ -777,14 +707,14 @@ impl Desk {
             if let Some(i) = score_ui(ui, &tape.scorecard(&self.records[1..])) {
                 self.game = 0;
                 self.step = i;
-                self.page = 2;
+                self.page = REPLAY;
             }
             if self.profile.complete > 0 {
                 box_ui(ui, |ui| {
                     tag(
                         ui,
                         format!(
-                            "DUOS   /   TURN 9+   /   {} COMPLETE FIGHTS",
+                            "Duos · Turn 9 and later · {} complete fights",
                             self.profile.complete
                         ),
                     );
@@ -797,7 +727,7 @@ impl Desk {
                         {
                             self.game = game;
                             self.step = i;
-                            self.page = 2;
+                            self.page = REPLAY;
                         }
                     }
                 });
@@ -809,13 +739,14 @@ impl Desk {
                 .first()
             {
                 box_ui(ui, |ui| {
-                    tag(ui, "POSITIONING   /   SIMULATED ALTERNATIVE");
+                    tag(ui, "Positioning that simulated better");
                     if link_button(ui, &r.label).clicked() {
                         self.game = 0;
                         self.step = r.step;
-                        self.page = 2;
+                        self.page = REPLAY;
                         self.lab.load_move(0, r);
                         self.show_move = true;
+                        self.tab = 1;
                     }
                     ui.small(
                     "Recorded opening boards · 600 trials per order. Select to inspect the move.",
@@ -825,13 +756,13 @@ impl Desk {
             let highlights = tape.highlights();
             if !highlights.is_empty() {
                 box_ui(ui, |ui| {
-                    tag(ui, "LATEST REPLAY   /   DECISIONS TO REVIEW");
+                    tag(ui, "Latest replay · Decisions to review");
                     ui.small("Reconstructed buys before lost fights. The outcome with a different play is unknown.");
                     for h in highlights {
                         if link_button(ui, &h.title).clicked() {
                             self.game = 0;
                             self.step = h.index;
-                            self.page = 2;
+                            self.page = REPLAY;
                         }
                         rich(ui, &h.detail);
                     }
@@ -840,7 +771,7 @@ impl Desk {
             let turns = tape.economy();
             if let Some(t) = turns.iter().max_by_key(|t| t.gold).filter(|t| t.gold > 0) {
                 box_ui(ui, |ui| {
-                    tag(ui, "LATEST REPLAY   /   REFRESHES");
+                    tag(ui, "Latest replay · Refreshes");
                     rich(
                         ui,
                         format!(
@@ -860,497 +791,82 @@ impl Desk {
                     {
                         self.game = 0;
                         self.step = t.first_roll.unwrap_or(t.first);
-                        self.page = 2;
+                        self.page = REPLAY;
                     }
                 });
             }
         }
     }
-    fn replay(&mut self, ui: &mut Panel) {
-        if self.records.is_empty() {
-            ui.label("Import games under Data & learning to reconstruct decisions.");
-            return;
-        }
-        egui::ComboBox::from_id_salt("games")
-            .width(400.)
-            .selected_text(&self.records[self.game].0)
-            .show_ui(ui, |ui| {
-                for (i, (name, _)) in self.records.iter().enumerate() {
-                    if ui.selectable_value(&mut self.game, i, name).changed() {
-                        self.step = 0
-                    }
-                }
-            });
-        let tape = &self.records[self.game].1;
-        if tape.steps.is_empty() {
-            return;
-        }
-        let moves = self
-            .positions
-            .entry(self.game)
-            .or_insert_with(|| tape.position_reviews(&self.cat));
-        ui.collapsing("Positioning and losses to review", |ui| {
-            for r in moves {
-                if link_button(ui, &r.label).clicked() {
-                    self.step = r.step;
-                    self.lab.load_move(self.game, r);
-                    self.show_move = true;
-                }
-            }
-            let highlights = tape.highlights();
-            if !highlights.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Review losses");
-                    for h in highlights {
-                        if link_button(ui, &h.title).clicked() {
-                            self.step = h.index;
-                        }
-                        rich(ui, &h.detail);
-                    }
-                });
-            }
-        });
-        let preview_lab = self.shot.is_some() && env::var_os("BOBAI_TEST_LAB").is_some();
-        if preview_lab
-            && let Some(i) = tape.steps.iter().position(|step| {
-                tape.teams.get(&step.state.turn).is_some_and(|b| {
-                    b[0].board.len() >= 3
-                        && !bobai::combat::position_sensitive(&b[0].board, &self.cat)
-                        && b.iter()
-                            .all(|v| bobai::combat::wave_blockers(v).next().is_none())
-                })
-            })
-        {
-            self.step = i;
-        }
-        if self.shot.is_some()
-            && env::var_os("BOBAI_TEST_BOARD").is_some()
-            && let Some(i) = tape.steps.iter().position(|step| {
-                step.state.board.len() == 7 && step.state.shop.len() >= 5 && step.state.gold >= 3
-            })
-        {
-            self.step = i;
-        }
-        let max = tape.steps.len() - 1;
-        if self.shot.is_some()
-            && let Ok(raw) = env::var("BOBAI_TEST_DECISION")
-            && let Ok(n) = raw.parse::<usize>()
-        {
-            self.step = n.saturating_sub(1);
-        }
-        self.step = self.step.min(max);
-        timeline(ui, tape, &mut self.step);
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Previous").clicked() {
-                self.step = self.step.saturating_sub(1)
-            }
-            ui.add(egui::Slider::new(&mut self.step, 0..=max).show_value(false));
-            if ui.button("Next").clicked() {
-                self.step = (self.step + 1).min(max)
-            }
-            rich(ui, format!("Decision {} / {}", self.step + 1, max + 1));
-        });
-        ui.horizontal_wrapped(|ui| {
-            for (label, list, tip) in [
-                (
-                    "Next disagreement",
-                    tape.disagreements(),
-                    "Decisions where you did something else, not the same moves in another order.",
-                ),
-                (
-                    "Next mistake",
-                    tape.mistakes(),
-                    "Turns you lost after refreshing or leveling past a buy BobAI wanted.",
-                ),
-            ] {
-                let button = egui::Button::new(format!("{label} · {}", list.len()));
-                if ui
-                    .add_enabled(!list.is_empty(), button)
-                    .on_hover_text(tip)
-                    .clicked()
-                    && let Some(i) = bobai::insights::next_after(&list, self.step)
-                {
-                    self.step = i;
-                }
-            }
-        });
-        self.progress
-            .odds_graph(ui, self.game, tape, &self.cat, &mut self.step);
-        let turns = tape.economy();
-        let turn = tape.steps[self.step].state.turn;
-        if let Some(t) = turns.iter().find(|t| t.turn == turn) {
-            ui.horizontal_wrapped(|ui|{
-                let count = |n: usize, word: &str, suffix: &str| format!("{n} {word}{}", if n == 1 { "" } else { suffix });
-                chip(ui, "Buys", count(t.buys, "buy", "s"));
-                chip(ui, "Passes", count(t.passes, "pass", "es"));
-                chip(ui, "Refreshes", format!("{} · {} free", count(t.rolls, "refresh", "es"), t.free));
-                chip(ui, "Refresh spend", format!("~{} spent", t.gold));
-                if let Some(i)=t.reserve_break && ui.button("Below buy price").on_hover_text("Jump to the first refresh that left less than a standard minion costs, before sales or discounts.").clicked(){self.step=i;}
-            });
-        }
-        let step = &tape.steps[self.step];
-        let s = &step.state;
-        box_ui(ui, |ui| {
-            resources(ui, s);
-            ui.add_space(4.);
-            let matched = step.matched_refresh();
-            let mut row = |k: &str, name: &str, color, badge: bool| {
-                ui.horizontal_top(|ui| {
-                    ui.add_sized(
-                        [78., 22.],
-                        egui::Label::new(Text::new(k).size(14.).strong().color(MUTED)),
-                    );
-                    ui.horizontal_wrapped(|ui| {
-                        styled(ui, name, 20., color);
-                        if badge {
-                            ui.label(Text::new("Matched advice").color(AQUA).strong());
-                        }
-                    });
-                });
-            };
-            row("PLAYED", &step.actual(), Color::WHITE, matched);
-            if !matched {
-                row("ADVICE", &step.suggested, HONEY, false);
-            }
-            rich(ui, &step.detail);
-            comparison(ui, &step.comparison);
-            if step.comparison.choices.is_empty() && s.phase == "recruit" {
-                ui.collapsing("Re-evaluate with current planner",|ui|{
-                    ui.small("Uses the saved state and partner board. Historical opponent scouting and personal adjustments are unavailable.");
-                    let id=ui.id().with((&self.records[self.game].0,self.step));
-                    let line=ui.data_mut(|d| d.get_temp::<Vec<bobai::planner::Action>>(id)).unwrap_or_else(||{
-                        let plan=step.reconsider(&self.cat);
-                        ui.data_mut(|d|d.insert_temp(id,plan.clone())); plan
-                    });
-                    if let Some(a)=line.first(){styled(ui,&a.text,18.,HONEY);rich(ui,&a.detail);comparison(ui,&a.comparison);}
-                });
-            }
-            if step.action == "ROLL" {
-                let budget = bobai::economy::Budget::new(s);
-                let hint = budget.hint();
-                if !step.detail.contains(&hint) {
-                    ui.colored_label(
-                        if budget.crosses_reserve { HONEY } else { AQUA },
-                        format!("Before this refresh   ·   {hint}"),
-                    );
-                }
-            }
-        });
-        stages::show(ui, &mut self.art, &self.cat, tape, self.game, s.turn);
-        self.sandbox.show(
-            ui,
-            &self.cat,
-            tape,
-            &self.records[self.game].0,
-            s.turn,
-            self.shot.is_some() && env::var_os("BOBAI_TEST_TRACE").is_some(),
-        );
-        for (name, cards) in [
-            ("OFFERS", &s.choices),
-            ("SHOP", &s.shop),
-            ("BOARD", &s.board),
-            ("HAND", &s.hand),
-            ("PARTNER   /   LAST SEEN", &step.ally),
-        ] {
-            self.art.cards(ui, name, cards)
-        }
-        ui.collapsing("Refresh history and triple opportunities",|ui|{
-            ui.small("Select a turn to see its first refresh. Estimates use logged selections and prices. A refresh may be intentional even with a triple available.");
-            ui.horizontal_wrapped(|ui|{
-                for t in &turns {
-                    if let Some(i)=t.first_roll && ui.selectable_label(turn==t.turn, format!("T{}  ~{}g",t.turn,t.gold)).clicked(){self.step=i;}
-                }
-            });
-            for t in &turns {
-                for (i,name) in &t.triples {
-                    if link_button(ui,format!("T{}   ·   Refreshed past {name}   ·   Two copies owned",t.turn)).clicked(){self.step = *i;}
-                }
-            }
-        });
-        if !s.choices.is_empty() {
-            ui.collapsing("Current offer ranking", |ui| {
-                for (i, offer) in bobai::planner::ranked_offers(s, &self.cat)
-                    .iter()
-                    .enumerate()
-                {
-                    let picked = if offer.card.entity_id == step.played {
-                        " · picked"
-                    } else {
-                        ""
-                    };
-                    rich(
-                        ui,
-                        format!("{}. {}{picked}  {}", i + 1, offer.card.name, offer.reason),
-                    );
-                }
-            });
-        }
-        if s.phase == "recruit" && !s.alternate && s.choices.is_empty() {
-            let seen = step.ally_turn.map(|turn| bobai::log::Seen {
-                turn,
-                board: step.ally.clone(),
-                ..Default::default()
-            });
-            let partner = bobai::planner::Partner::new(s, &self.cat, seen.as_ref(), None);
-            let own = bobai::planner::fit(&s.board, &self.cat).map(|x| x.0);
-            outlook_ui(
-                ui,
-                s.shop.iter().filter(|c| c.minion()).map(|c| {
-                    (
-                        c.name.clone(),
-                        bobai::view::outlook(c, &self.cat, own, partner.build),
-                    )
-                }),
-            );
-        }
-        companions_ui(ui, &self.cat, s);
-        if let Some(outcome) = tape.fights.get(&s.turn) {
-            rich(ui, format!("Turn {} combat · {}", s.turn, outcome));
-        }
-        if !step.time.is_empty() {
-            rich(
-                ui,
-                format!(
-                    "{}   ·   reconstructed with v{}   ·   {}",
-                    step.time,
-                    tape.engine,
-                    step.plan.join("  /  ").replace('→', "to")
-                ),
-            );
-        }
-        if let Some(pace) = bobai::coach::pace(s, &self.records[self.game + 1..]) {
-            rich(ui,pace).on_hover_text("Compared with the last logged recruit decision in each prior game. Raw stats exclude effects and partner boards.");
-        }
-        let hits = tape
-            .attacks
-            .iter()
-            .filter(|hit| hit.turn == s.turn)
-            .collect::<Vec<_>>();
-        if !hits.is_empty() {
-            ui.collapsing(format!("Recorded attacks · Turn {} · {} exchanges",s.turn,hits.len()),|ui|{
-                ui.small("Stats at target confirmation. HP is shown in attacker / defender order when the attack flag clears. Missing events are skipped.");
-                let mut wave=0;
-                for (i,hit) in hits.iter().enumerate(){
-                    if wave!=hit.wave {
-                        wave=hit.wave;
-                        tag(ui,format!("WAVE {wave}   /   {}",if hit.ours{"YOUR BOARD"}else{"PARTNER BOARD"}));
-                    }
-                    let hp=hit.after.map(|(a,b)|format!("   ·   HP {a} / {b}")).unwrap_or_default();
-                    styled(ui,format!("{}   {} → {}{hp}",i+1,hit.attacker,hit.defender),16.,if hit.friendly{AQUA}else{ROSE});
-                }
-            });
-        }
-        let mut effects = std::collections::BTreeSet::new();
-        let mut powers = std::collections::BTreeSet::new();
-        let mut secrets = std::collections::BTreeSet::new();
-        for b in tape
-            .waves
-            .iter()
-            .filter(|w| w.left.turn == s.turn)
-            .flat_map(|w| [&w.left, &w.right])
-        {
-            if let Some(d) = b.deity
-                && let Some(name) = d.name()
-                && b.board.iter().any(|c| c.is("ABERRATION"))
-                && secrets.insert((&b.hero, name))
-            {
-                styled(
-                    ui,
-                    format!(
-                        "{} · {} {}/{} · {} deaths left",
-                        b.hero, name, d.attack, d.health, d.remaining
-                    ),
-                    17.,
-                    AQUA,
-                );
-            }
-            for key in &b.secrets {
-                if secrets.insert((&b.hero, key)) {
-                    styled(
-                        ui,
-                        format!("{} · Secret · {}", b.hero, bobai::combat::secret_name(key)),
-                        17.,
-                        AQUA,
-                    );
-                }
-            }
-            for c in &b.board {
-                if c.divine_shield && c.combat.extra_shields > 0 {
-                    rich(
-                        ui,
-                        format!(
-                            "{} · {} · Divine Shield absorbs {} hits",
-                            b.hero,
-                            c.name,
-                            1 + u16::from(c.combat.extra_shields)
-                        ),
-                    );
-                }
-                if let Some(n) = c.rituals
-                    && effects.insert(c.entity_id)
-                {
-                    rich(
-                        ui,
-                        format!("{} · {} · {n} Unholy Ritual stacks", b.hero, c.name),
-                    );
-                    rich(
-                        ui,
-                        "Each trigger attempts one Skeleton per stack. Excess summons can buff Catacomb Crasher boards.",
-                    );
-                }
-                if c.name == "Timewarped Rylak" && effects.insert(c.entity_id) {
-                    rich(
-                        ui,
-                        format!("{} · Rylak triggers adjacent Battlecries", b.hero),
-                    );
-                }
-            }
-            if let Some(n) = b.whelp
-                && powers.insert(&b.hero)
-            {
-                rich(
-                    ui,
-                    format!(
-                        "{} · Broodmother · Next Whelp {n}/{n} at first sighting",
-                        b.hero
-                    ),
-                );
-                rich(
-                    ui,
-                    "Every fourth friendly death summons a Whelp that attacks immediately. The next Whelp gains +1/+1.",
-                );
-            }
-        }
-        let blockers = tape
-            .waves
-            .iter()
-            .filter(|w| w.left.turn == s.turn)
-            .flat_map(|w| [&w.left, &w.right])
-            .flat_map(bobai::combat::wave_blockers)
-            .collect::<std::collections::BTreeSet<_>>();
-        if !blockers.is_empty() {
-            styled(
-                ui,
-                format!(
-                    "Missing combat details · {}",
-                    blockers
-                        .into_iter()
-                        .map(bobai::combat::blocker_detail)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-                16.,
-                HONEY,
-            );
-        }
-        if let Some(team) = tape.teams.get(&s.turn) {
-            egui::CollapsingHeader::new("Test Duos positioning")
-                .default_open(preview_lab)
-                .open(std::mem::take(&mut self.show_move).then_some(true))
-                .show(ui, |ui| {
-                    self.lab
-                        .show(ui, team, &self.cat, &mut self.art, (self.game, s.turn));
-                });
-            ui.collapsing("All four combat boards", |ui| {
-                for (role, seen) in [
-                    "Our first board",
-                    "Our second board",
-                    "Their first board",
-                    "Their second board",
-                ]
-                .into_iter()
-                .zip(team)
-                {
-                    self.art
-                        .cards(ui, &format!("{role} · {}", seen.hero), &seen.board);
-                }
-            });
-        } else if tape.waves.iter().any(|w| w.left.turn == s.turn) {
-            ui.collapsing("Observed combat waves", |ui| {
-                for wave in tape.waves.iter().filter(|w| w.left.turn == s.turn) {
-                    self.art.cards(ui, &wave.left.hero, &wave.left.board);
-                    self.art.cards(ui, &wave.right.hero, &wave.right.board);
-                }
-            });
-        }
-        ui.collapsing("Combat grade and personal comparison", |ui| {
-            if let Some(i) = score_ui(ui, &tape.scorecard(&self.records[self.game + 1..])) {
-                self.step = i;
-            }
-        });
-        ui.collapsing("Match review", |ui| {
-            for line in tape.report() {
-                rich(ui, line);
-            }
-        });
-    }
-
     fn browse(&mut self, ui: &mut Panel) {
         let hide_solo = self.hide_solo();
-        ui.horizontal_wrapped(|ui| {
+        let before = (self.category, self.tier, self.tribe.clone());
+        let mut typed = false;
+        let field = (ui.available_width() - 556.).clamp(130., 270.);
+        bar_wrapped(ui, |ui| {
+            typed = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text("Name, tribe or card text")
+                        .margin(egui::Margin::symmetric(10, 7))
+                        .desired_width(field),
+                )
+                .changed();
             for (i, k) in ["All", "Minions", "Spells", "Heroes"].iter().enumerate() {
                 if ui.selectable_value(&mut self.category, i, *k).changed() {
-                    self.card = 0;
                     self.tier = 0;
                     self.tribe.clear();
                 }
             }
-            ui.separator();
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .hint_text("Name, tribe or card text"),
-                )
-                .changed()
+            if self.category != 3 {
+                egui::ComboBox::from_id_salt("tier")
+                    .width(96.)
+                    .selected_text(if self.tier == 0 {
+                        "Any tier".into()
+                    } else {
+                        format!("Tier {}", self.tier)
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.tier, 0, "Any tier");
+                        for i in 1..=7 {
+                            ui.selectable_value(&mut self.tier, i, format!("Tier {i}"));
+                        }
+                    });
+            }
+            if self.category < 2 {
+                let tribes = self
+                    .cat
+                    .cards
+                    .values()
+                    .filter(|d| d.is_pool_minion)
+                    .flat_map(|d| d.tribes.iter())
+                    .collect::<std::collections::BTreeSet<_>>();
+                let shown = if self.tribe.is_empty() {
+                    "Any tribe"
+                } else {
+                    &self.tribe
+                };
+                egui::ComboBox::from_id_salt("tribe")
+                    .width(120.)
+                    .height(420.)
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.tribe, String::new(), "Any tribe");
+                        for t in tribes {
+                            ui.selectable_value(&mut self.tribe, t.clone(), t);
+                        }
+                    });
+            }
+            if (!self.search.is_empty() || self.tier > 0 || !self.tribe.is_empty())
+                && ui.button("Clear").clicked()
             {
-                self.card = 0
+                self.search.clear();
+                self.tier = 0;
+                self.tribe.clear();
+                typed = true;
             }
         });
-        if self.category != 3 {
-            ui.horizontal_wrapped(|ui| {
-                if ui.selectable_value(&mut self.tier, 0, "Any tier").changed() {
-                    self.card = 0;
-                }
-                for i in 1..=7 {
-                    if ui
-                        .selectable_value(
-                            &mut self.tier,
-                            i,
-                            Text::new(format!("Tier {i}")).color(LILAC),
-                        )
-                        .changed()
-                    {
-                        self.card = 0;
-                    }
-                }
-            });
-        }
-        if matches!(self.category, 0 | 1) {
-            let tribes = self
-                .cat
-                .cards
-                .values()
-                .filter(|d| d.is_pool_minion)
-                .flat_map(|d| d.tribes.iter())
-                .collect::<std::collections::BTreeSet<_>>();
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .selectable_label(self.tribe.is_empty(), "All tribes")
-                    .clicked()
-                {
-                    self.tribe.clear();
-                    self.card = 0;
-                }
-                for t in tribes {
-                    if ui
-                        .selectable_label(&self.tribe == t, Text::new(t).color(AQUA))
-                        .clicked()
-                    {
-                        self.tribe = t.clone();
-                        self.card = 0;
-                    }
-                }
-            });
+        if typed || before != (self.category, self.tier, self.tribe.clone()) {
+            self.card = 0;
         }
         let q = self.search.trim().to_lowercase();
         let mut cards = self
@@ -1376,12 +892,39 @@ impl Desk {
             ui.label("No cards match these filters.");
             return;
         }
-        ui.columns(2, |cols| {
-            cols[0].small(format!("{} {}    ·    Hover to compare",cards.len(),if cards.len()==1{"result"}else{"results"}));
-            self.art.gallery(&mut cols[0],&cards,&mut self.card,("catalog",self.category,self.tier,&self.search,&self.tribe));
+        ui.small(format!(
+            "{} {}",
+            cards.len(),
+            if cards.len() == 1 { "card" } else { "cards" }
+        ));
+        let area = ui.available_rect_before_wrap();
+        let split = area.right() - (area.width() * 0.38).clamp(270., 380.);
+        let left = egui::Rect::from_min_max(area.min, egui::pos2(split - 14., area.bottom()));
+        let right = egui::Rect::from_min_max(egui::pos2(split, area.top()), area.max);
+        ui.advance_cursor_after_rect(area);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+            self.art.gallery(
+                ui,
+                &cards,
+                &mut self.card,
+                (
+                    "catalog",
+                    self.category,
+                    self.tier,
+                    &self.search,
+                    &self.tribe,
+                ),
+            );
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("card detail", self.card))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_max_width(ui.available_width() - 12.);
             if let Some(d) = cards.get(self.card) {
-                box_ui(&mut cols[1], |ui| {
-                    let r=ui.label(Text::new(&d.name).size(22.).color(BLUE));inspect(&r,&d.card_id);def_stats(ui,d);
+                box_ui(ui, |ui| {
+                    let r=ui.label(Text::new(&d.name).font(display(21.)).color(CREAM));inspect(&r,&d.card_id);def_stats(ui,d);
                     ui.vertical_centered(|ui|self.art.draw(ui,&d.card_id,202.));
                     tag(ui,format!("{}    {}",d.card_type.replace("BATTLEGROUND_SPELL","TAVERN SPELL"),d.tribes.join(" / ")));
                     rich(ui,&d.text);
@@ -1393,7 +936,7 @@ impl Desk {
                             self.art.draw(ui,&other.card_id,82.);
                             ui.vertical(|ui|{
                                 tag(ui,link.label);
-                                let r=ui.label(Text::new(&other.name).size(17.).color(BLUE));inspect(&r,&other.card_id);
+                                let r=ui.label(Text::new(&other.name).size(17.).color(CREAM));inspect(&r,&other.card_id);
                                 def_stats(ui,other);
                                 rich(ui,&other.text);
                             });
@@ -1423,379 +966,202 @@ impl Desk {
                     }
                 });
             }
+                });
         });
     }
     fn strategy(&mut self, ui: &mut Panel) {
-        let pin = load_pin(&self.root, &self.cat);
-        if let Some(name) = &pin {
-            ui.horizontal_wrapped(|ui| {
-                styled(ui, format!("PINNED   ·   {name}"), 17., HONEY);
-                if ui.button("View build").clicked() {
-                    self.build_filter.clear();
-                    self.build = self
-                        .cat
-                        .builds
-                        .iter()
-                        .position(|b| b.name == *name)
-                        .unwrap_or(0);
-                }
-                if ui.button("Unpin").clicked()
-                    && let Err(e) = save_pin(&self.root, None)
-                {
-                    self.status = e.to_string();
-                }
-            });
-        }
-        ui.horizontal(|ui| {
-            tag(ui, "BUILD LIBRARY");
+        let cat = self.cat.clone();
+        let pin = load_pin(&self.root, &cat);
+        let mut save = None;
+        let area = ui.available_rect_before_wrap();
+        let split = area.left() + (area.width() * 0.3).clamp(200., 290.);
+        let left = egui::Rect::from_min_max(area.min, egui::pos2(split, area.bottom()));
+        let right = egui::Rect::from_min_max(egui::pos2(split + 16., area.top()), area.max);
+        ui.advance_cursor_after_rect(area);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.build_filter)
                     .hint_text("Build, tribe or card")
-                    .desired_width(250.),
+                    .margin(egui::Margin::symmetric(10, 7))
+                    .desired_width(f32::INFINITY),
             );
-            if !self.build_filter.is_empty() && ui.button("Clear").clicked() {
-                self.build_filter.clear();
-            }
-        });
-        let q = self.build_filter.trim().to_lowercase();
-        let choices = self
-            .cat
-            .builds
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| {
-                q.is_empty()
-                    || b.engines
-                        .iter()
-                        .chain(&b.support)
-                        .chain([&b.name, &b.tribe])
-                        .any(|s| s.to_lowercase().contains(&q))
-            })
-            .collect::<Vec<_>>();
-        let Some(&(first, _)) = choices.first() else {
-            ui.label("No matching builds");
-            return;
-        };
-        if !choices.iter().any(|(i, _)| *i == self.build) {
-            self.build = first;
-        }
-        let cols = (ui.available_width() / 194.) as usize;
-        let cols = cols.clamp(1, 5);
-        for row in choices.chunks(cols) {
-            ui.columns(cols, |uis| {
-                for (ui, &(i, b)) in uis.iter_mut().zip(row) {
-                    let selected = self.build == i;
-                    let (rect, resp) = ui
-                        .allocate_exact_size(vec2(ui.available_width(), 64.), egui::Sense::click());
-                    if resp.clicked() {
-                        self.build = i;
-                    }
-                    ui.painter().rect_filled(
-                        rect,
-                        9.,
-                        if selected {
-                            Color::from_rgb(32, 71, 73)
-                        } else if resp.hovered() {
-                            Color::from_rgb(57, 49, 83)
-                        } else {
-                            SURFACE
-                        },
-                    );
-                    let mut left = rect.left() + 10.;
-                    if let Some(d) = b.engines.iter().find_map(|n| {
-                        self.cat
-                            .cards
-                            .values()
-                            .find(|d| d.is_pool_minion && &d.name == n)
-                    }) && self.art.thumbnail(
-                        ui,
-                        &d.card_id,
-                        egui::Rect::from_min_size(rect.min + vec2(5., 3.), vec2(40., 58.)),
-                    ) {
-                        left += 42.;
-                    }
-                    let bounds = egui::Rect::from_min_max(
-                        egui::pos2(left, rect.top() + 3.),
-                        rect.max - vec2(5., 3.),
-                    );
-                    let font = egui::FontId::proportional(16.);
-                    let text = ui.painter().layout(
-                        b.name.clone(),
-                        font,
-                        if selected { AQUA } else { CREAM },
-                        bounds.width(),
-                    );
-                    ui.painter().with_clip_rect(bounds).galley(
-                        egui::pos2(left, rect.center().y - text.size().y / 2.),
-                        text,
-                        CREAM,
-                    );
-                    resp.on_hover_text(&b.tactic);
-                }
-            });
-        }
-        ui.add_space(8.);
-        let Some(b) = self.cat.builds.get(self.build) else {
-            return;
-        };
-        box_ui(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                heading(ui, &b.name);
-                if pin.as_ref() != Some(&b.name)
-                    && ui
-                        .button(if pin.is_some() {
-                            "Switch pin"
-                        } else {
-                            "Pin to overlay"
-                        })
-                        .clicked()
-                    && let Err(e) = save_pin(&self.root, Some(&b.name))
-                {
-                    self.status = e.to_string();
-                }
-            });
-            rich(ui, &b.tactic);
-            ui.small("Pin a build to highlight key cards in gold and support cards in blue in the Tavern and Discover offers.");
-        });
-        for (label, list) in [("KEY CARDS", &b.engines), ("SUPPORT", &b.support)] {
-            ui.add_space(6.);
-            if list.is_empty() {
-                continue;
-            }
-            styled(
-                ui,
-                label,
-                15.,
-                if label == "KEY CARDS" { HONEY } else { BLUE },
-            );
-            for name in list {
-                box_ui(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if let Some(d) = self
-                            .cat
-                            .cards
-                            .values()
-                            .find(|d| d.is_pool_minion && d.name == *name)
-                        {
-                            self.art.draw(ui, &d.card_id, 86.);
-                            ui.vertical(|ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    styled(
-                                        ui,
-                                        name,
-                                        18.,
-                                        if label == "KEY CARDS" { HONEY } else { BLUE },
-                                    );
-                                    def_stats(ui, d);
-                                    if let Some(s) =
-                                        self.snapshot.1.as_ref().filter(|s| {
-                                            matches!(s.phase.as_str(), "recruit" | "pick")
-                                        })
-                                    {
-                                        let loc = build_locations(s, name);
-                                        if !loc.is_empty() {
-                                            styled(ui, loc, 15., AQUA);
-                                        }
-                                    }
-                                });
-                                rich(ui, &d.text);
-                            });
-                        } else {
-                            rich(ui, format!("{name}   ·   Outside current pool"));
-                        }
-                    });
-                });
-            }
-        }
-        if let Some((grade, names)) = self.cat.guides.get(&b.guide) {
-            ui.separator();
-            rich(
-                ui,
-                format!("Firestone  ·  {grade}  ·  {}", names.join(", ")),
-            );
-        }
-    }
-    fn layout(&mut self, ui: &mut Panel) {
-        let hide_solo = self.hide_solo();
-        let s = &mut self.settings;
-        ui.label("Drag the panels and card rows. Save to apply to the running overlay.");
-        ui.horizontal(|ui| {
-            for (i, name) in ["Tavern", "Offers", "Heroes", "Timewarp"]
+            let q = self.build_filter.trim().to_lowercase();
+            let choices = cat
+                .builds
                 .iter()
                 .enumerate()
-            {
-                ui.selectable_value(&mut self.layout_zone, i, *name);
-            }
-        });
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 236.), egui::Sense::hover());
-        ui.painter().rect_filled(r, 10., SURFACE);
-
-        for &(i, ref label) in &ROWS {
-            if (i < 3 && self.layout_zone != 0) || (i >= 3 && i != self.layout_zone + 2) {
-                continue;
-            }
-            let row = s.row_mut(i);
-            let pos = r.min
-                + vec2(
-                    row[0] as f32 * r.width() / 1000.,
-                    row[1] as f32 * r.height() / 1000.,
-                );
-            let rect = egui::Rect::from_center_size(pos, vec2(88., 22.));
-            let response = ui.interact(rect, ui.id().with(i), egui::Sense::drag());
-            if response.dragged()
-                && let Some(pt) = response.interact_pointer_pos()
-            {
-                row[0] = ((pt.x - r.left()) / r.width() * 1000.).clamp(40., 960.) as i32;
-                row[1] = ((pt.y - r.top()) / r.height() * 1000.).clamp(40., 960.) as i32;
-            }
-            ui.painter().rect_filled(rect, 5., INK);
-            ui.painter().text(
-                pos,
-                egui::Align2::CENTER_CENTER,
-                label,
-                egui::FontId::proportional(13.),
-                AQUA,
-            );
-        }
-        let game = unsafe { FindWindowW(null(), wide("Hearthstone").as_ptr()) };
-        let bounds = unsafe { bounds(game) };
-        let scale = vec2(
-            r.width() / (bounds.right - bounds.left).max(1) as f32,
-            r.height() / (bounds.bottom - bounds.top).max(1) as f32,
-        );
-        for (i, (label, p, w)) in [
-            ("Tracker", &mut s.tracker, super::TRACKER_WIDTH as f32),
-            ("Advisor", &mut s.advisor, 378.),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let size = vec2((w * scale.x).max(70.), 72.);
-            let xy = if p[0] < 0 {
-                vec2(if i == 0 { 8. } else { r.width() - size.x - 8. }, 44.)
-            } else {
-                vec2(
-                    (p[0] - bounds.left) as f32 * scale.x,
-                    (p[1] - bounds.top) as f32 * scale.y,
-                )
+                .filter(|(_, b)| {
+                    q.is_empty()
+                        || b.engines
+                            .iter()
+                            .chain(&b.support)
+                            .chain([&b.name, &b.tribe])
+                            .any(|s| s.to_lowercase().contains(&q))
+                })
+                .collect::<Vec<_>>();
+            let Some(&(first, _)) = choices.first() else {
+                ui.label(Text::new("No matching builds").color(MUTED));
+                return;
             };
-            let rect = egui::Rect::from_min_size(r.min + xy, size);
-            let response = ui.interact(rect, ui.id().with(label), egui::Sense::drag());
-            if response.dragged() {
-                let pt = (xy + response.drag_delta())
-                    .max(vec2(0., 0.))
-                    .min(r.size() - size);
-                *p = [
-                    bounds.left + (pt.x / scale.x) as i32,
-                    bounds.top + (pt.y / scale.y) as i32,
-                ]
+            if !choices.iter().any(|(i, _)| *i == self.build) {
+                self.build = first;
             }
-            ui.painter()
-                .rect_filled(rect, 6., Color::from_rgb(73, 56, 95));
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                label,
-                egui::FontId::proportional(14.),
-                HONEY,
-            );
-        }
-        ui.add_space(8.);
-        ui.columns(3, |cols| {
-            for (col, (k, flags)) in cols.iter_mut().zip([
-                (
-                    "PANELS",
-                    vec![
-                        ("Tracker", &mut s.enabled),
-                        ("Keep visible when unfocused", &mut s.keep_visible),
-                        ("Counters", &mut s.counters),
-                        ("Artwork", &mut s.images),
-                        ("Previews", &mut s.previews),
-                    ],
-                ),
-                (
-                    "CARDS",
-                    vec![
-                        ("Badges", &mut s.show),
-                        ("Key cards before pinning", &mut s.key_alerts),
-                        ("Pairs and passes", &mut s.extras),
-                        ("Threats", &mut s.threats),
-                        ("Offers", &mut s.picks),
-                    ],
-                ),
-                (
-                    "DETAIL",
-                    vec![
-                        ("Focus view", &mut s.focus),
-                        ("Compact", &mut s.compact),
-                        ("Metrics", &mut s.metrics),
-                        ("Solo shop grades", &mut s.grades),
-                        ("Now and later", &mut s.outlook),
-                    ],
-                ),
-            ]) {
-                box_ui(col, |ui| {
-                    tag(ui, k);
-                    for (name, flag) in flags
-                        .into_iter()
-                        .filter(|(name, _)| !hide_solo || *name != "Solo shop grades")
-                    {
-                        ui.checkbox(flag, name);
-                    }
-                });
-            }
-        });
-        ui.collapsing("How to read the overlay",|ui|{ui.small("Focus keeps the next plays and one priority tip. Select Details on the advisor for all notes and card metrics.");ui.small("Now shows stats and keywords. Later shows potential growth. Solo grades reflect historical placements, not a guarantee.");});
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut s.hotkeys, "Hotkeys in Hearthstone")
-                .on_hover_text("Ctrl+Shift+B hides or shows BobAI. Ctrl+Shift+F switches Focus and Details. Ctrl+Shift+Left and Right change tabs.");
-            let mut hide = s.hide_solo.unwrap_or(self.progress.duos_only);
-            if ui
-                .checkbox(&mut hide, "Hide Solo-only sections")
-                .on_hover_text("On by default when all your saved games are Duos. Solo games still show everything in the overlay.")
-                .changed()
-            {
-                s.hide_solo = Some(hide);
-            }
-        });
-        ui.small("Hotkeys: Ctrl+Shift+B hide or show · Ctrl+Shift+F Focus or Details · Ctrl+Shift+Left / Right change tab");
-        ui.collapsing("Fine-tune position and spacing", |ui| {
-            for &(i, label) in &ROWS {
-                ui.horizontal(|ui| {
-                    ui.label(label);
-                    for (j, k) in ["x", "y", "spacing"].iter().enumerate() {
-                        ui.add(
-                            egui::DragValue::new(&mut s.row_mut(i)[j])
-                                .range(40..=960)
-                                .prefix(format!("{k}  ")),
+            egui::ScrollArea::vertical()
+                .id_salt("builds")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.;
+                    for (i, b) in choices {
+                        let selected = self.build == i;
+                        let (r, res) = ui.allocate_exact_size(
+                            vec2(ui.available_width() - 6., 46.),
+                            egui::Sense::click(),
                         );
+                        if selected && std::mem::take(&mut self.shell.reveal) {
+                            ui.scroll_to_rect(r, Some(egui::Align::Center));
+                        }
+                        if selected || res.hovered() {
+                            ui.painter()
+                                .rect_filled(r, 8., if selected { LIFT } else { SURFACE });
+                        }
+                        let picture =
+                            egui::Rect::from_min_size(r.min + vec2(5., 5.), vec2(36., 36.));
+                        if let Some(d) = b.engines.iter().find_map(|n| minion(&cat, n)) {
+                            let id = d.card_id.clone();
+                            self.art.portrait(ui, &id, picture);
+                        }
+                        let pinned = pin.as_ref() == Some(&b.name);
+                        let font = egui::FontId::proportional(15.5);
+                        let room = r.width() - 60. - if pinned { 50. } else { 0. };
+                        ui.painter().text(
+                            egui::pos2(r.left() + 50., r.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            fit(ui, &b.name, font.clone(), room),
+                            font,
+                            CREAM,
+                        );
+                        if pinned {
+                            ui.painter().text(
+                                egui::pos2(r.right() - 10., r.center().y),
+                                egui::Align2::RIGHT_CENTER,
+                                "Pinned",
+                                egui::FontId::proportional(13.),
+                                HONEY,
+                            );
+                        }
+                        if res
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.build = i;
+                        }
                     }
                 });
-            }
         });
-        ui.horizontal(|ui| {
-            let cfg = self.root.with_file_name("overlay-rust.json");
-            if ui.button("Save layout").clicked() {
-                self.status = match serde_json::to_vec(s)
-                    .map_err(|e| e.to_string())
-                    .and_then(|bytes| fs::write(&cfg, bytes).map_err(|e| e.to_string()))
-                {
-                    Ok(()) => "Layout saved".into(),
-                    Err(e) => e,
-                }
-            }
-            if ui.button("Reload").clicked() {
-                *s = Settings::load(&cfg)
-            }
-            if ui.button("Reset preview").clicked() {
-                *s = Default::default()
-            }
+        let Some(b) = cat.builds.get(self.build) else {
+            return;
+        };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("build", self.build))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_max_width(ui.available_width() - 12.);
+                    box_ui(ui, |ui| {
+                        bar(ui, |ui| {
+                            ui.label(Text::new(&b.name).font(display(22.)).color(CREAM));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if pin.as_ref() == Some(&b.name) {
+                                        if ui.button("Unpin").clicked() {
+                                            save = Some(None);
+                                        }
+                                    } else if ui.add(primary("Pin to overlay")).clicked() {
+                                        save = Some(Some(b.name.clone()));
+                                    }
+                                },
+                            );
+                        });
+                        rich(ui, &b.tactic);
+                        if let Some((grade, names)) = self.cat.guides.get(&b.guide) {
+                            styled(
+                                ui,
+                                format!("Firestone rates it {grade} · {}", names.join(", ")),
+                                15.,
+                                MUTED,
+                            );
+                        }
+                        ui.small("A pinned build marks its key cards in gold and support cards in blue while you play.");
+                    });
+                    for (label, color, list) in
+                        [("Key cards", HONEY, &b.engines), ("Support", BLUE, &b.support)]
+                    {
+                        if list.is_empty() {
+                            continue;
+                        }
+                        ui.label(Text::new(label).font(display(17.)).color(color));
+                        let cols = if ui.available_width() > 560. { 2 } else { 1 };
+                        for row in list.chunks(cols) {
+                            ui.columns(cols, |uis| {
+                                for (ui, name) in uis.iter_mut().zip(row) {
+                                    self.build_card(ui, name);
+                                }
+                            });
+                        }
+                        ui.add_space(4.);
+                    }
+                });
         });
+        if let Some(name) = save {
+            self.status = match save_pin(&self.root, name.as_deref()) {
+                Ok(()) => name.map_or("Build unpinned".into(), |n| {
+                    format!("{n} is pinned to the overlay")
+                }),
+                Err(e) => e.to_string(),
+            };
+        }
+    }
+    fn build_card(&mut self, ui: &mut Panel, name: &str) {
+        let Some(d) = minion(&self.cat, name).cloned() else {
+            box_ui(ui, |ui| {
+                ui.label(name);
+                ui.small("Not in the current card pool");
+            });
+            return;
+        };
+        let place = self
+            .snapshot
+            .1
+            .as_ref()
+            .filter(|s| matches!(s.phase.as_str(), "recruit" | "pick"))
+            .map(|s| build_locations(s, name))
+            .unwrap_or_default();
+        box_ui(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                self.art.draw(ui, &d.card_id, 74.);
+                ui.vertical(|ui| {
+                    styled(ui, name, 16.5, CREAM);
+                    def_stats(ui, &d);
+                    if !place.is_empty() {
+                        styled(ui, place, 14.5, AQUA);
+                    }
+                    styled(ui, &d.text, 14.5, MUTED);
+                });
+            });
+        });
+    }
+    /// Card data and the accuracy checks share one menu entry.
+    fn data_tabs(&mut self, ui: &mut Panel) {
+        let now = usize::from(self.page == CHECKS);
+        if let Some(i) = tabs(ui, &["Card data and history", "Accuracy checks"], now) {
+            self.page = [DATA, CHECKS][i];
+        }
     }
     fn validation(&mut self, ui: &mut Panel) {
         box_ui(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                tag(ui, "COMBAT REPLAY CHECK");
+            bar_wrapped(ui, |ui| {
+                heading(ui, "Combat replay check");
                 if ui
                     .add_enabled(
                         self.task.is_none(),
@@ -1870,7 +1236,7 @@ impl Desk {
                         if link_button(ui,format!("{} · T{}",item.game,item.turn)).clicked()
                             && let Some(game)=self.records.iter().position(|(name,_)|name==&item.game)
                             && let Some(step)=self.records[game].1.steps.iter().rposition(|v|v.state.turn==item.turn){
-                                self.page=2; self.game=game; self.step=step; self.show_move=false;self.sandbox.open(item.wave.unwrap_or(1));
+                                self.page=REPLAY;self.tab=1; self.game=game; self.step=step; self.show_move=false;self.sandbox.open(item.wave.unwrap_or(1));
                             }
                         rich(ui,&item.detail);
                     }
@@ -1888,7 +1254,8 @@ impl Desk {
                             .iter()
                             .rposition(|v| v.state.turn == flag.turn)
                     {
-                        self.page = 2;
+                        self.page = REPLAY;
+                        self.tab = 1;
                         self.game = game;
                         self.step = step;
                         self.show_move = false;
@@ -1924,7 +1291,7 @@ impl Desk {
             r.timestamp.get(..19).unwrap_or("").replace('T', " ") + " UTC"
         ));
         box_ui(ui, |ui| {
-            tag(ui, "PLAN CHECKS");
+            heading(ui, "Plan checks");
             ui.small(format!(
                 "{} keep-or-pass comparisons across {} decisions",
                 r.pass_trials, r.pass_decisions
@@ -1955,7 +1322,7 @@ impl Desk {
             }
         });
         box_ui(ui, |ui| {
-            tag(ui, "BEFORE COMBAT");
+            heading(ui, "Before combat");
             ui.small("Reconstructed at the last recruit decision. Older scouts are tracked separately. Ties excluded. Smaller Brier error is better.");
             if r.recruit.is_empty() {
                 ui.label("No qualifying pre-combat forecasts yet.");
@@ -1985,7 +1352,7 @@ impl Desk {
             }
         });
         box_ui(ui, |ui| {
-            tag(ui, "DUOS COMBAT COVERAGE");
+            heading(ui, "Duos combat coverage");
             if r.duos > 0 {
                 heading(
                     ui,
@@ -2016,7 +1383,7 @@ impl Desk {
                 }
                 ui.small("One round can have multiple blockers. Coverage measures available estimates, not prediction accuracy.");
                 ui.separator();
-                tag(ui, "DUOS SIMULATION CHECK");
+                heading(ui, "Duos simulation check");
                 let cal = &r.calibration;
                 if cal.rounds > 0 {
                     let n = cal.rounds as f64;
@@ -2071,7 +1438,7 @@ impl Desk {
             }
         });
         box_ui(ui, |ui| {
-            tag(ui, "CHANGES FROM BASELINE");
+            heading(ui, "Changes from the last version");
             if r.compared == 0 {
                 ui.label("No matching baseline decisions yet.");
                 return;
@@ -2112,7 +1479,7 @@ impl Desk {
             ],
         );
         ui.add_space(8.);
-        tag(ui, "LOCAL DATA");
+        heading(ui, "Local data");
         ui.small(self.root.display().to_string());
         ui.horizontal_wrapped(|ui| {
             if ui.button("Import logs").clicked() {
@@ -2140,7 +1507,7 @@ impl Desk {
                 format!(
                     "Firestone · Solo T1–10 · {} cards · {}",
                     self.cat.turns.cards.len(),
-                    self.cat.turns.date
+                    self.cat.turns.date.get(..10).unwrap_or_default()
                 ),
             );
         } else {
@@ -2215,10 +1582,10 @@ impl Desk {
             });
         }
         if let Ok(info) = fs::read_to_string(self.root.join("update-report.txt")) {
-            styled(ui, info, 15., HONEY);
+            styled(ui, info, 15., MUTED);
         }
         ui.separator();
-        tag(ui, "PERSONAL REFRESH HISTORY");
+        heading(ui, "Your refresh habits");
         ui.small("Next recorded shop action after a paid refresh, before leveling, freezing or refreshing again. Unobserved follow-ups excluded.");
         for (mode, groups) in ["Duos", "Solo"]
             .into_iter()
@@ -2234,7 +1601,7 @@ impl Desk {
             }
         }
         ui.separator();
-        tag(ui, "PERSONAL WIN MODEL");
+        heading(ui, "Your win model");
         ui.label("Trained locally on the last recorded recruit decision of each resolved turn. Each test game uses only earlier games. Lower prediction error is better.");
         for (mode, m) in ["Duos", "Solo"]
             .into_iter()
@@ -2242,7 +1609,7 @@ impl Desk {
             .filter(|(mode, _)| !hide_solo || *mode == "Duos")
         {
             box_ui(ui, |ui| {
-                tag(ui, mode.to_uppercase());
+                tag(ui, mode);
                 metrics(
                     ui,
                     &[
@@ -2270,8 +1637,78 @@ impl Desk {
         }
     }
 }
+/// `BOBAI_TEST_INPUT` as a list such as `Ctrl+K|=shield|Enter|@600,300`.
+/// `=` types text, `@` clicks and `~` drags from one point to another.
+fn script() -> Vec<Option<egui::Event>> {
+    let Ok(raw) = env::var("BOBAI_TEST_INPUT") else {
+        return vec![];
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let points = |s: &str| {
+        let n = s
+            .split(',')
+            .filter_map(|n| n.parse::<f32>().ok())
+            .collect::<Vec<_>>();
+        n.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| egui::pos2(p[0], p[1]))
+            .collect::<Vec<_>>()
+    };
+    let mut all = vec![None; 4];
+    for item in raw.split('|') {
+        if let Some(text) = item.strip_prefix('=') {
+            all.push(Some(egui::Event::Text(text.into())));
+        } else if let Some(line) = item.strip_prefix(['@', '~']) {
+            let line = points(line);
+            let (Some(&a), Some(&b)) = (line.first(), line.last()) else {
+                continue;
+            };
+            all.extend([
+                Some(egui::Event::PointerMoved(a)),
+                Some(button(a, true)),
+                Some(egui::Event::PointerMoved(a.lerp(b, 0.5))),
+                Some(egui::Event::PointerMoved(b)),
+                Some(button(b, false)),
+            ]);
+        } else {
+            let (command, name) = match item.strip_prefix("Ctrl+") {
+                Some(name) => (true, name),
+                None => (false, item),
+            };
+            if let Some(key) = egui::Key::from_name(name) {
+                for pressed in [true, false] {
+                    all.push(Some(egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers {
+                            ctrl: command,
+                            command,
+                            ..Default::default()
+                        },
+                    }));
+                }
+            }
+        }
+        all.extend(vec![None; 3]);
+    }
+    all.reverse();
+    all
+}
 impl eframe::App for Desk {
     fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        if self.shot.is_some()
+            && let Some(event) = self.script.pop()
+        {
+            input.events.extend(event);
+        }
         if self.shot.is_some()
             && self.page
                 == env::var("BOBAI_HOVER_PAGE")
@@ -2301,7 +1738,7 @@ impl eframe::App for Desk {
             self.capture = capture;
         }
         self.progress.poll(&self.root);
-        if self.page == 7 {
+        if self.page == CHECKS {
             let stamp = fs::metadata(self.root.join("combat-review.json"))
                 .and_then(|m| m.modified())
                 .ok();
@@ -2312,7 +1749,7 @@ impl eframe::App for Desk {
                 self.review_stamp = stamp;
             }
         }
-        if matches!(self.page, 0 | 7) {
+        if matches!(self.page, HOME | REPLAY | CHECKS) {
             let stamp = fs::metadata(self.root.join("matches.sqlite3"))
                 .and_then(|m| m.modified())
                 .ok();
@@ -2323,7 +1760,7 @@ impl eframe::App for Desk {
                 }
             }
         }
-        if let Some(rx) = &self.task
+        if let Some((_, rx)) = &self.task
             && let Ok(msg) = rx.try_recv()
         {
             self.task = None;
@@ -2334,116 +1771,28 @@ impl eframe::App for Desk {
                 self.status = e.to_string()
             }
         }
-        let tracker = tray::status();
-        let action = match tracker.as_str() {
-            "Tracker off" => "Start tracker",
-            "Tracker error" => "Retry tracker",
-            "Tracking" => "Pause overlay",
-            "Overlay paused" => "Resume overlay",
-            _ => "Overlay settings",
-        };
-        let activate = || {
-            if action == "Overlay settings" {
-                Some(5)
-            } else {
-                tray::control();
-                None
-            }
-        };
         let narrow = ctx.screen_rect().width() < 960.;
-        egui::SidePanel::left("nav")
-            .resizable(false)
-            .exact_width(if narrow { 68. } else { 194. })
-            .frame(egui::Frame::new().fill(SIDE).inner_margin(14))
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("navigation")
-                    .show(ui, |ui| {
-                        if narrow {
-                            let (r, _) =
-                                ui.allocate_exact_size(vec2(40., 42.), egui::Sense::hover());
-                            brand_icon(ui, r.center(), 40.);
-                            for i in ORDER {
-                                if nav(ui, i, MENU[i], i == self.page) {
-                                    self.page = i;
-                                }
-                            }
-                            ui.separator();
-                            if ui
-                                .add_sized(
-                                    [40., 34.],
-                                    egui::Button::new(
-                                        Text::new(match action {
-                                            "Pause overlay" => "Ⅱ",
-                                            "Overlay settings" => "⚙",
-                                            _ => "▶",
-                                        })
-                                        .size(20.)
-                                        .color(INK),
-                                    )
-                                    .fill(HONEY),
-                                )
-                                .on_hover_text(format!("{tracker} · {action}"))
-                                .clicked()
-                                && let Some(page) = activate()
-                            {
-                                self.page = page;
-                            }
-                            return;
-                        }
-                        brand(ui);
-                        for i in ORDER {
-                            if let Some(section) = match i {
-                                0 => Some("PLAY"),
-                                3 => Some("LIBRARY"),
-                                5 => Some("SETTINGS"),
-                                _ => None,
-                            } {
-                                ui.add_space(9.);
-                                ui.label(Text::new(format!("   {section}")).size(12.).color(LILAC));
-                            }
-                            if nav(ui, i, MENU[i], i == self.page) {
-                                self.page = i;
-                            }
-                        }
-                        ui.add_space(16.);
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            let active = tracker == "Tracking";
-                            let (r, _) =
-                                ui.allocate_exact_size(vec2(12., 12.), egui::Sense::hover());
-                            ui.painter().circle_filled(
-                                r.center(),
-                                4.,
-                                if active { AQUA } else { HONEY },
-                            );
-                            ui.label(
-                                Text::new(if tracker == "Sleeping" {
-                                    "Sleeping · Auto-wake"
-                                } else {
-                                    &tracker
-                                })
-                                .size(14.)
-                                .color(MUTED),
-                            )
-                            .on_hover_text(&self.capture);
-                        });
-                        if ui
-                            .add_sized([ui.available_width(), 38.], primary(action))
-                            .clicked()
-                            && let Some(page) = activate()
-                        {
-                            self.page = page;
-                        }
-                    });
-            });
+        self.sync_settings(ctx);
+        self.shortcuts(ctx);
+        self.menu(ctx, narrow);
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(INK).inner_margin(if narrow{14}else{24}))
+            .frame(
+                egui::Frame::new()
+                    .fill(INK)
+                    .inner_margin(if narrow { 14 } else { 22 }),
+            )
             .show(ctx, |ui| {
-                if !self.status.is_empty() {
-                    ui.label(Text::new(&self.status).color(HONEY));
+                self.header(ui, narrow);
+                match self.page {
+                    // These two scroll their own panes.
+                    CARDS => return self.browse(ui),
+                    BUILDS => return self.strategy(ui),
+                    DATA | CHECKS => self.data_tabs(ui),
+                    _ => {}
                 }
-                let mut area = egui::ScrollArea::vertical().id_salt(self.page);
+                let mut area = egui::ScrollArea::vertical()
+                    .id_salt(self.page)
+                    .auto_shrink([false, false]);
                 if self.shot.is_some()
                     && let Some(y) = env::var("BOBAI_TEST_SCROLL")
                         .ok()
@@ -2451,109 +1800,27 @@ impl eframe::App for Desk {
                 {
                     area = area.vertical_scroll_offset(y);
                 }
-                area.show(ui, |ui| {if self.page!=0 {self.landscape.chapter(ui,self.page);}match self.page {
-                        0 => self.overview(ui),
-                        1 => {
-                            let (v, state) = &self.snapshot;
-                            if let Some(s) = state {
-                                box_ui(ui,|ui|{
-                                    resources(ui,s);
-                                    for fight in &v.prior_fights {
-                                        styled(ui,fight.title,19.,AQUA);
-                                        rich(ui,&fight.matchup);
-                                        let [w,t,l]=fight.odds;
-                                        metrics(ui,&[("Win",format!("{w}%")),("Tie",format!("{t}%")),("Loss",format!("{l}%"))]);
-                                    }
-                                    styled(ui,&v.advice.name,23.,HONEY);
-                                    rich(ui,&v.advice.detail);
-                                    if let Some(a)=v.plan.first(){comparison(ui,&a.comparison);}
-                                    for (i,a) in v.plan.iter().enumerate().take(3).skip(1){
-                                        styled(ui,format!("{}    {}",i+1,a.text),18.,AQUA);
-                                    }
-                                    if let Some((_,hint))=v.focus_hint(){styled(ui,hint,16.,HONEY);}
-                                });
-                                if v.stale_odds && v.odds.is_some(){
-                                    ui.colored_label(HONEY,"Odds hidden · scouting is over two turns old");
-                                }else if let Some(odds)=v.odds{
-                                    box_ui(ui,|ui|{
-                                        rich(ui,format!("Estimate · {}",v.matchup));
-                                        metrics(ui,&[("Win",format!("{}%",odds[0])),("Tie",format!("{}%",odds[1])),("Loss",format!("{}%",odds[2]))]);
-                                    });
-                                }
-                                ui.collapsing("Board strength and all notes",|ui|{
-                                if !v.strength.is_empty(){
-                                    rich(ui,&v.strength);
-                                    if let Some(pct)=v.share{
-                                        ui.add(egui::ProgressBar::new(pct as f32/100.).fill(AQUA).text("Attack + health · You vs scouted opponent"));
-                                    }
-                                }
-                                for (label, detail) in &v.notes {
-                                    rich(ui,format!("{label}   ·   {detail}"));
-                                }
-                                if let Some(pace)=bobai::coach::pace(s,&self.records){
-                                    rich(ui,pace).on_hover_text("Compared with the last logged recruit decision in each prior game. Raw stats exclude effects and partner boards.");
-                                }
-                                if let Some(p) =
-                                    self.profile.models[usize::from(s.mode != "duos")].estimate(s)
-                                {
-                                    rich(ui,format!(
-                                        "Historical board model · {:.0}% win estimate",
-                                        100. * p
-                                    ));
-                                }
-                                });
-                                self.art.cards(ui,"OFFERS",&s.choices);
-                                self.art.cards(ui,"SHOP",&s.shop);
-                                self.art.cards(ui,"BOARD",&s.board);
-                                self.art.cards(ui,"HAND",&s.hand);
-                                companions_ui(ui,&self.cat,s);
-                                outlook_ui(ui,s.shop.iter().filter_map(|c|{
-                                    let b=v.badges.iter().find(|b|b.zone==0 && b.slot==c.zone_position)?;
-                                    Some((c.name.clone(),b.outlook.clone()?))
-                                }));
-                                if !v.passes.is_empty(){
-                                    box_ui(ui,|ui|{
-                                        tag(ui,"KEEP OR PASS   /   TEAM WIN CHANCE");
-                                        if v.passes.iter().all(|p|p.close()){ui.label("No clear combat edge. Passing costs 1g extra.");}
-                                        for r in &v.passes{
-                                            if let Some(c)=s.shop.get(r.shop){
-                                                rich(ui,format!("#{} {}  ·  {}",r.shop+1,c.name,r.summary()));
-                                                rich(ui,r.detail(c.cost));
-                                            }
-                                        }
-                                        ui.small("400 trials each · Assumes portal and immediate play on recently seen boards. Excludes Battlecries, sale triggers and future scaling. Small gaps can be noise.");
-                                    });
-                                }
-
-                            } else {
-                                box_ui(ui,|ui|{
-                                    tag(ui,"STANDBY");
-                                    heading(ui,"Waiting for a Solo or Duos game");
-                                    ui.label("Your resources, next move and board will appear here when a match starts.");
-                                });
-                                if let Some((name,tape))=self.records.first()
-                                   && let Some((i,step))=tape.steps.iter().enumerate().rev().find(|(_,s)|!s.state.board.is_empty()){
-                                    ui.add_space(8.);
-                                    heading(ui,"Last recorded board");
-                                    rich(ui,name);
-                                    self.art.cards(ui,&format!("Turn {}",step.state.turn),&step.state.board);
-                                    if ui.add(primary("Review this turn")).clicked(){self.game=0;self.step=i;self.page=2;}
-                                }else if ui.button("Browse recorded games").clicked(){self.page=2;}
-                            }
-                        }
-                        2 => self.replay(ui),
-                        3 => self.browse(ui),
-                        4 => self.strategy(ui),
-                        5 => self.layout(ui),
-                        6 => self.data_panel(ui),
+                area.show(ui, |ui| {
+                    // Leave the scroll bar its own lane.
+                    ui.set_max_width(ui.available_width() - 12.);
+                    match self.page {
+                        HOME => self.overview(ui),
+                        LIVE => self.live(ui),
+                        REPLAY => self.replay(ui),
+                        OVERLAY => self.layout(ui),
+                        DATA => self.data_panel(ui),
+                        CHECKS => self.validation(ui),
                         8 => self.simulator_page(ui),
-                        9 => self.duos_link(ui),
-                        _ => self.validation(ui),
-                    }});
+                        _ => self.duos_link(ui),
+                    }
+                });
             });
+        self.windows(ctx);
+        self.toasts(ctx);
         card_preview(ctx, &self.cat, &mut self.art);
         if let Some(folder) = &self.shot {
-            if !self.progress.busy()
+            if self.script.is_empty()
+                && !self.progress.busy()
                 && !self.simulator.busy()
                 && (self.art.images.pending.is_empty() || env::var_os("BOBAI_WAIT_ART").is_none())
             {

@@ -79,6 +79,22 @@ fn another_order_is_not_a_disagreement() {
     );
 }
 #[test]
+fn turn_steps_land_on_first_decisions() {
+    let tape = game(
+        [3, 3, 4, 4, 4, 6]
+            .map(|t| step(t, "BUY", 1, "BUY", 1))
+            .to_vec(),
+        &[],
+    );
+    assert_eq!(tape.turn_from(0, true), 2);
+    assert_eq!(tape.turn_from(3, true), 5);
+    assert_eq!(tape.turn_from(5, true), 5);
+    assert_eq!(tape.turn_from(4, false), 2);
+    assert_eq!(tape.turn_from(2, false), 0);
+    assert_eq!(tape.turn_from(0, false), 0);
+    assert_eq!(game(vec![], &[]).turn_from(0, true), 0);
+}
+#[test]
 fn flagged_decisions_are_listed_in_play_order() {
     let turns = 4..=8;
     let mut lost = game(

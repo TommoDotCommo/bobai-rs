@@ -7,7 +7,9 @@ use egui::{FontId, Id, Shape, Stroke};
 pub(super) const ROSE: Color = Color::from_rgb(255, 133, 149);
 pub(super) const LILAC: Color = Color::from_rgb(192, 166, 255);
 pub(super) const BLUE: Color = Color::from_rgb(121, 201, 255);
-pub(super) const MUTED: Color = Color::from_rgb(191, 181, 213);
+pub(super) const MUTED: Color = Color::from_rgb(184, 176, 207);
+/// One step above a panel: tiles, chips and the selected menu entry.
+pub(super) const LIFT: Color = Color::from_rgb(45, 40, 66);
 const CARD: Color = Color::from_rgb(128, 221, 255);
 const WHITE: Color = Color::from_rgb(241, 246, 255);
 pub(super) fn init(ctx: &egui::Context, cat: &Catalog) {
@@ -80,24 +82,11 @@ pub(super) fn styled(
         let mut end = 0;
         for m in STATS.find_iter(part) {
             job.append(&part[end..m.start()], 0., base.clone());
-            let key = m.as_str().to_ascii_lowercase();
-            let col = if key.starts_with("tier") {
-                LILAC
-            } else if key.starts_with('t') {
-                AQUA
-            } else if key.contains("hp") {
-                ROSE
-            } else if key.contains("atk") {
-                tone("ATK")
-            } else {
-                HONEY
-            };
             job.append(
                 m.as_str(),
                 0.,
                 egui::TextFormat {
-                    color: col,
-                    background: INK.lerp_to_gamma(col, 0.11),
+                    color: WHITE,
                     ..base.clone()
                 },
             );
@@ -144,10 +133,18 @@ pub(super) fn styled(
     ui.painter().galley(pos, galley, color);
     r
 }
+/// Left and right belong to the open preview while it has more cards to show.
+pub(super) fn paging(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(Id::new("preview pages")))
+        .unwrap_or(false)
+}
 pub(super) fn card_preview(ctx: &egui::Context, cat: &Catalog, art: &mut Art) {
     let hover_id = Id::new("active comparison");
     let Some(id) = ctx.data_mut(|d| d.remove_temp::<String>(Id::new("preview card"))) else {
-        ctx.data_mut(|d| d.remove::<(String, f64, bool)>(hover_id));
+        ctx.data_mut(|d| {
+            d.remove::<(String, f64, bool)>(hover_id);
+            d.insert_temp(Id::new("preview pages"), false);
+        });
         return;
     };
     let (now, escape) = ctx.input(|i| (i.time, i.key_pressed(egui::Key::Escape)));
@@ -174,6 +171,7 @@ pub(super) fn card_preview(ctx: &egui::Context, cat: &Catalog, art: &mut Art) {
     let screen = ctx.screen_rect();
     let cols = ((screen.width() - 36.) / 185.).floor().clamp(2., 4.) as usize;
     let pages = cards.len().div_ceil(cols);
+    ctx.data_mut(|d| d.insert_temp(Id::new("preview pages"), pages > 1));
     let page_id = Id::new(("family page", &id));
     let next = ctx.input(|i| i.key_pressed(egui::Key::ArrowRight));
     let previous = ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft));
@@ -210,7 +208,7 @@ pub(super) fn card_preview(ctx: &egui::Context, cat: &Catalog, art: &mut Art) {
     for entry in group {
         let d = entry.card;
         let color = match entry.label {
-            "Normal" | "Card" => AQUA,
+            "Normal" | "Card" => MUTED,
             k if k.starts_with("Golden") => HONEY,
             _ => LILAC,
         };
@@ -292,14 +290,21 @@ pub(super) fn card_preview(ctx: &egui::Context, cat: &Catalog, art: &mut Art) {
         );
     }
 }
+/// Icons keep the game's own colors. Text stays neutral unless it is a result.
 fn tone(label: &str) -> Color {
     match label {
-        "Tier" | "Builds" => LILAC,
-        "HP" | "Loss" | "Errors" => ROSE,
-        "Gold" | "Cost" | "Level" | "Refresh spend" | "Wins" | "Place" | "Tie" => HONEY,
+        "HP" => ROSE,
+        "Gold" | "Cost" | "Level" | "Refresh spend" => HONEY,
         "ATK" => Color::from_rgb(255, 170, 103),
-        "Turn" | "Win" | "Verified" => AQUA,
-        _ => BLUE,
+        _ => MUTED,
+    }
+}
+fn verdict(label: &str, value: &str) -> Color {
+    match label {
+        "Win" => AQUA,
+        "Loss" => ROSE,
+        "Errors" if value != "0" => ROSE,
+        _ => WHITE,
     }
 }
 fn icon(ui: &mut Panel, label: &str, size: f32) {
@@ -387,37 +392,26 @@ fn has_icon(k: &str) -> bool {
     )
 }
 pub(super) fn metrics(ui: &mut Panel, items: &[(&str, String)]) {
-    let capacity = ((ui.available_width() + 7.) / 105.).floor().max(1.) as usize;
+    let capacity = ((ui.available_width() + 8.) / 105.).floor().max(1.) as usize;
     let cols = items
         .len()
         .div_ceil(items.len().div_ceil(capacity).max(1))
         .max(1);
-    let w = ((ui.available_width() + 7.) / cols as f32 - 7.).min(250.);
+    let w = ((ui.available_width() + 8.) / cols as f32 - 8.).min(230.);
     for items in items.chunks(cols) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 7.;
+            ui.spacing_mut().item_spacing.x = 8.;
             for (k, v) in items {
-                let col = if *k == "Errors" && v == "0" {
-                    AQUA
-                } else {
-                    tone(k)
-                };
                 egui::Frame::new()
-                    .fill(INK.lerp_to_gamma(col, 0.145))
-                    .corner_radius(9)
-                    .inner_margin(9)
+                    .fill(LIFT)
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::symmetric(11, 8))
                     .show(ui, |ui| {
                         ui.vertical(|ui| {
-                            ui.set_width(w - 18.);
-                            ui.spacing_mut().item_spacing.y = 2.;
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 5.;
-                                if has_icon(k) {
-                                    icon(ui, k, 17.);
-                                }
-                                ui.label(Text::new(k.to_uppercase()).size(13.).strong().color(col));
-                            });
-                            ui.label(Text::new(v).size(25.).strong().color(WHITE));
+                            ui.set_width(w - 22.);
+                            ui.spacing_mut().item_spacing.y = 1.;
+                            ui.label(Text::new(*k).size(13.5).color(MUTED));
+                            ui.label(Text::new(v).font(display(21.)).color(verdict(k, v)));
                         });
                     });
             }
@@ -425,43 +419,181 @@ pub(super) fn metrics(ui: &mut Panel, items: &[(&str, String)]) {
     }
 }
 pub(super) fn chip(ui: &mut Panel, k: &str, v: impl ToString) {
-    let col = tone(k);
     egui::Frame::new()
-        .corner_radius(5)
-        .fill(INK.lerp_to_gamma(col, 0.13))
-        .inner_margin(4)
+        .corner_radius(6)
+        .fill(LIFT)
+        .inner_margin(egui::Margin::symmetric(7, 3))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 3.;
+                ui.spacing_mut().item_spacing.x = 4.;
                 if has_icon(k) {
-                    icon(ui, k, 15.);
+                    icon(ui, k, 14.);
                 }
-                ui.label(Text::new(v.to_string()).size(15.).strong().color(col));
+                ui.label(Text::new(v.to_string()).size(14.5).color(WHITE));
             });
         })
         .response
         .on_hover_text(k);
 }
+/// One line with everything you can spend or lose.
 pub(super) fn resources(ui: &mut Panel, s: &State) {
-    let mut data = vec![
-        (
-            "Turn",
-            if s.turn == 0 {
-                "Pick".into()
-            } else {
-                s.turn.to_string()
-            },
-        ),
+    let mut data = vec![];
+    if s.turn > 0 {
+        data.push(("Turn", s.turn.to_string()));
+    }
+    data.extend([
         ("Tier", s.tavern_tier.to_string()),
         ("Gold", s.gold.to_string()),
         ("HP", s.hp().to_string()),
-        ("Board", format!("{}/7", s.board.len())),
-        ("Hand", format!("{}/10", s.hand.len())),
-    ];
+    ]);
     if let Some(cost) = s.tavern_upgrade_cost {
-        data.push(("Level", format!("{cost}g")));
+        data.push(("Upgrade", format!("{cost}g")));
     }
-    metrics(ui, &data);
+    if s.free_refreshes > 0 {
+        data.push(("Free refreshes", s.free_refreshes.to_string()));
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.;
+        for (i, (k, v)) in data.into_iter().enumerate() {
+            if i > 0 {
+                ui.add_space(9.);
+            }
+            if has_icon(k) {
+                icon(ui, k, 15.);
+            }
+            ui.label(Text::new(k).size(14.5).color(MUTED));
+            ui.label(Text::new(v).size(16.).strong().color(WHITE));
+        }
+    });
+}
+/// Odds as one stacked bar with its numbers above.
+pub(super) fn odds_bar(ui: &mut Panel, [w, t, l]: [i32; 3]) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), egui::Sense::hover());
+    let p = ui.painter();
+    let parts = [("Win", w, AQUA), ("Tie", t, MUTED), ("Loss", l, ROSE)];
+    for (i, (label, n, _)) in parts.iter().enumerate() {
+        let (x, align) = match i {
+            0 => (r.left(), egui::Align2::LEFT_CENTER),
+            1 => (r.center().x, egui::Align2::CENTER_CENTER),
+            _ => (r.right(), egui::Align2::RIGHT_CENTER),
+        };
+        p.text(
+            egui::pos2(x, r.top() + 11.),
+            align,
+            format!("{label} {n}%"),
+            if i == 1 {
+                FontId::proportional(15.)
+            } else {
+                display(17.)
+            },
+            if i == 1 { MUTED } else { WHITE },
+        );
+    }
+    let shown = parts.iter().filter(|x| x.1 > 0).count().max(1);
+    let total = (w + t + l).max(1) as f32;
+    let room = r.width() - 2. * (shown - 1) as f32;
+    let mut x = r.left();
+    for (_, n, color) in parts.into_iter().filter(|x| x.1 > 0) {
+        let width = room * n as f32 / total;
+        p.rect_filled(
+            egui::Rect::from_min_size(egui::pos2(x, r.top() + 26.), vec2(width, 8.)),
+            3.,
+            color,
+        );
+        x += width + 2.;
+    }
+}
+/// Page sections as underlined tabs. Returns the tab that was selected.
+pub(super) fn tabs(ui: &mut Panel, names: &[&str], current: usize) -> Option<usize> {
+    let mut picked = None;
+    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), egui::Sense::hover());
+    let p = ui.painter();
+    p.line_segment(
+        [line.left_bottom(), line.right_bottom()],
+        Stroke::new(1.0_f32, EDGE_LINE),
+    );
+    let mut x = line.left();
+    for (i, name) in names.iter().enumerate() {
+        let active = i == current;
+        let font = FontId::proportional(16.);
+        let size = p.layout_no_wrap((*name).into(), font.clone(), WHITE).size();
+        let r = egui::Rect::from_min_size(egui::pos2(x, line.top()), vec2(size.x + 24., 36.));
+        let hit = ui
+            .interact(r, ui.id().with(("tab", names[0], i)), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        p.text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            name,
+            font,
+            if active || hit.hovered() {
+                WHITE
+            } else {
+                MUTED
+            },
+        );
+        if active {
+            p.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(r.left() + 8., r.bottom() - 3.),
+                    egui::pos2(r.right() - 8., r.bottom()),
+                ),
+                1.5,
+                AQUA,
+            );
+        }
+        if hit.clicked() {
+            picked = Some(i);
+        }
+        x = r.right();
+    }
+    ui.add_space(6.);
+    picked
+}
+/// A switch with a plain description. The whole row reacts to clicks.
+pub(super) fn toggle(ui: &mut Panel, on: &mut bool, name: &str, detail: &str) -> bool {
+    let width = ui.available_width();
+    let p = ui.painter();
+    let title = p.layout_no_wrap(name.into(), FontId::proportional(16.), WHITE);
+    let text = p.layout(
+        detail.into(),
+        FontId::proportional(13.5),
+        MUTED,
+        width - 50.,
+    );
+    let height = title.size().y + text.size().y + 10.;
+    let (r, res) = ui.allocate_exact_size(vec2(width, height), egui::Sense::click());
+    if res.clicked() {
+        *on = !*on;
+    }
+    let how = ui.ctx().animate_bool(res.id, *on);
+    let p = ui.painter();
+    let track = egui::Rect::from_min_size(r.min + vec2(0., 6.), vec2(36., 20.));
+    p.rect_filled(
+        track,
+        10.,
+        Color::from_rgb(74, 66, 98).lerp_to_gamma(AQUA, how),
+    );
+    p.circle_filled(
+        egui::pos2(track.left() + 10. + 16. * how, track.center().y),
+        7.,
+        MUTED.lerp_to_gamma(INK, how),
+    );
+    let at = r.min + vec2(48., 3.);
+    let below = title.size().y + 1.;
+    p.galley(at, title, WHITE);
+    p.galley(at + vec2(0., below), text, MUTED);
+    res.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+/// A key as it appears on a keyboard.
+pub(super) fn key(ui: &mut Panel, name: &str) {
+    egui::Frame::new()
+        .fill(LIFT)
+        .stroke(Stroke::new(1.0_f32, EDGE_LINE))
+        .corner_radius(5)
+        .inner_margin(egui::Margin::symmetric(7, 2))
+        .show(ui, |ui| ui.label(Text::new(name).size(13.5).color(WHITE)));
 }
 pub(super) fn def_stats(ui: &mut Panel, d: &Def) {
     ui.horizontal_wrapped(|ui| {
@@ -479,31 +611,21 @@ pub(super) fn def_stats(ui: &mut Panel, d: &Def) {
 }
 
 pub(super) fn nav(ui: &mut Panel, i: usize, name: &str, active: bool) -> bool {
-    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), egui::Sense::click());
+    let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), egui::Sense::click());
     let p = ui.painter();
-    let col = if active {
-        HONEY
-    } else if res.hovered() {
+    let col = if active || res.hovered() {
         WHITE
     } else {
         MUTED
     };
     if active || res.hovered() {
-        p.rect_filled(
-            r,
-            8.,
-            if active {
-                Color::from_rgb(66, 47, 77)
-            } else {
-                Color::from_rgb(49, 39, 66)
-            },
-        );
+        p.rect_filled(r, 8., if active { LIFT } else { SURFACE });
     }
     if active {
         p.rect_filled(
-            egui::Rect::from_min_size(r.left_center() - vec2(0., 11.), vec2(3., 22.)),
-            2.,
-            HONEY,
+            egui::Rect::from_min_size(r.left_center() - vec2(0., 9.), vec2(3., 18.)),
+            1.5,
+            AQUA,
         );
     }
     let c = egui::pos2(r.left() + 20., r.center().y);

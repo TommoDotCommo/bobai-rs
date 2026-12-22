@@ -123,14 +123,14 @@ impl Browser {
                     w - 6,
                     31,
                     8,
-                    if active { HUD_LILAC } else { TILE },
+                    if active { RAISED } else { TILE },
                 );
                 s.center(
                     x + 3,
                     y + 8,
                     w - 6,
                     16,
-                    if active { BG } else { LIGHT },
+                    if active { GOLD } else { DIM },
                     &format!("T{t}"),
                 );
             }
@@ -154,11 +154,11 @@ impl Browser {
             let active = idx == index;
             let pinned = tab == 3 && self.pin.as_ref() == Some(&p.title);
             s.round(x, top + 3, 166, 50, 10, if active { TEAL } else { TILE });
-            let title = if tab == 2 {
+            let title = &calm(if tab == 2 {
                 p.title.split(" · ").nth(1).unwrap_or(&p.title)
             } else {
                 &p.title
-            };
+            });
             let available_key = tab == 3 && self.key_offers.contains(&p.title);
             let subtitle = if available_key {
                 if pinned {
@@ -206,7 +206,7 @@ impl Browser {
             let width = 150 - art;
             let left = x + 10 + art;
             let h = s.text(400, 0, width, 16, LIGHT, true, title);
-            if !pinned && !available_key && h > 21 && h <= 49 {
+            if !pinned && !available_key && h > 26 && h <= 52 {
                 s.text(
                     left,
                     top + (56 - h) / 2,
@@ -221,7 +221,7 @@ impl Browser {
                     left,
                     top + 6,
                     width,
-                    if h > 21 { 14 } else { 16 },
+                    if h > 26 { 14 } else { 16 },
                     if active { MINT } else { LIGHT },
                     title,
                 );
@@ -233,7 +233,7 @@ impl Browser {
         if count == 1 {
             return self.footer;
         }
-        s.wash(self.footer, 40, BAR, TEAL);
+        s.fill(0, self.footer, 352, 40, BAR);
         s.center(4, self.footer + 8, 116, 16, MINT, "‹   Previous");
         s.center(
             118,
@@ -266,12 +266,23 @@ impl Surface {
             "GROWTH" => "Growth",
             _ => name,
         };
-        let h = self.text(400, 0, 247, 16, LIGHT, false, detail).max(20) + 10;
-        self.round(10, y, 358, h, 10, TILE);
-        self.fill(12, y + 9, 3, h - 18, color);
-        self.line(21, y + 5, 87, 15, color, label);
-        self.text(111, y + 5, 247, 16, LIGHT, false, detail);
-        y + h + 2
+        // Short tips stay on one line. Longer ones get the full width.
+        let lead = self.width_of(label, 14) + 12;
+        let one = self.text(400, 0, 328 - lead, 15, LIGHT, false, detail) <= 22;
+        let h = if one {
+            30
+        } else {
+            self.text(400, 0, 328, 15, LIGHT, false, detail) + 33
+        };
+        self.round(10, y, 358, h, 9, TILE);
+        self.round(10, y + 8, 3, h - 16, 1, color);
+        self.line(23, y + 6, 328, 14, color, label);
+        if one {
+            self.text(23 + lead, y + 5, 328 - lead, 15, LIGHT, false, detail);
+        } else {
+            self.text(23, y + 25, 328, 15, LIGHT, false, detail);
+        }
+        y + h + 4
     }
     pub(super) unsafe fn guide(
         &self,
@@ -305,11 +316,14 @@ impl Surface {
         } else {
             "Live build"
         };
-        self.wash(0, 44, 0x482931, TEAL);
-        self.line(12, 8, 244, 19, LIGHT, &lead.name);
-        self.center(256, 2, 116, 14, if flexible { GOLD } else { MINT }, label);
+        self.fill(0, 0, ADVISOR_WIDTH, 44, BAR);
+        self.line(14, 9, 226, 18, LIGHT, &lead.name);
+        let right = |y, color, t: &str| {
+            self.draw_text(246, y, 118, 13, color, true, t, DT_RIGHT | DT_SINGLELINE);
+        };
+        right(4, if flexible { DIM } else { MINT }, label);
         if let Some((keys, total)) = lead.progress {
-            self.center(256, 20, 116, 14, GOLD, &format!("{keys} / {total} key"));
+            right(21, GOLD, &format!("★ {keys} of {total}"));
         }
         let mut y = 49;
         let (_, tactic) = lead.detail.split_once('\n').unwrap_or(("", &lead.detail));
@@ -358,7 +372,7 @@ impl Surface {
                 if *live {
                     TEAL
                 } else if board {
-                    0x403029
+                    RAISED
                 } else {
                     TILE
                 },
@@ -377,9 +391,9 @@ impl Surface {
             } else {
                 LIGHT
             };
-            let lines = if title_h <= h - 19 { title_h } else { 18 };
+            let lines = if title_h <= h - 18 { title_h } else { 18 };
             let ty = top + (h - lines - 18) / 2;
-            if lines > 19 {
+            if lines > 23 {
                 self.text(left, ty, w, 14, color, true, &row.name);
             } else {
                 self.line(left, ty, w, 14, color, &row.name);
@@ -430,7 +444,7 @@ impl Surface {
         if n % 2 == 1 {
             let top = y - stride - 2;
             let mid = top + (stride - 4) / 2;
-            self.round(191, top, 179, stride - 4, 8, 0x30211c);
+            self.round(191, top, 179, stride - 4, 8, BG);
             if let Some((headline, budget)) = summary {
                 self.center(191, mid - 19, 179, 14, MINT, headline);
                 self.center(191, mid, 179, 13, DIM, budget);

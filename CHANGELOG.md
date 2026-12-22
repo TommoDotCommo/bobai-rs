@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.44 · New interface
+
+### Overlay
+
+- **Fits your screen.** Panels, text and card markers now scale with the height of the Hearthstone window, so they are readable at 1440p and 4K. Panel size in the right-click menu adjusts this from 80 to 150%.
+- **Easier to read.** The next move stands out in one block, combat odds are a single bar, and edges and text are smooth at every size.
+- **Fewer colors.** Mint means do this, gold marks key cards, blue marks support and red marks danger. Everything else is neutral.
+- **Closing hides.** The × on the advisor hides BobAI and keeps recording. Press Ctrl+Shift+B to bring it back. Use Exit BobAI in the right-click menu to quit.
+
+### Control Centre
+
+- **Replay.** One chart shows every fight and its simulated odds. Your move sits beside BobAI's, both cards are ringed on the table, and the rest is sorted into Decision, Combat, Gold and Match review.
+- **Keyboard.** In Replay, use the arrow keys for decisions and turns, D for the next disagreement and M for the next mistake. Ctrl+1 to Ctrl+9 open pages. F1 lists every shortcut.
+- **Search.** Ctrl+K finds any card, build, match or page.
+- **Overlay settings.** Changes apply at once, each option has a description, and the position preview shows panels at their real size. Size and opacity have sliders.
+- **Live game.** Uses the same table as Replay and rings the card BobAI wants.
+- **Simulator.** The odds update as you edit the boards.
+- **Cards and Builds.** The list and the details scroll separately, so you keep your place.
+- **Overview.** Shows your lesson, recent results and session side by side. New installs get a short checklist.
+- Messages appear in the corner and no longer push the page down.
+- Strategy is now Builds, and Validation is the Accuracy checks tab under Data.
+
 ## 0.43
 
 ### Live advice

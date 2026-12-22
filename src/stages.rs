@@ -42,8 +42,8 @@ pub(super) fn show(
         pages.push(Page {
             key: "recruit".into(),
             label: "Recruit end".into(),
-            left: "YOUR BOARD".into(),
-            right: "HAND".into(),
+            left: "Your board".into(),
+            right: "Hand".into(),
             friendly: &s.board,
             other: &s.hand,
         });
@@ -79,8 +79,8 @@ pub(super) fn show(
         .data(|d| d.get_temp::<usize>(id))
         .filter(|&i| i < pages.len());
     box_ui(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            tag(ui, "COMBAT");
+        bar_wrapped(ui, |ui| {
+            heading(ui, "Combat");
             if let Some(outcome) = tape.fights.get(&turn) {
                 styled(
                     ui,

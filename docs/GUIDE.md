@@ -35,16 +35,16 @@ Open **BobAI** (bobai-overlay.exe) to open or focus Control centre and start the
 
 - **Moon · Sleeping** checks for the Hearthstone window every three seconds. The tray process does no log scanning, database work, downloads or simulation. Opening Control centre loads its own data.
 - **BobAI · Tracking** starts the overlay and recording when Hearthstone opens. After Hearthstone closes, the tracker gives the log a few seconds to finish and releases the game process resources.
-- **Pause bars · Overlay paused** hides the panels while recording continues. Resume from the tray or Control centre. Exit tracker stops automatic recording until the next launch. Enable sign-in under Data & learning to start directly in the tray.
+- **Pause bars · Overlay paused** hides the panels while recording continues. Resume from the tray or Control centre. Exit tracker stops automatic recording until the next launch. Enable sign-in under Data to start directly in the tray.
 
 - Overview charts the last 30 placements by mode and groups results by hero and inferred build.
 - Live game reads the current log and shows recommendations, board, hand, shop and available combat estimates.
-- Replay shows the latest 60 detailed recordings. Select a game and turn, then step through logged decisions. Green turns are recorded wins, gold turns are health losses and grey turns have unresolved results. Expand Match review to compare alternatives. The coach CLI prints the reviews as JSON lines.
-- Cards searches cached stats, tribes and rules text. Strategy lists build guides and highlights missing core pieces.
-- Overlay lets you drag panel and row locations. Use the separate Tavern, Offers and Heroes previews when adjusting rows that overlap. Save layout to apply it to the running overlay. Hand cards stay clear in every mode. The advisor lists plays by name.
-- Data & learning imports logs, reloads local history and artwork, and displays patch changes and model results. The optional sign-in launcher keeps BobAI in the tray and hides the panels until Hearthstone opens. Fresh installs leave it off by default. Its toggle manages a BobAI Rust.cmd file in the current user's Startup folder.
+- Replay shows the latest 60 detailed recordings. Pick a match in the header, then select a fight or drag along the decision line. Ticks above the line are disagreements and red ticks below it are mistakes. A white ring marks the card you chose and a mint ring the card BobAI wanted. Fights show as filled mint dots for wins, open red dots for losses and squares for ties and unresolved results. The Match review tab lists alternatives. The coach CLI prints the reviews as JSON lines.
+- Cards searches cached stats, tribes and rules text. Builds lists the guides, and Pin to overlay marks a guide's cards while you play.
+- Overlay lets you drag panels and card rows, and set the panel size and opacity. Switch between Tavern, Offers, Hero pick and Timewarp to move each row. Changes apply to the running overlay at once. Hand cards stay clear in every mode. The advisor lists plays by name.
+- Data imports logs, reloads local history and artwork, and displays patch changes and model results. The optional sign-in launcher keeps BobAI in the tray and hides the panels until Hearthstone opens. Fresh installs leave it off by default. Its toggle manages a BobAI Rust.cmd file in the current user's Startup folder.
 
-The Windows app checks for data updates at launch once per day by default. You can disable checks in Data & learning. Only public data requests go to external services. The candidate catalog is checked for missing pool data and sampled against up to five recent recordings for target and cost errors. The check covers legality. It cannot predict whether a suggestion would win. The local pool-changes.json lists added or removed cards, new mechanic tags and guides with missing engines. Restart the app after updates to use the refreshed data. Full card images load on demand from HearthstoneJSON’s Battlegrounds renderer. The request contains the public card ID and version, not match logs or player names. BobAI stores the images under cache/full-cards and uses a new cache key when the card definition changes.
+The Windows app checks for data updates at launch once per day by default. You can disable checks under Data. Only public data requests go to external services. The candidate catalog is checked for missing pool data and sampled against up to five recent recordings for target and cost errors. The check covers legality. It cannot predict whether a suggestion would win. The local pool-changes.json lists added or removed cards, new mechanic tags and guides with missing engines. Restart the app after updates to use the refreshed data. Full card images load on demand from HearthstoneJSON’s Battlegrounds renderer. The request contains the public card ID and version, not match logs or player names. BobAI stores the images under cache/full-cards and uses a new cache key when the card definition changes.
 
 ## Opening shops and combat playback
 
@@ -128,7 +128,7 @@ Live game and Replay show a personal comparison after at least three earlier gam
 
 In Shop, open Gold budget to compare a refresh with leveling. The refresh count keeps enough gold for one standard minion (3g, or 2g for Millhouse). It includes known free refreshes and assumes the paid price stays fixed. Discounts, sales, hand space and triggered rewards may change what you can buy. Builds estimates missing core odds using illustrative tier weights of 16, 14, 12, 10, 8, 6 and 4. It deducts observed copies in hand, on board and on recent living scouts, counting golden minions as three. Draws within a refresh use sampling without replacement. Repeated refreshes assume the same pool. Explicit tribe lists constrain the catalogue. After four single tribes appear in the shop, unobserved tribes receive reduced weight. Off-tribe generation, hidden holdings, special lobbies and the actual patch distribution can change the odds.
 
-Overview links to the first refresh on the latest replay's highest spending turn. Replay shows buys, passes and estimated refresh spending. Below buy price jumps to the first refresh that crossed the standard buy threshold that turn. Expand Refresh history and triple opportunities to revisit a shop where you held two plain copies and could afford a third. These are review prompts based on logged selections. The coach command includes per-turn economy data with zero-based decision indices.
+Overview links to the first refresh on the latest replay's highest spending turn. Replay shows buys, passes and estimated refresh spending. Below buy price jumps to the first refresh that crossed the standard buy threshold that turn. The Gold tab lists every turn and links to a shop where you held two plain copies and could afford a third. These are review prompts based on logged selections. The coach command includes per-turn economy data with zero-based decision indices.
 
 ## Automatic recording
 
@@ -140,7 +140,7 @@ The strategy panel compares gold left after leveling now or next turn. Pivot sug
 
 ## Decision validation
 
-In Control centre, open Validation and choose Check recordings. The Windows CLI equivalent is `bobai.exe validate`. Both use the live advisor against available Power.log and Power_old.log files. Supply a file, session folder or Logs root to limit the CLI run. Archived SQLite summaries do not contain the full opponent event stream required for this check.
+In Control centre, open Data → Accuracy checks and choose Check recordings. The Windows CLI equivalent is `bobai.exe validate`. Both use the live advisor against available Power.log and Power_old.log files. Supply a file, session folder or Logs root to limit the CLI run. Archived SQLite summaries do not contain the full opponent event stream required for this check.
 
 The first successful run saves validation-baseline.json alongside validation.json in the local data cache. Subsequent runs preserve the reference. Use `bobai.exe baseline` to deliberately replace it after reviewing changes. Once a baseline exists, run.sh also replays logs when the CLI binary changes. Unit tests must pass before installation. Replay warnings or unavailable logs are reported separately.
 
@@ -153,9 +153,9 @@ The first successful run saves validation-baseline.json alongside validation.jso
 
 Select Review match on Overview to open the latest recorded game. Each recent match shows the last nonempty board in its recording. Hover its minions to inspect them or select the tile to replay that match. The placement chart reads from oldest to newest. Hover any point to see its match. Select a fight result in Replay to jump to that turn.
 
-Live game shows the last recorded board during standby. Narrow windows use an icon sidebar with hover labels. The original tavern illustrations in assets are embedded in the executable. The headings and body use local Georgia and Segoe UI when available.
+Live game shows the last recorded board during standby. Narrow windows use an icon sidebar with hover labels. The tavern illustration in assets is embedded in the executable. Text uses the local Segoe UI fonts when available.
 
-Replay and Live game use the same resource tiles. Look for the purple diamond for Tavern tier, gold coin for costs, pink heart for health, orange sword for attack and mint clock for the turn. Board and hand counts show occupied slots. Level is the current upgrade price.
+Replay and Live game show the same table: offers, shop, board and hand, with the Tavern tier in each card's corner and its keywords across the picture. Golden cards have a gold border. Upgrade is the current price of the next tier.
 
 Hover a blue card name, gallery entry or board tile to compare the normal and golden versions, linked spells, summons and hero powers. Use the left and right arrows for extra pages in the Control Centre and Esc to dismiss. The Cards detail panel lists the links below the selected card. Named pools such as Bounties are possible outcomes. Random minions and copies of a changing board cannot be resolved to a fixed card. The popup shows catalog stats. Recorded tiles show stats at the decision. Text links use whole catalog names, prefer active pool versions and cannot always identify skins or golden variants. The Cards page can filter by type, tier, name, tribe and rules text.
 
@@ -170,7 +170,7 @@ Hover a scouted hero’s name in Lobby → Standings to see the last observed li
 ## Overlay controls
 
 - Drag a header by its grip to move a panel. Use the minus and plus controls to change its size. Panel bodies and badges pass clicks through to the game.
-- Keep visible when unfocused is on by default. Switching apps leaves BobAI over the game area. Minimize Hearthstone or pause BobAI from the tray to hide it. To hide on app switches, clear this option under Overlay → Panels and save the layout.
+- Stay visible is on by default. Switching apps leaves BobAI over the game area. Minimize Hearthstone or pause BobAI from the tray to hide it. To hide on app switches, turn off Stay visible under Overlay.
 - Focus opens with the recommended move. Look above the card name for its slot and cost. Numbered steps follow the move. A close alternative is a different starting move. During combat, read the fight title above the win, tie and loss percentages. Older scouting is flagged when a recruit estimate uses a board outside the previous two turns.
 - Select Details in the advisor header for extra notes, board strength and enabled card metrics. Choose Focus to switch back. Compact (+/−) shows just the main action.
 - Hover a recommended card or a numbered follow-up step for full artwork when available. Cards, build targets and scouted lineups use smaller whole-card thumbnails.
@@ -179,7 +179,9 @@ Hover a scouted hero’s name in Lobby → Standings to see the last observed li
 - Live Build stays below the right advisor independently of the left tab. During combat it shows the last shop snapshot. Hover a target for its full card. The status shows the hand slot, shop price or remaining tier upgrades.
 - Select Cards or Builds to open the browser. Choose a tier and family for cards, or a strategy tile for builds. Scroll the open browser or use Previous and Next. Browse opens or closes it. The Control Centre also filters builds by card, name or tribe.
 - Use the tracker arrows to change pages or select the page title to jump. Scroll over either header to read overflowing content. When a tracker page fits, the wheel changes pages. Hover over artwork for previews when available.
-- Right-click a header for display options, a manual partner build, reset or exit.
+- Right-click a header for display options, panel size, a manual partner build, reset or exit.
+- Panels scale with the height of the Hearthstone window. Panel size adjusts that from 80 to 150%.
+- The × on the advisor hides BobAI while recording continues. Ctrl+Shift+B or the tray icon brings it back.
 - Choose Align badges and select a row. Scroll over a header to move vertically. Hold Ctrl for horizontal movement or Shift for spacing. Right-click and select Done aligning.
 
 Rust saves overlay-rust.json beside the cache directory and can import the original overlay.json. Only full card renders are displayed. Missing images fall back to text.
@@ -242,7 +244,7 @@ Later identifies an engine or support piece for your inferred composition, an al
 
 ## Recorded attacks
 
-In Control centre → Replay, select a decision and expand Recorded attacks for that turn. Each wave lists the confirmed minion attacker and defender, their board slots and stats, then their remaining health when the attack flag cleared. Negative HP means excess damage. You and Ally refer to the friendly board in that wave. Missing pairs and hero attacks are skipped. The timeline does not reconstruct every spell, trigger or summon between attacks.
+In Control centre → Replay, select a decision, open the Combat tab and expand Recorded attacks. Each wave lists the confirmed minion attacker and defender, their board slots and stats, then their remaining health when the attack flag cleared. Negative HP means excess damage. You and Ally refer to the friendly board in that wave. Missing pairs and hero attacks are skipped. The timeline does not reconstruct every spell, trigger or summon between attacks.
 
 Import logs can add this timeline to older recordings when the original logs are still available. The attack backfill keeps existing advice for matching decision counts. Known effect blockers appear next to the timeline. Replay shows the next Whelp size at first sighting when the active Broodmother power supplies consistent stats. The simulator counts actual friendly deaths, summons a growing Whelp every fourth death and gives it an immediate attack. It assumes a fresh Avenge counter at the opening and inserts the Whelp on the right. Simultaneous triggers and older scouting information can affect the estimate. Duos forecasts remain unavailable for Onyxia with missing power stats or insufficient evidence for Catacomb Crasher overflow. Import logs can fill missing power observations in matching historical waves and team openings.
 

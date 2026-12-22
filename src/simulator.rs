@@ -1,7 +1,6 @@
 //! Free-form fights between any two boards, with codes for sharing them.
 use super::*;
 use bobai::{board_code, log::Wave};
-use egui::{Align2, FontId, Rect, Sense, Stroke};
 
 #[derive(Default)]
 pub(super) struct Simulator {
@@ -13,11 +12,16 @@ pub(super) struct Simulator {
     code: String,
     note: String,
     result: Option<Result<[i32; 3], String>>,
+    /// Boards changed at this time and have not been simulated since.
+    edited: Option<Instant>,
     job: Option<mpsc::Receiver<Result<[i32; 3], String>>>,
 }
 impl Simulator {
     pub(super) fn busy(&self) -> bool {
         self.job.is_some()
+            || (self.edited.is_some()
+                && !self.wave.left.board.is_empty()
+                && !self.wave.right.board.is_empty())
     }
     fn load(&mut self, wave: Wave, note: impl Into<String>) {
         self.wave = wave;
@@ -29,6 +33,7 @@ impl Simulator {
     fn changed(&mut self) {
         self.result = None;
         self.job = None;
+        self.edited = Some(Instant::now());
     }
     fn board(&mut self) -> &mut Vec<Card> {
         if self.enemy {
@@ -44,6 +49,7 @@ impl Simulator {
             let _ = tx.send(board_code::simulate(&wave, &cat).map_err(|e| e.to_string()));
         });
         self.result = None;
+        self.edited = None;
         self.job = Some(rx);
     }
     fn side(&mut self, ui: &mut Panel, art: &mut Art, enemy: bool) {
@@ -54,10 +60,10 @@ impl Simulator {
         };
         let mut pick = None;
         box_ui(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                tag(ui, if enemy { "ENEMY" } else { "YOU" });
+            bar_wrapped(ui, |ui| {
+                heading(ui, if enemy { "Enemy" } else { "You" });
                 if !seen.hero.is_empty() && !matches!(seen.hero.as_str(), "You" | "Enemy") {
-                    rich(ui, &seen.hero);
+                    ui.label(&seen.hero);
                 }
                 ui.small(format!("{}/7 minions", seen.board.len()));
                 if ui
@@ -74,47 +80,11 @@ impl Simulator {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.;
                 let w = ((ui.available_width() + 6.) / 7. - 6.)
-                    .clamp(66., 104.)
+                    .clamp(66., 116.)
                     .floor();
                 for (i, c) in seen.board.iter().enumerate() {
-                    let (r, res) = ui.allocate_exact_size(vec2(w, w + 42.), Sense::click());
                     let active = self.enemy == enemy && self.slot == i;
-                    let p = ui.painter();
-                    p.rect_filled(r, 9., INK);
-                    let picture = Rect::from_min_size(r.min + vec2(5., 5.), vec2(w - 10., w - 10.));
-                    art.portrait(ui, &c.card_id, picture);
-                    let p = ui.painter();
-                    p.rect_stroke(
-                        r,
-                        9.,
-                        Stroke::new(
-                            if active { 2.0_f32 } else { 1.0_f32 },
-                            if active {
-                                AQUA
-                            } else if c.golden {
-                                HONEY
-                            } else {
-                                EDGE_LINE
-                            },
-                        ),
-                        egui::StrokeKind::Inside,
-                    );
-                    p.text(
-                        r.center_bottom() - vec2(0., 34.),
-                        Align2::CENTER_CENTER,
-                        fit(ui, &c.name, FontId::proportional(12.), w - 8.),
-                        FontId::proportional(12.),
-                        CREAM,
-                    );
-                    p.text(
-                        r.center_bottom() - vec2(0., 15.),
-                        Align2::CENTER_CENTER,
-                        format!("{} / {}", c.attack, c.health),
-                        FontId::proportional(15.),
-                        HONEY,
-                    );
-                    inspect(&res, &c.card_id);
-                    if res
+                    if replay::tile(ui, art, c, w, active.then_some(AQUA), None)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
@@ -138,8 +108,8 @@ impl Simulator {
         let mut action = "";
         box_ui(ui, |ui| {
             let c = &mut self.board()[slot];
-            styled(ui, format!("{} · slot {}", c.name, slot + 1), 17., HONEY);
-            ui.horizontal_wrapped(|ui| {
+            styled(ui, format!("{} · slot {}", c.name, slot + 1), 17., CREAM);
+            bar_wrapped(ui, |ui| {
                 for (v, low, label) in [(&mut c.attack, 0, "ATK  "), (&mut c.health, 1, "HP  ")] {
                     changed |= ui
                         .add(egui::DragValue::new(v).range(low..=1_000_000).prefix(label))
@@ -196,13 +166,13 @@ impl Simulator {
     }
     fn add(&mut self, ui: &mut Panel, cat: &Catalog) {
         box_ui(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            bar_wrapped(ui, |ui| {
                 tag(
                     ui,
                     if self.enemy {
-                        "ADD TO ENEMY"
+                        "Add to the enemy board"
                     } else {
-                        "ADD TO YOU"
+                        "Add to your board"
                     },
                 );
                 ui.add(
@@ -277,7 +247,10 @@ impl Desk {
             self.simulator.result = Some(result);
             self.simulator.job = None;
         }
-        ui.label("Build two boards and see who wins. Start from a recorded fight, your live board or a friend's code.");
+        ui.label(
+            Text::new("Build two boards and see who wins. The odds follow every change.")
+                .color(MUTED),
+        );
         ui.horizontal_wrapped(|ui| {
             if ui
                 .button("Load replay fight")
@@ -319,42 +292,43 @@ impl Desk {
         });
         let sim = &mut self.simulator;
         if !sim.note.is_empty() {
-            styled(ui, &sim.note, 15., HONEY);
+            styled(ui, &sim.note, 15., MUTED);
         }
+        let ready = !sim.wave.left.board.is_empty() && !sim.wave.right.board.is_empty();
+        // Give quick edits a moment to settle.
+        if ready
+            && sim
+                .edited
+                .is_some_and(|t| t.elapsed() > Duration::from_millis(350))
+        {
+            sim.run(&self.cat);
+        }
+        box_ui(ui, |ui| match &sim.result {
+            Some(Ok(odds)) => odds_bar(ui, *odds),
+            Some(Err(e)) => {
+                styled(ui, e, 16., HONEY);
+            }
+            None => {
+                ui.label(
+                    Text::new(if ready {
+                        "Simulating 2,000 fights…"
+                    } else {
+                        "Add at least one minion to each side to see the odds."
+                    })
+                    .color(MUTED),
+                );
+            }
+        });
         for enemy in [true, false] {
             sim.side(ui, &mut self.art, enemy);
         }
         sim.edit(ui);
         sim.add(ui, &self.cat);
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(sim.job.is_none(), primary("Run 2,000 fights"))
-                .clicked()
-            {
-                sim.run(&self.cat);
-            }
-            if sim.job.is_some() {
-                ui.label("Running…");
-            }
-            if let Some(Err(e)) = &sim.result {
-                styled(ui, e, 16., HONEY);
-            }
-        });
-        if let Some(Ok([w, t, l])) = sim.result {
-            metrics(
-                ui,
-                &[
-                    ("Win", format!("{w}%")),
-                    ("Tie", format!("{t}%")),
-                    ("Loss", format!("{l}%")),
-                ],
-            );
-        }
         ui.small("One board against one board. Duos partners are left out, and some card effects are approximated. New minions start with printed values, as if nothing had improved them yet.");
         ui.add_space(8.);
         box_ui(ui, |ui| {
-            tag(ui, "SHARE");
-            ui.horizontal_wrapped(|ui| {
+            heading(ui, "Share");
+            bar_wrapped(ui, |ui| {
                 if ui.button("Copy code").clicked() {
                     // Decoding here catches boards that a friend could not open.
                     sim.note = match board_code::encode(&sim.wave)

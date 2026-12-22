@@ -1,0 +1,638 @@
+//! The frame around every page: header, menu, quick search, messages and shortcuts.
+use super::*;
+use bobai::find;
+use egui::{Align, Align2, FontId, Key, Layout, Modifiers, Sense, pos2};
+
+pub(super) const HOME: usize = 0;
+pub(super) const LIVE: usize = 1;
+pub(super) const REPLAY: usize = 2;
+pub(super) const CARDS: usize = 3;
+pub(super) const BUILDS: usize = 4;
+pub(super) const OVERLAY: usize = 5;
+pub(super) const DATA: usize = 6;
+pub(super) const CHECKS: usize = 7;
+/// Page numbers are fixed. The menu lists them in this order.
+pub(super) const ORDER: [usize; 9] = [HOME, LIVE, REPLAY, 8, CARDS, BUILDS, OVERLAY, 9, DATA];
+pub(super) const MENU: [&str; 10] = [
+    "Overview",
+    "Live game",
+    "Replay",
+    "Cards",
+    "Builds",
+    "Overlay",
+    "Data",
+    "Data",
+    "Simulator",
+    "Duos Link",
+];
+const KEYS: [(&str, &[(&str, &str)]); 3] = [
+    (
+        "Anywhere",
+        &[
+            ("Ctrl K", "Search cards, builds, matches and pages"),
+            ("Ctrl 1–9", "Open a page, in menu order"),
+            ("F1  or  ?", "Show this list"),
+            ("Esc", "Close a window or card preview"),
+        ],
+    ),
+    (
+        "Replay",
+        &[
+            ("←  →", "Previous or next decision"),
+            ("↑  ↓", "Previous or next turn"),
+            ("D", "Next disagreement"),
+            ("M", "Next mistake"),
+        ],
+    ),
+    (
+        "In Hearthstone",
+        &[
+            ("Ctrl Shift B", "Hide or show BobAI"),
+            ("Ctrl Shift F", "Switch Focus and Details"),
+            ("Ctrl Shift ←  →", "Change tracker tab"),
+        ],
+    ),
+];
+struct Toast {
+    text: String,
+    until: Instant,
+}
+#[derive(Clone)]
+enum Hit {
+    Page(usize),
+    Card(String),
+    Build(usize),
+    Match(usize),
+    Job(&'static str),
+    Overlay,
+    Keys,
+}
+pub(super) struct Shell {
+    toasts: Vec<Toast>,
+    searching: bool,
+    keys: bool,
+    query: String,
+    pick: usize,
+    /// Bring the selected build into view once.
+    pub(super) reveal: bool,
+    /// The settings file as this window last wrote or read it.
+    saved: Vec<u8>,
+    checked: Instant,
+}
+impl Shell {
+    pub(super) fn new(settings: &Settings) -> Self {
+        Self {
+            toasts: vec![],
+            searching: env::var_os("BOBAI_TEST_PALETTE").is_some(),
+            keys: env::var_os("BOBAI_TEST_KEYS").is_some(),
+            query: env::var("BOBAI_TEST_PALETTE").unwrap_or_default(),
+            pick: 0,
+            reveal: false,
+            saved: serde_json::to_vec(settings).unwrap_or_default(),
+            checked: Instant::now(),
+        }
+    }
+    pub(super) fn open(&self) -> bool {
+        self.searching || self.keys
+    }
+}
+pub(super) fn job_name(cmd: &str) -> &'static str {
+    match cmd {
+        "import" => "Importing Hearthstone logs…",
+        "refresh" => "Downloading card and build data…",
+        "insights" => "Comparing your choices with BobAI's…",
+        "combat-check" => "Checking saved combats…",
+        "validate" => "Replaying your recordings…",
+        _ => "Working…",
+    }
+}
+/// What the tracker button does, if it can do anything now.
+fn tracker_action(status: &str) -> Option<&'static str> {
+    match status {
+        "Tracker off" => Some("Start tracker"),
+        "Tracker error" => Some("Retry tracker"),
+        "Tracking" => Some("Hide overlay"),
+        "Overlay paused" => Some("Show overlay"),
+        _ => None,
+    }
+}
+impl Desk {
+    /// Apply changes as they are made, and follow the ones made in the overlay.
+    pub(super) fn sync_settings(&mut self, ctx: &egui::Context) {
+        let path = self.root.with_file_name("overlay-rust.json");
+        let Ok(now) = serde_json::to_vec(&self.settings) else {
+            return;
+        };
+        if now != self.shell.saved {
+            // Wait for the end of a drag before writing.
+            if !ctx.input(|i| i.pointer.any_down()) {
+                if let Err(e) = fs::write(&path, &now) {
+                    self.status = format!("Could not save the overlay settings · {e}");
+                }
+                self.shell.saved = now;
+            }
+        } else if self.shell.checked.elapsed() > Duration::from_millis(500) {
+            self.shell.checked = Instant::now();
+            // A half-written file does not parse. Read it again next time.
+            if fs::read(&path).is_ok_and(|b| serde_json::from_slice::<Settings>(&b).is_ok()) {
+                let disk = Settings::load(&path);
+                if let Ok(bytes) = serde_json::to_vec(&disk)
+                    && bytes != self.shell.saved
+                {
+                    self.settings = disk;
+                    self.shell.saved = bytes;
+                }
+            }
+        }
+    }
+    pub(super) fn header(&mut self, ui: &mut Panel, narrow: bool) {
+        bar(ui, |ui| {
+            ui.set_min_height(38.);
+            ui.label(
+                Text::new(MENU[self.page])
+                    .font(display(if narrow { 22. } else { 25. }))
+                    .color(CREAM),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let label = if narrow {
+                    "Search"
+                } else {
+                    "Search     Ctrl K"
+                };
+                if ui
+                    .add(egui::Button::new(Text::new(label).color(MUTED)).fill(SURFACE))
+                    .on_hover_text("Find a card, build, match or page")
+                    .clicked()
+                {
+                    self.toggle_search();
+                }
+                if self.page == REPLAY && !self.records.is_empty() {
+                    self.match_picker(ui, narrow);
+                }
+            });
+        });
+        ui.add_space(6.);
+    }
+    fn match_picker(&mut self, ui: &mut Panel, narrow: bool) {
+        let total = self.records.len();
+        let mut next = self.game.min(total - 1);
+        // Laid out from the right. Matches are listed newest first.
+        if ui
+            .add_enabled(next > 0, egui::Button::new("›"))
+            .on_hover_text("Newer match")
+            .clicked()
+        {
+            next -= 1;
+        }
+        egui::ComboBox::from_id_salt("games")
+            .width(if narrow { 240. } else { 390. })
+            .selected_text(&self.records[next].0)
+            .show_ui(ui, |ui| {
+                for (i, (name, _)) in self.records.iter().enumerate() {
+                    ui.selectable_value(&mut next, i, name);
+                }
+            });
+        if ui
+            .add_enabled(next + 1 < total, egui::Button::new("‹"))
+            .on_hover_text("Older match")
+            .clicked()
+        {
+            next += 1;
+        }
+        if next != self.game {
+            self.game = next;
+            self.step = 0;
+        }
+    }
+    pub(super) fn menu(&mut self, ctx: &egui::Context, narrow: bool) {
+        let status = tray::status();
+        let action = tracker_action(&status);
+        let page = if self.page == CHECKS { DATA } else { self.page };
+        egui::SidePanel::left("nav")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_width(if narrow { 68. } else { 194. })
+            .frame(egui::Frame::new().fill(SIDE).inner_margin(14))
+            .show(ctx, |ui| {
+                egui::TopBottomPanel::bottom("tracker")
+                    .frame(egui::Frame::new())
+                    .show_separator_line(false)
+                    .show_inside(ui, |ui| self.tracker_card(ui, &status, action, narrow));
+                egui::ScrollArea::vertical()
+                    .id_salt("navigation")
+                    .show(ui, |ui| {
+                        if narrow {
+                            let (r, _) = ui.allocate_exact_size(vec2(40., 46.), Sense::hover());
+                            brand_icon(ui, r.center() - vec2(0., 4.), 36.);
+                        } else {
+                            brand(ui);
+                        }
+                        ui.spacing_mut().item_spacing.y = 3.;
+                        for i in ORDER {
+                            let section = match i {
+                                HOME => Some("Play"),
+                                CARDS => Some("Library"),
+                                OVERLAY => Some("Setup"),
+                                _ => None,
+                            };
+                            if let Some(section) = section.filter(|_| !narrow) {
+                                ui.add_space(10.);
+                                ui.label(Text::new(format!("   {section}")).size(13.).color(MUTED));
+                            }
+                            if nav(ui, i, MENU[i], i == page) {
+                                self.page = i;
+                            }
+                        }
+                    });
+            });
+    }
+    fn tracker_card(
+        &mut self,
+        ui: &mut Panel,
+        status: &str,
+        action: Option<&'static str>,
+        narrow: bool,
+    ) {
+        let color = match status {
+            "Tracking" => AQUA,
+            "Tracker error" => ROSE,
+            _ => MUTED,
+        };
+        ui.add_space(8.);
+        if narrow {
+            let glyph = match action {
+                Some("Hide overlay") => "Ⅱ",
+                Some(_) => "▶",
+                None => "●",
+            };
+            if ui
+                .add_enabled(
+                    action.is_some(),
+                    egui::Button::new(Text::new(glyph).size(17.).color(color))
+                        .fill(LIFT)
+                        .min_size(vec2(40., 34.)),
+                )
+                .on_hover_text(action.map_or(status.to_owned(), |a| format!("{status} · {a}")))
+                .clicked()
+            {
+                tray::control();
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(12., 18.), Sense::hover());
+            ui.painter().circle_filled(r.center(), 4., color);
+            let text = if status == "Sleeping" {
+                "Waiting for a game"
+            } else {
+                status
+            };
+            ui.label(Text::new(text).size(14.).color(CREAM))
+                .on_hover_text(&self.capture);
+        });
+        if let Some(action) = action {
+            let button = if action == "Hide overlay" {
+                egui::Button::new(action).fill(LIFT)
+            } else {
+                primary(action)
+            };
+            if ui.add_sized([ui.available_width(), 34.], button).clicked() {
+                tray::control();
+            }
+        }
+    }
+    fn toggle_search(&mut self) {
+        let shell = &mut self.shell;
+        shell.searching = !shell.searching;
+        shell.keys = false;
+        shell.query.clear();
+        shell.pick = 0;
+    }
+    pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
+            self.toggle_search();
+        }
+        let digits = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
+        for (key, page) in digits.into_iter().zip(ORDER) {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
+                self.page = page;
+                self.shell.searching = false;
+                self.shell.keys = false;
+            }
+        }
+        if ctx.input(|i| i.key_pressed(Key::F1)) {
+            self.shell.keys = !self.shell.keys;
+        }
+        if self.shell.open() || ctx.wants_keyboard_input() || ctx.memory(|m| m.any_popup_open()) {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(Key::Questionmark)) {
+            self.shell.keys = true;
+        }
+        if self.page == REPLAY {
+            self.replay_keys(ctx);
+        }
+    }
+    fn hits(&self) -> Vec<(u32, &'static str, String, Hit)> {
+        let q = self.shell.query.as_str();
+        let mut all = vec![];
+        let mut add = |kind, text: String, extra: &str, hit, bias: u32| {
+            let score = if q.trim().is_empty() {
+                Some(0)
+            } else {
+                find::rank(q, &text).or_else(|| find::rank(q, extra).map(|s| s + 3))
+            };
+            if let Some(s) = score {
+                all.push((s * 4 + bias, kind, text, hit));
+            }
+        };
+        for i in ORDER {
+            let extra = match i {
+                REPLAY => "match history games review",
+                8 => "combat fight odds board code",
+                BUILDS => "strategy guide pin composition",
+                OVERLAY => "settings size opacity layout hotkeys badges",
+                DATA => "import logs refresh update validation accuracy",
+                9 => "partner connect host join",
+                _ => "",
+            };
+            add("Page", MENU[i].into(), extra, Hit::Page(i), 0);
+        }
+        if let Some(action) = tracker_action(&tray::status()) {
+            add(
+                "Action",
+                action.into(),
+                "overlay tracker pause resume",
+                Hit::Overlay,
+                0,
+            );
+        }
+        for (text, extra, hit) in [
+            ("Import logs", "history games power.log", Hit::Job("import")),
+            (
+                "Refresh card data",
+                "download patch update",
+                Hit::Job("refresh"),
+            ),
+            ("Keyboard shortcuts", "keys help hotkeys", Hit::Keys),
+        ] {
+            add("Action", text.into(), extra, hit, 1);
+        }
+        for (i, b) in self.cat.builds.iter().enumerate() {
+            add("Build", b.name.clone(), &b.tribe, Hit::Build(i), 1);
+        }
+        for (i, (name, _)) in self.records.iter().enumerate() {
+            add("Match", name.clone(), "", Hit::Match(i), 3);
+        }
+        // Too many to list before anything is typed.
+        if !q.trim().is_empty() {
+            for d in self.cat.cards.values().filter(|d| {
+                (d.is_pool_minion || d.is_pool_spell || d.card_type == "HERO")
+                    && d.normal_db.is_none()
+            }) {
+                add("Card", d.name.clone(), "", Hit::Card(d.card_id.clone()), 2);
+            }
+        }
+        all.sort_by(|a, b| {
+            let order = a.0.cmp(&b.0);
+            if q.trim().is_empty() {
+                order
+            } else {
+                order.then_with(|| a.2.len().cmp(&b.2.len()).then_with(|| a.2.cmp(&b.2)))
+            }
+        });
+        all.truncate(40);
+        all
+    }
+    /// Quick search and the shortcut list. Both close with Esc or a click outside.
+    pub(super) fn windows(&mut self, ctx: &egui::Context) {
+        if self.shell.keys {
+            let modal = egui::Modal::new(egui::Id::new("shortcuts"))
+                .frame(window_frame())
+                .show(ctx, |ui| {
+                    ui.set_width(430.);
+                    heading(ui, "Keyboard shortcuts");
+                    for (group, keys) in KEYS {
+                        ui.add_space(8.);
+                        tag(ui, group);
+                        for (name, what) in keys {
+                            ui.horizontal(|ui| {
+                                ui.allocate_ui_with_layout(
+                                    vec2(140., 24.),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.set_min_width(140.);
+                                        key(ui, name);
+                                    },
+                                );
+                                ui.label(*what);
+                            });
+                        }
+                    }
+                });
+            if modal.should_close() {
+                self.shell.keys = false;
+            }
+        }
+        if !self.shell.searching {
+            return;
+        }
+        let hits = self.hits();
+        let (down, up, enter) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                i.key_pressed(Key::Enter),
+            )
+        });
+        let last = hits.len().saturating_sub(1);
+        let mut pick = self.shell.pick.min(last);
+        if down {
+            pick = if pick == last { 0 } else { pick + 1 };
+        }
+        if up {
+            pick = if pick == 0 { last } else { pick - 1 };
+        }
+        let mut chosen = enter.then_some(pick);
+        let modal = egui::Modal::new(egui::Id::new("quick search"))
+            .frame(window_frame())
+            .show(ctx, |ui| {
+                ui.set_width(560_f32.min(ui.ctx().screen_rect().width() - 80.));
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut self.shell.query)
+                        .hint_text("Card, build, match or page")
+                        .font(FontId::proportional(20.))
+                        .margin(egui::Margin::symmetric(12, 10))
+                        .desired_width(f32::INFINITY),
+                );
+                field.request_focus();
+                if field.changed() {
+                    pick = 0;
+                }
+                ui.add_space(4.);
+                egui::ScrollArea::vertical()
+                    .max_height(400.)
+                    .min_scrolled_height(400.)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.;
+                        if hits.is_empty() {
+                            ui.add_space(12.);
+                            ui.label(Text::new("Nothing matches").color(MUTED));
+                        }
+                        for (i, (_, kind, text, hit)) in hits.iter().enumerate() {
+                            let (r, res) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 36.),
+                                Sense::click(),
+                            );
+                            if (down || up) && i == pick {
+                                ui.scroll_to_rect(r, None);
+                            }
+                            // The pointer takes over only while it moves.
+                            if res.hovered() && ui.input(|i| i.pointer.is_moving()) {
+                                pick = i;
+                            }
+                            let p = ui.painter();
+                            if i == pick {
+                                p.rect_filled(r, 7., LIFT);
+                            }
+                            p.text(
+                                pos2(r.left() + 12., r.center().y),
+                                Align2::LEFT_CENTER,
+                                fit(ui, text, FontId::proportional(16.), r.width() - 100.),
+                                FontId::proportional(16.),
+                                CREAM,
+                            );
+                            p.text(
+                                pos2(r.right() - 12., r.center().y),
+                                Align2::RIGHT_CENTER,
+                                kind,
+                                FontId::proportional(13.5),
+                                MUTED,
+                            );
+                            if let Hit::Card(id) = hit {
+                                inspect(&res, id);
+                            }
+                            if res
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                chosen = Some(i);
+                            }
+                        }
+                    });
+            });
+        self.shell.pick = pick;
+        let close = modal.should_close();
+        if let Some((.., hit)) = chosen.and_then(|i| hits.get(i)) {
+            let hit = hit.clone();
+            self.shell.searching = false;
+            self.go(hit);
+        } else if close {
+            self.shell.searching = false;
+        }
+    }
+    fn go(&mut self, hit: Hit) {
+        match hit {
+            Hit::Page(i) => self.page = i,
+            Hit::Card(id) => {
+                self.page = CARDS;
+                self.category = 0;
+                self.tier = 0;
+                self.tribe.clear();
+                self.card = 0;
+                self.search = self
+                    .cat
+                    .cards
+                    .get(&id)
+                    .map_or_else(String::new, |d| d.name.clone());
+            }
+            Hit::Build(i) => {
+                self.page = BUILDS;
+                self.build_filter.clear();
+                self.build = i;
+                self.shell.reveal = true;
+            }
+            Hit::Match(i) => self.open_step(i, 0),
+            Hit::Job(cmd) => self.job(cmd),
+            Hit::Overlay => tray::control(),
+            Hit::Keys => self.shell.keys = true,
+        }
+    }
+    /// Short messages in the corner. They never move the page.
+    pub(super) fn toasts(&mut self, ctx: &egui::Context) {
+        let status = std::mem::take(&mut self.status);
+        if !status.trim().is_empty() {
+            let wait = Duration::from_millis(4500 + 45 * status.len().min(300) as u64);
+            self.shell.toasts.retain(|t| t.text != status);
+            self.shell.toasts.push(Toast {
+                text: status,
+                until: Instant::now() + wait,
+            });
+        }
+        self.shell.toasts.retain(|t| t.until > Instant::now());
+        let busy = self.task.as_ref().map(|(name, _)| job_name(name));
+        if busy.is_none() && self.shell.toasts.is_empty() {
+            return;
+        }
+        egui::Area::new(egui::Id::new("messages"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::RIGHT_BOTTOM, vec2(-20., -20.))
+            .show(ctx, |ui| {
+                ui.set_max_width(380.);
+                if let Some(text) = busy {
+                    window_frame().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(16.).color(AQUA));
+                            ui.label(text);
+                        });
+                    });
+                }
+                let mut gone = None;
+                for (i, t) in self.shell.toasts.iter().enumerate() {
+                    let shown = window_frame().show(ui, |ui| {
+                        // Reports can run to many lines.
+                        let mut lines = t.text.lines().take(7).collect::<Vec<_>>().join("\n");
+                        if t.text.lines().count() > 7 {
+                            lines += "\n…";
+                        }
+                        ui.label(lines);
+                    });
+                    if shown
+                        .response
+                        .interact(Sense::click())
+                        .on_hover_text("Select to dismiss")
+                        .clicked()
+                    {
+                        gone = Some(i);
+                    }
+                }
+                if let Some(i) = gone {
+                    self.shell.toasts.remove(i);
+                }
+            });
+    }
+}
+fn window_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(SURFACE)
+        .stroke(egui::Stroke::new(1.0_f32, EDGE_LINE))
+        .corner_radius(12)
+        .inner_margin(16)
+        .shadow(egui::Shadow {
+            offset: [0, 8],
+            blur: 28,
+            spread: 0,
+            color: Color::from_black_alpha(150),
+        })
+}

@@ -59,19 +59,59 @@ mod runs;
 #[path = "scout.rs"]
 mod scout;
 use hud::*;
-const BG: u32 = 0x201412;
-const BAR: u32 = 0x372421;
-const LIGHT: u32 = 0xfff8f9;
-const DIM: u32 = 0xe4cbcb;
-const GOLD: u32 = 0x82ceff;
-const MINT: u32 = 0xbdec66;
-const RED: u32 = 0x9f87ff;
-const EDGE: u32 = 0x553939;
+// Colours are 0xBBGGRR and match the Control Centre.
+/// Keep a picture's own transparency instead of blending it.
+const CLEAR: u32 = u32::MAX;
+const BG: u32 = 0x1e1113;
+const BAR: u32 = 0x2e1b1f;
+const LIGHT: u32 = 0xfcf2f6;
+const DIM: u32 = 0xcfb0b8;
+const GOLD: u32 = 0x6dc9ff;
+const MINT: u32 = 0xbee164;
+const RED: u32 = 0x9585ff;
+const EDGE: u32 = 0x493036;
+/// Width of the advisor panel in design units.
+const ADVISOR_WIDTH: i32 = 378;
+// Panels are designed for a 1080p game. One design unit covers this many pixels.
+static UNIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+static OPACITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(248);
+fn unit() -> f64 {
+    UNIT.load(std::sync::atomic::Ordering::Relaxed) as f64 / 100.
+}
+fn set_unit(percent: i32) {
+    UNIT.store(percent.max(1) as u32, std::sync::atomic::Ordering::Relaxed);
+}
+/// Follow the game's height, then apply the player's own size preference.
+fn unit_for(height: i32, size: i32) -> i32 {
+    let fit = (height as f64 / 10.8).clamp(85., 250.);
+    (fit * size.clamp(60, 160) as f64 / 100.).round() as i32
+}
+fn px(v: i32) -> i32 {
+    (v as f64 * unit()).round() as i32
+}
+fn design(v: i32) -> i32 {
+    (v as f64 / unit()).round() as i32
+}
+/// Screen pixels to design units.
+fn design_rect(r: &RECT) -> RECT {
+    RECT {
+        left: design(r.left),
+        top: design(r.top),
+        right: design(r.right),
+        bottom: design(r.bottom),
+    }
+}
 struct Surface {
     dc: HDC,
     bmp: HBITMAP,
-    marker_bits: Option<(*mut u32, usize)>,
+    /// Top-down 32-bit pixels and their stride. Shapes and artwork write here.
+    bits: *mut u32,
+    stride: usize,
+    rows: usize,
+    /// Markers carry their own alpha. Panels get theirs when shown.
+    marker: bool,
     old: HGDIOBJ,
+    /// Design units.
     width: i32,
     art_bounds: std::cell::RefCell<Vec<(RECT, u32)>>,
 }
@@ -84,24 +124,60 @@ impl Drop for Surface {
         }
     }
 }
+/// GDI colour to the bitmap's byte order.
+fn rgb(c: u32) -> u32 {
+    (c & 0xff) << 16 | c & 0xff00 | c >> 16 & 0xff
+}
+/// How much of a pixel lies inside a rounded rectangle.
+fn cover(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    let dx = (r - x).max(x - (w - r)).max(0.);
+    let dy = (r - y).max(y - (h - r)).max(0.);
+    if dx == 0. || dy == 0. {
+        return 1.;
+    }
+    (r - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0., 1.)
+}
 impl Surface {
-    unsafe fn new(w: i32, h: i32) -> Self {
-        let screen = GetDC(null_mut());
-        let dc = CreateCompatibleDC(screen);
-        let bmp = CreateCompatibleBitmap(screen, w, h);
-        ReleaseDC(null_mut(), screen);
+    unsafe fn canvas(w: i32, h: i32, zoom: f64) -> Self {
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        let header = &mut info.bmiHeader;
+        header.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        header.biWidth = (w as f64 * zoom).ceil() as i32 + 2;
+        header.biHeight = -((h as f64 * zoom).ceil() as i32 + 2);
+        header.biPlanes = 1;
+        header.biBitCount = 32;
+        let dc = CreateCompatibleDC(null_mut());
+        let mut bits = null_mut();
+        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        assert!(!bmp.is_null() && !bits.is_null());
         let old = SelectObject(dc, bmp);
         SetBkMode(dc, TRANSPARENT as i32);
-        let s = Self {
+        // Text and lines are drawn at the final size, so they stay sharp.
+        SetMapMode(dc, MM_ANISOTROPIC);
+        SetWindowExtEx(dc, 1000, 1000, null_mut());
+        let ext = (zoom * 1000.).round() as i32;
+        SetViewportExtEx(dc, ext, ext, null_mut());
+        Self {
             dc,
             bmp,
-            marker_bits: None,
+            bits: bits.cast(),
+            stride: info.bmiHeader.biWidth as usize,
+            rows: -info.bmiHeader.biHeight as usize,
+            marker: false,
             old,
             width: w,
             art_bounds: Default::default(),
-        };
-        s.fill(0, 0, w, h, BG);
+        }
+    }
+    unsafe fn new(w: i32, h: i32) -> Self {
+        let s = Self::canvas(w, h, unit());
+        s.pixels().fill(rgb(BG));
         s
+    }
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn pixels(&self) -> &mut [u32] {
+        GdiFlush();
+        std::slice::from_raw_parts_mut(self.bits, self.stride * self.rows)
     }
     unsafe fn fill(&self, x: i32, y: i32, w: i32, h: i32, color: u32) {
         let brush = CreateSolidBrush(color);
@@ -175,7 +251,8 @@ impl Surface {
         };
         SetTextColor(self.dc, color);
         let s = wide(text);
-        let flags = style | DT_NOPREFIX;
+        // Fractional scales can round a measured box below the last descender.
+        let flags = style | DT_NOPREFIX | DT_NOCLIP;
         DrawTextW(self.dc, s.as_ptr(), -1, &mut r, flags | DT_CALCRECT);
         if style & DT_CALCRECT != 0 {
             SelectObject(self.dc, old);
@@ -201,37 +278,33 @@ impl Surface {
         let Some(im) = images.read_on(key, size, height, bg) else {
             return false;
         };
-        let mut info: BITMAPINFO = std::mem::zeroed();
-        let h = &mut info.bmiHeader;
-        h.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-        h.biWidth = im.width() as i32;
-        h.biHeight = -(im.height() as i32);
-        h.biPlanes = 1;
-        h.biBitCount = 32;
+        let k = unit();
+        let (w, h) = (im.width() as usize, im.height() as usize);
         self.art_bounds.borrow_mut().push((
             RECT {
                 left: x,
                 top: y,
                 right: x + size,
-                bottom: y - h.biHeight,
+                bottom: y + (h as f64 / k).ceil() as i32,
             },
             bg,
         ));
-        StretchDIBits(
-            self.dc,
-            x + (size - h.biWidth) / 2,
-            y,
-            h.biWidth,
-            -h.biHeight,
-            0,
-            0,
-            h.biWidth,
-            -h.biHeight,
-            im.as_ptr().cast(),
-            &info,
-            DIB_RGB_COLORS,
-            SRCCOPY,
-        );
+        let left = px(x) + (px(size) - w as i32) / 2;
+        let top = px(y);
+        let source = im.as_raw().as_chunks::<4>().0;
+        let pixels = self.pixels();
+        for (j, row) in source.chunks_exact(w).enumerate() {
+            let line = top + j as i32;
+            if line < 0 || line as usize >= self.rows {
+                continue;
+            }
+            for (i, p) in row.iter().enumerate() {
+                let column = left + i as i32;
+                if (0..self.stride as i32).contains(&column) {
+                    pixels[line as usize * self.stride + column as usize] = u32::from_le_bytes(*p);
+                }
+            }
+        }
         true
     }
 }
@@ -375,6 +448,7 @@ impl Images {
         if self.cache.len() > 220 {
             self.cache.clear();
         }
+        let (size, height) = (px(size).max(1), px(height).max(1));
         self.cache
             .entry((key.into(), size, height, bg))
             .or_insert_with(|| {
@@ -396,6 +470,10 @@ impl Images {
                     .to_rgba8();
                 for pix in buf.pixels_mut() {
                     let [r, g, b, a] = pix.0;
+                    if bg == CLEAR {
+                        pix.0 = [b, g, r, a];
+                        continue;
+                    }
                     let mix = |c: u8, bg: u8| {
                         ((c as u32 * a as u32 + bg as u32 * (255 - a as u32)) / 255) as u8
                     };
@@ -411,7 +489,7 @@ impl Images {
             .as_ref()
     }
 }
-struct Window(HWND, &'static str, std::cell::Cell<(i32, i32)>);
+struct Window(HWND, &'static str);
 impl Window {
     unsafe fn new(title: &'static str, pass: bool) -> Self {
         let ex = WS_EX_TOPMOST
@@ -434,24 +512,54 @@ impl Window {
             null(),
         );
         assert!(!hwnd.is_null(), "CreateWindow failed: {}", GetLastError());
-        Self(hwnd, title, std::cell::Cell::new((0, 0)))
+        Self(hwnd, title)
     }
     unsafe fn hide(&self) {
         ShowWindow(self.0, SW_HIDE);
     }
+    /// Soft outer corners. Headers join the panel below them.
+    unsafe fn shape(&self, s: &Surface, w: usize, h: usize, design_h: i32) {
+        let bottom = matches!(self.1, "Advice" | "Panel");
+        let top = self.1 == "BobAI Rust" || self.1 == "BobAI Tracker" && design_h > NAV;
+        let r = 13. * unit() as f32;
+        let pixels = s.pixels();
+        for y in 0..h {
+            let joined = bottom && (y as f32) < r || top && (y + 1) as f32 > h as f32 - r;
+            for (x, p) in pixels[y * s.stride..][..w].iter_mut().enumerate() {
+                let a = if joined {
+                    1.
+                } else {
+                    cover(x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32, r)
+                };
+                *p = if a == 1. {
+                    *p | 0xff000000
+                } else {
+                    let [b, g, r, _] = p.to_le_bytes();
+                    let m = |v: u8| (v as f32 * a) as u8;
+                    u32::from_le_bytes([m(b), m(g), m(r), (255. * a) as u8])
+                };
+            }
+        }
+    }
+    /// Position and height are in design units.
     unsafe fn show(&self, s: &Surface, x: i32, y: i32, h: i32) {
-        let pt = POINT { x, y };
-        let size = SIZE { cx: s.width, cy: h };
+        let pt = POINT { x: px(x), y: px(y) };
+        // Rounding both edges keeps stacked windows free of gaps.
+        let size = SIZE {
+            cx: (px(x + s.width) - pt.x).clamp(1, s.stride as i32),
+            cy: (px(y + h) - pt.y).clamp(1, s.rows as i32),
+        };
+        if !s.marker {
+            self.shape(s, size.cx as usize, size.cy as usize, h);
+        }
+        GdiFlush();
+        SetMapMode(s.dc, MM_TEXT);
         let src = POINT { x: 0, y: 0 };
         let blend = BLENDFUNCTION {
             BlendOp: 0,
             BlendFlags: 0,
-            SourceConstantAlpha: 248,
-            AlphaFormat: if s.marker_bits.is_some() {
-                AC_SRC_ALPHA as u8
-            } else {
-                0
-            },
+            SourceConstantAlpha: OPACITY.load(std::sync::atomic::Ordering::Relaxed),
+            AlphaFormat: AC_SRC_ALPHA as u8,
         };
         let ok = UpdateLayeredWindow(
             self.0,
@@ -468,71 +576,15 @@ impl Window {
             eprintln!("Layered window error {}", GetLastError());
             return;
         }
-        if s.marker_bits.is_none() && self.2.get() != (s.width, h) {
-            let r = 13;
-            let bottom = matches!(self.1, "Advice" | "Panel");
-            let top = self.1 == "BobAI Rust" || self.1 == "BobAI Tracker" && h > NAV;
-            let region = CreateRoundRectRgn(
-                0,
-                if bottom { -r } else { 0 },
-                s.width + 1,
-                h + 1 + if top { r } else { 0 },
-                r * 2,
-                r * 2,
-            );
-            if SetWindowRgn(self.0, region, 1) == 0 {
-                DeleteObject(region);
-            } else {
-                self.2.set((s.width, h));
-            }
-        }
         if let Some(folder) = env::var_os("BOBAI_PREVIEW_DIR") {
-            let mut title = [0u16; 64];
-            let n = GetWindowTextW(self.0, title.as_mut_ptr(), 64);
-            let name = String::from_utf16_lossy(&title[..n as usize]);
-            if matches!(
-                name.as_str(),
-                "Advice"
-                    | "Live build"
-                    | "Panel"
-                    | "Counters"
-                    | "BobAI Rust"
-                    | "BobAI Tracker"
-                    | "Card marker"
-                    | "Preview"
-                    | "Last board"
-            ) {
-                if let Some((bits, stride)) = s.marker_bits {
-                    let pixels = image::RgbaImage::from_fn(s.width as u32, h as u32, |x, y| {
-                        let [b, g, r, a] =
-                            (*bits.add(y as usize * stride + x as usize)).to_le_bytes();
-                        let straight = |v: u8| ((v as u16 * 255) / a.max(1) as u16).min(255) as u8;
-                        image::Rgba([straight(r), straight(g), straight(b), a])
-                    });
-                    pixels
-                        .save(PathBuf::from(folder).join(format!("{name}.png")))
-                        .expect("write marker");
-                } else {
-                    let clip = CreateRectRgn(0, 0, 0, 0);
-                    let clipped = GetWindowRgn(self.0, clip) != 0;
-                    let mut pixels = image::RgbaImage::new(s.width as u32, h as u32);
-                    for (i, j, p) in pixels.enumerate_pixels_mut() {
-                        if clipped
-                            && (i < 14 || i + 14 >= s.width as u32)
-                            && (j < 14 || j + 14 >= h as u32)
-                            && PtInRegion(clip, i as i32, j as i32) == 0
-                        {
-                            continue;
-                        }
-                        let c = GetPixel(s.dc, i as i32, j as i32);
-                        *p = image::Rgba([c as u8, (c >> 8) as u8, (c >> 16) as u8, 255]);
-                    }
-                    DeleteObject(clip);
-                    pixels
-                        .save(PathBuf::from(folder).join(format!("{name}.png")))
-                        .expect("write preview");
-                }
-            }
+            let pixels = s.pixels();
+            image::RgbaImage::from_fn(size.cx as u32, size.cy as u32, |x, y| {
+                let [b, g, r, a] = pixels[y as usize * s.stride + x as usize].to_le_bytes();
+                let straight = |v: u8| ((v as u16 * 255) / a.max(1) as u16).min(255) as u8;
+                image::Rgba([straight(r), straight(g), straight(b), a])
+            })
+            .save(PathBuf::from(folder).join(format!("{}.png", self.1)))
+            .expect("write preview");
         }
         ShowWindow(self.0, SW_SHOWNOACTIVATE);
     }
@@ -579,6 +631,12 @@ struct Settings {
     warp: [i32; 3],
     hotkeys: bool,
     hide_solo: Option<bool>,
+    /// Panel size on top of the automatic fit, in percent.
+    size: i32,
+    /// Panel opacity in percent.
+    opacity: i32,
+    /// Pixels per 100 design units when the positions were saved.
+    unit: i32,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -612,10 +670,53 @@ impl Default for Settings {
             warp: [500, 367, 150],
             hotkeys: true,
             hide_solo: None,
+            size: 100,
+            opacity: 95,
+            unit: 100,
         }
     }
 }
 impl Settings {
+    /// Set the drawing scale for a game window and keep saved panels beside the
+    /// edge they were nearest to. Takes screen pixels.
+    fn fit(&mut self, r: &RECT) {
+        let next = unit_for(r.bottom - r.top, self.size);
+        set_unit(next);
+        OPACITY.store(
+            (self.opacity.clamp(40, 100) * 255 / 100) as u8,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.place(r, next);
+    }
+    /// Move saved panels for a new drawing scale without applying it.
+    fn place(&mut self, r: &RECT, next: i32) {
+        let px = |v: i32| (v as f64 * next as f64 / 100.).round() as i32;
+        let old = std::mem::replace(&mut self.unit, next).max(1);
+        for (pos, w, left) in [
+            (&mut self.advisor, ADVISOR_WIDTH, false),
+            (&mut self.tracker, TRACKER_WIDTH, true),
+        ] {
+            let was = w * old / 100;
+            if old != next && pos[1] != -1 && pos[0] + was / 2 > (r.left + r.right) / 2 {
+                pos[0] += was - px(w);
+            }
+            if pos[1] == -1
+                || pos[0] < r.left - 5
+                || pos[0] + px(w) > r.right + 5
+                || pos[1] < r.top
+                || pos[1] > r.bottom - px(70)
+            {
+                *pos = [
+                    if left {
+                        r.left + px(16)
+                    } else {
+                        r.right - px(w + 16)
+                    },
+                    r.top + (r.bottom - r.top) / 6,
+                ]
+            }
+        }
+    }
     fn row(&self, zone: usize) -> [i32; 3] {
         self.rows.get(zone).copied().unwrap_or(self.warp)
     }
@@ -693,17 +794,11 @@ impl Scroll {
         }
         let w = surface.width;
         let crop = Surface::new(w, visible);
-        BitBlt(
-            crop.dc,
-            0,
-            0,
-            w,
-            visible,
-            surface.dc,
-            0,
-            self.offset,
-            SRCCOPY,
-        );
+        let skip = px(self.offset) as usize * surface.stride;
+        let source = &surface.pixels()[skip..];
+        let target = crop.pixels();
+        let n = source.len().min(target.len());
+        target[..n].copy_from_slice(&source[..n]);
         // Hide clipped artwork while scrolling. The row still has its hover preview.
         for &(rect, color) in surface.art_bounds.borrow().iter() {
             let top = rect.top - self.offset;
@@ -712,14 +807,15 @@ impl Scroll {
                 crop.fill(rect.left, top, rect.right - rect.left, bottom - top, color);
             }
         }
-        let thumb = (visible * visible / height).max(8);
-        crop.fill(w - 4, 0, 4, visible, EDGE);
-        crop.fill(
-            w - 4,
-            self.offset * (visible - thumb) / self.limit,
-            4,
+        let thumb = (visible * visible / height).max(24);
+        let track = visible - 16;
+        crop.round(
+            w - 6,
+            8 + self.offset * (track - thumb).max(0) / self.limit,
+            3,
             thumb,
-            MINT,
+            1,
+            0x8a6a74,
         );
         window.show(&crop, pos[0], pos[1], visible);
     }
@@ -825,23 +921,9 @@ impl Ui {
             win.hide()
         }
     }
+    /// Keep both panels on the game. Positions are saved in screen pixels.
     fn place(&mut self, r: &RECT) {
-        for (pos, w, left) in [
-            (&mut self.settings.advisor, 378, false),
-            (&mut self.settings.tracker, TRACKER_WIDTH, true),
-        ] {
-            if pos[1] == -1
-                || pos[0] < r.left - 5
-                || pos[0] + w > r.right + 5
-                || pos[1] < r.top
-                || pos[1] > r.bottom - 70
-            {
-                *pos = [
-                    if left { r.left + 16 } else { r.right - w - 16 },
-                    r.top + (r.bottom - r.top) / 6,
-                ]
-            }
-        }
+        self.settings.fit(r);
     }
 
     fn refresh_pin(&mut self, v: &View, cat: &Catalog) {
@@ -903,13 +985,20 @@ impl Ui {
         self.refresh_pin(v, cat);
         Ok(())
     }
-    unsafe fn paint(&mut self, v: &View, r: &RECT, game: bool) {
+    /// Takes the game window in screen pixels. Everything below uses design units.
+    unsafe fn paint(&mut self, v: &View, screen: &RECT, game: bool) {
         self.hits.clear();
         self.scout_hits.clear();
-        self.place(r);
+        self.place(screen);
+        if v.context.is_empty() {
+            self.guide = None;
+        } else if let Some(guide) = v.tabs[3].iter().find(|p| p.title == "Build guide") {
+            self.guide = Some(guide.clone());
+        }
+        let r = &design_rect(screen);
         let s = &self.settings;
-        let [x, y] = s.advisor;
-        let head = Surface::new(378, HEAD);
+        let [x, y] = s.advisor.map(design);
+        let head = Surface::new(ADVISOR_WIDTH, HEAD);
         head.advisor_header(v, s, self.align.is_some());
         self.right.show(&head, x, y, HEAD);
         // Attach resources to the draggable advisor, moving below the header
@@ -948,7 +1037,11 @@ impl Ui {
         let a = Surface::new(378, 2400);
         let mut py = 6;
         if !s.compact && !counters {
-            py += a.text(16, py, 346, 16, MINT, true, &v.context) + 7;
+            let mode = v
+                .context
+                .replacen("duos", "Duos", 1)
+                .replacen("solo", "Solo", 1);
+            py += a.text(16, py, 346, 14, DIM, true, &mode) + 7;
         }
         for fight in &v.prior_fights {
             py = a.fight_summary(py, fight);
@@ -1006,7 +1099,10 @@ impl Ui {
                         _ => {}
                     }
                 }
-                if let Some((label, msg)) = v.focus_hint() {
+                // The build panel underneath already shows the plan.
+                let planned = self.pin_guide.is_some() || self.guide.is_some();
+                if let Some((label, msg)) = v.focus_hint().filter(|(k, _)| k != "PLAN" || !planned)
+                {
                     py += 3;
                     let color = if matches!(label.as_str(), "RISK" | "CLEAVE") {
                         RED
@@ -1067,11 +1163,6 @@ impl Ui {
                 py = a.odds(py + 3, v, odds);
             }
         }
-        if v.context.is_empty() {
-            self.guide = None;
-        } else if let Some(guide) = v.tabs[3].iter().find(|p| p.title == "Build guide") {
-            self.guide = Some(guide.clone());
-        }
         let available = r.bottom - y - HEAD;
         let guide = Surface::new(378, 400);
         let (height, targets) = if let Some(page) = self.pin_guide.as_ref().or(self.guide.as_ref())
@@ -1121,7 +1212,7 @@ impl Ui {
             hit.top = (hit.top - self.advice_scroll.offset).max(y + HEAD);
             hit.bottom = (hit.bottom - self.advice_scroll.offset).min(y + HEAD + shown);
         }
-        let [x, y] = s.tracker;
+        let [x, y] = s.tracker.map(design);
         if s.enabled {
             let header = Surface::new(
                 TRACKER_WIDTH,
@@ -1191,7 +1282,6 @@ impl Ui {
                         if let Some(end) = panel.special_row(yy, &item.display) {
                             yy = end;
                         } else if let Some((n, _)) = item.progress {
-                            panel.wash(yy, 28, 0x402c2b, BG);
                             panel.text(
                                 16,
                                 yy + 4,
@@ -1200,19 +1290,19 @@ impl Ui {
                                 MINT,
                                 true,
                                 if n == 0 {
-                                    "POSSIBLE BUILD"
+                                    "Possible build"
                                 } else {
-                                    "ON YOUR BOARD"
+                                    "On your board"
                                 },
                             );
                             yy += 28;
                             yy += panel.text(16, yy, 320, 21, LIGHT, true, &item.name) + 4;
                             let (reason, tactic) =
                                 item.detail.split_once('\n').unwrap_or((&item.detail, ""));
-                            yy += panel.text(16, yy, 320, 17, HUD_LILAC, true, reason) + 6;
+                            yy += panel.text(16, yy, 320, 16, LIGHT, true, reason) + 6;
                             yy += panel.text(16, yy, 320, 16, DIM, false, tactic) + 6;
                             if page.rows.iter().any(|r| r.target.is_some()) {
-                                panel.text(16, yy, 320, 14, GOLD, true, "FULL BUILD");
+                                panel.text(16, yy, 320, 14, DIM, true, "Full build");
                                 yy += 23;
                             }
                         } else {
@@ -1250,13 +1340,19 @@ impl Ui {
                             let detail = if let Some((tier, key, loc, _)) = &item.target {
                                 let role = if *key { "★ Key card" } else { "Support" };
                                 let mut text = if *tier > 0 {
-                                    format!("T{tier}   ·   {role}")
+                                    format!("T{tier} · {role}")
                                 } else {
                                     role.into()
                                 };
                                 let suffix = if loc.is_empty() { &locations } else { loc };
                                 if !suffix.is_empty() {
-                                    text += &format!("   ·   {suffix}");
+                                    text += &format!(
+                                        " · {}",
+                                        suffix
+                                            .replace("Upgrade 1 more tier", "Tier +1")
+                                            .replace("Upgrade 2 more tiers", "Tier +2")
+                                            .replace("In your tier range", "Available now")
+                                    );
                                 }
                                 text
                             } else {
@@ -1296,7 +1392,7 @@ impl Ui {
                                     278,
                                     text_y,
                                     56,
-                                    if stat.ends_with('g') { GOLD } else { HUD_LILAC },
+                                    if stat.ends_with('g') { GOLD } else { LIGHT },
                                     stat,
                                 );
                             }
@@ -1510,7 +1606,12 @@ impl Ui {
             w.hide()
         }
     }
-    unsafe fn tooltip(&mut self, r: &RECT, pt: POINT, cat: &Catalog, v: &View) {
+    unsafe fn tooltip(&mut self, screen: &RECT, pt: POINT, cat: &Catalog, v: &View) {
+        let r = &design_rect(screen);
+        let pt = POINT {
+            x: design(pt.x),
+            y: design(pt.y),
+        };
         let in_board = self.scout_area.filter(|(area, _)| PtInRect(area, pt) != 0);
         let active = self
             .scout_hits
@@ -1622,7 +1723,7 @@ impl Ui {
                     if ih > 60
                         && let Some(im) = self.images.read(&d.card_id, width, ih)
                     {
-                        let actual = im.height() as i32;
+                        let actual = design(im.height() as i32);
                         canvas.art(&mut self.images, &d.card_id, x, y, width, ih);
                         y += actual + 4;
                     }
@@ -1694,6 +1795,7 @@ impl Ui {
             ("Now and later", &mut s.outlook),
             ("Hotkeys · Ctrl+Shift+B, F, ← →", &mut s.hotkeys),
         ];
+        const SIZES: [i32; 6] = [80, 90, 100, 115, 130, 150];
         let mut items: Vec<_> = flags
             .iter()
             .map(|(name, on)| format!("{}  {name}", if **on { "✓" } else { "  " }))
@@ -1706,9 +1808,10 @@ impl Ui {
                     "Align badges…"
                 },
                 "Partner build…",
+                "Panel size…",
                 "Reset layout",
+                "Control Centre",
                 "Exit BobAI",
-                "Control centre",
             ]
             .map(String::from),
         );
@@ -1739,13 +1842,23 @@ impl Ui {
                 }
             }
             _ if extra == 3 => {
+                let i = menu(
+                    win,
+                    pt,
+                    &SIZES.map(|n| format!("{}  {n}%", if n == s.size { "✓" } else { "  " })),
+                );
+                if let Some(&n) = i.checked_sub(1).and_then(|i| SIZES.get(i)) {
+                    s.size = n;
+                }
+            }
+            _ if extra == 4 => {
                 *s = Settings::default();
                 self.align = None
             }
-            _ if extra == 4 => PostQuitMessage(0),
             _ if extra == 5 => {
                 let _ = launch("centre");
             }
+            _ if extra == 6 => PostQuitMessage(0),
             _ => {}
         }
     }
@@ -2031,6 +2144,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                 }
                 if msg.message == WM_HOTKEY {
                     match msg.wParam {
+                        Hotkeys::HIDE if supervised => tray::control(),
                         Hotkeys::HIDE => hidden = !hidden,
                         Hotkeys::FOCUS => {
                             ui.settings.focus = !ui.settings.focus;
@@ -2043,8 +2157,11 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                     continue;
                 }
                 let left = msg.hwnd == ui.left.0;
-                let x = (msg.lParam as i16) as i32;
-                let y = ((msg.lParam >> 16) as i16) as i32;
+                let grip = [
+                    (msg.lParam as i16) as i32,
+                    ((msg.lParam >> 16) as i16) as i32,
+                ];
+                let [x, y] = grip.map(design);
                 let n = v.tabs[ui.tab].len().max(1);
                 if left || msg.hwnd == ui.right.0 {
                     match msg.message {
@@ -2097,7 +2214,12 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                                 }
                                 ui.settings.folded = false
                             } else if !left && x >= 340 {
-                                break 'app;
+                                // Hiding keeps the recording. Exit is in the menu.
+                                if supervised {
+                                    tray::control();
+                                } else {
+                                    hidden = true;
+                                }
                             } else if !left && x >= 300 {
                                 ui.settings.compact = !ui.settings.compact
                             } else if !left && x >= 205 && ui.align.is_none() {
@@ -2105,7 +2227,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                                 ui.settings.compact = false;
                             } else {
                                 SetCapture(msg.hwnd);
-                                drag = Some((left, x, y))
+                                drag = Some((left, grip[0], grip[1]))
                             }
                             ui.settings.save(&cfg);
                             dirty = true
@@ -2265,7 +2387,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             }
             let game = FindWindowW(null(), wide("Hearthstone").as_ptr());
             let front = !game.is_null() && GetForegroundWindow() == game;
-            hotkeys.set(front && ui.settings.hotkeys && !paused);
+            hotkeys.set(front && ui.settings.hotkeys);
             let show = !paused
                 && !hidden
                 && if game.is_null() {

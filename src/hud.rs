@@ -3,21 +3,49 @@ use super::*;
 pub(super) const HEAD: i32 = 42;
 pub(super) const NAV: i32 = 40;
 pub(super) const TRACK_HEAD: i32 = 80;
-pub(super) const HUD_LILAC: u32 = 0xffbcce;
-pub(super) const HUD_SKY: u32 = 0xffce8d;
-pub(super) const TILE: u32 = 0x33251f;
-const VIOLET: u32 = 0x57362f;
-pub(super) const TEAL: u32 = 0x393422;
-const AMBER: u32 = 0x223445;
-const BERRY: u32 = 0x35213e;
+pub(super) const HUD_LILAC: u32 = 0xffb0c8;
+pub(super) const HUD_SKY: u32 = 0xffc979;
+pub(super) const TILE: u32 = 0x37222a;
+/// Raised above a tile: buttons and the active tab.
+pub(super) const RAISED: u32 = 0x57383f;
+const VIOLET: u32 = 0x532f38;
+pub(super) const TEAL: u32 = 0x3b3a20;
+const AMBER: u32 = 0x27343f;
+const BERRY: u32 = 0x36233f;
+const NAVY: u32 = 0x4a3222;
 pub(super) fn tint(color: u32) -> u32 {
     match color {
         MINT => TEAL,
         GOLD => AMBER,
         RED => BERRY,
         HUD_LILAC => VIOLET,
-        _ => BAR,
+        HUD_SKY => NAVY,
+        _ => RAISED,
     }
+}
+/// Tribe names arrive in capitals from the card data.
+pub(super) fn calm(text: &str) -> String {
+    text.split_inclusive(|c: char| !c.is_alphabetic())
+        .map(|word| {
+            let letters = word.trim_end_matches(|c: char| !c.is_alphabetic());
+            if letters == "MECHANICAL" {
+                return word.replace("MECHANICAL", "Mech");
+            }
+            if letters.len() < 4 || letters.chars().any(|c| !c.is_ascii_uppercase()) {
+                return word.to_owned();
+            }
+            word[..1].to_owned() + &word[1..].to_ascii_lowercase()
+        })
+        .collect()
+}
+/// The imperative in front of a recommended card, such as Buy or Play.
+fn verb(text: &str) -> Option<(&str, &str)> {
+    let (word, rest) = text.split_once(' ')?;
+    matches!(
+        word,
+        "Buy" | "Play" | "Sell" | "Pass" | "Pick" | "Activate" | "Use" | "Consider"
+    )
+    .then_some((word, rest))
 }
 
 impl Surface {
@@ -25,6 +53,9 @@ impl Surface {
         self.round(8, y, 336, h, 12, if live { TEAL } else { TILE });
     }
     pub(super) unsafe fn round(&self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u32) {
+        if !self.marker {
+            return self.smooth(x, y, w, h, r, c);
+        }
         let brush = CreateSolidBrush(c);
         let old = SelectObject(self.dc, brush);
         let pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
@@ -32,6 +63,29 @@ impl Surface {
         SelectObject(self.dc, pen);
         SelectObject(self.dc, old);
         DeleteObject(brush);
+    }
+    /// Rounded rectangle with soft corners, drawn at screen resolution.
+    unsafe fn smooth(&self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u32) {
+        let k = unit() as f32;
+        let (left, top, right, bottom) = (px(x), px(y), px(x + w), px(y + h));
+        let (fw, fh) = ((right - left) as f32, (bottom - top) as f32);
+        let r = (r as f32 * k).min(fw / 2.).min(fh / 2.);
+        let color = rgb(c);
+        let pixels = self.pixels();
+        for j in top.max(0)..bottom.min(self.rows as i32) {
+            for i in left.max(0)..right.min(self.stride as i32) {
+                let p = &mut pixels[j as usize * self.stride + i as usize];
+                let a = cover((i - left) as f32 + 0.5, (j - top) as f32 + 0.5, fw, fh, r);
+                if a >= 1. {
+                    *p = color;
+                } else if a > 0. {
+                    let (old, new) = (p.to_le_bytes(), color.to_le_bytes());
+                    *p = u32::from_le_bytes(std::array::from_fn(|n| {
+                        (old[n] as f32 * (1. - a) + new[n] as f32 * a) as u8
+                    }));
+                }
+            }
+        }
     }
     pub(super) unsafe fn wash(&self, y: i32, h: i32, left: u32, right: u32) {
         for i in 0..64 {
@@ -62,8 +116,8 @@ impl Surface {
         self.center(x + 2, y + 2, w - 4, 15, color, t);
     }
     pub(super) unsafe fn advisor_header(&self, v: &View, s: &Settings, align: bool) {
-        self.wash(0, HEAD, 0x492b29, BAR);
-        self.fill(0, HEAD - 1, 378, 1, EDGE);
+        self.fill(0, 0, ADVISOR_WIDTH, HEAD, BAR);
+        self.fill(0, HEAD - 1, ADVISOR_WIDTH, 1, EDGE);
         if align {
             self.text(
                 12,
@@ -75,47 +129,43 @@ impl Surface {
                 "Align   ·   Scroll to move   ·   Right-click to exit",
             );
         } else {
+            let size = px(26);
+            let saved = SaveDC(self.dc);
+            SetMapMode(self.dc, MM_TEXT);
             DrawIconEx(
                 self.dc,
-                7,
-                5,
-                app_icon(32),
-                32,
-                32,
+                px(10),
+                px(8),
+                app_icon(size),
+                size,
+                size,
                 0,
                 null_mut(),
                 DI_NORMAL,
             );
-            self.text(44, 7, 74, 20, LIGHT, true, "BobAI");
-            self.text(
-                118,
-                11,
-                84,
-                14,
-                if v.in_combat { GOLD } else { MINT },
-                true,
-                if v.in_combat {
-                    "COMBAT"
-                } else if v.picking {
-                    "CHOOSE"
-                } else if v.plan.is_empty() {
-                    "READY"
-                } else {
-                    "RECRUIT"
-                },
-            );
-            self.round(207, 6, 86, 30, 9, VIOLET);
+            RestoreDC(self.dc, saved);
+            let (title, color) = if v.in_combat {
+                ("Combat", GOLD)
+            } else if v.picking {
+                ("Choose", MINT)
+            } else if v.plan.is_empty() {
+                ("BobAI", LIGHT)
+            } else {
+                ("Your move", LIGHT)
+            };
+            self.line(45, 9, 156, 18, color, title);
+            self.round(207, 7, 86, 28, 8, RAISED);
             self.center(
                 207,
-                10,
+                11,
                 86,
-                16,
-                HUD_LILAC,
+                14,
+                LIGHT,
                 if s.focus { "Details" } else { "Focus" },
             );
         }
-        self.center(300, 5, 40, 22, DIM, if s.compact { "+" } else { "−" });
-        self.center(340, 5, 36, 22, DIM, "×");
+        self.center(300, 5, 40, 21, DIM, if s.compact { "+" } else { "−" });
+        self.center(340, 5, 34, 21, DIM, "×");
     }
     pub(super) unsafe fn tracker_header(
         &self,
@@ -125,19 +175,20 @@ impl Surface {
         folded: bool,
         pin: Option<bool>,
     ) {
-        self.wash(0, NAV, 0x462b29, BAR);
+        self.fill(0, 0, TRACKER_WIDTH, NAV, BAR);
         self.center(0, 9, 22, 16, DIM, "⠿");
         for (i, name) in TABS.iter().enumerate() {
             let x = 22 + i as i32 * TAB_WIDTH;
             if i == tab {
-                self.round(x, 5, TAB_WIDTH, 30, 9, GOLD);
+                self.round(x, 5, TAB_WIDTH, 30, 8, RAISED);
+                self.round(x + 14, 32, TAB_WIDTH - 28, 3, 1, GOLD);
             }
             self.center(
                 x,
-                10,
+                9,
                 TAB_WIDTH,
                 14,
-                if i == tab { BG } else { LIGHT },
+                if i == tab { LIGHT } else { DIM },
                 name,
             );
         }
@@ -151,31 +202,31 @@ impl Surface {
         if let Some(active) = pin {
             self.pill(
                 173,
-                NAV + 5,
+                NAV + 7,
                 66,
                 if active { MINT } else { GOLD },
                 if active { "Unpin" } else { "Pin" },
             );
         }
         if pages.len() > 1 {
-            self.center(0, NAV, 32, 26, HUD_LILAC, "‹");
-            self.center(320, NAV, 32, 26, HUD_LILAC, "›");
-            self.pill(244, NAV + 5, 76, HUD_LILAC, "Browse ▾");
+            self.center(0, NAV, 32, 26, DIM, "‹");
+            self.center(320, NAV, 32, 26, DIM, "›");
+            self.pill(244, NAV + 7, 76, LIGHT, "Browse ▾");
         }
-        let title = pages.get(index).map_or(TABS[tab], |p| &p.title);
+        let title = &calm(pages.get(index).map_or(TABS[tab], |p| &p.title));
         if pin.is_some() {
-            let size = if self.text(400, 0, 137, 16, GOLD, true, title) <= 22 {
+            let size = if self.text(400, 0, 137, 16, LIGHT, true, title) <= 22 {
                 16
             } else {
                 14
             };
-            let h = self.text(400, 0, 137, size, GOLD, true, title);
+            let h = self.text(400, 0, 137, size, LIGHT, true, title);
             self.text(
                 32,
                 NAV + ((TRACK_HEAD - NAV - h) / 2).max(0),
                 137,
                 size,
-                GOLD,
+                LIGHT,
                 true,
                 title,
             );
@@ -185,7 +236,7 @@ impl Surface {
                 NAV + 7,
                 if pages.len() > 1 { 209 } else { 292 },
                 18,
-                GOLD,
+                LIGHT,
                 true,
                 title,
                 DT_SINGLELINE | DT_END_ELLIPSIS,
@@ -215,12 +266,22 @@ impl Surface {
                 + 3;
         }
         let first = &v.plan[0];
-        let pic = s.images && self.art(images, &v.advice.art, 9, top, 55, 78);
-        let x = if pic { 71 } else { 12 };
-        let mut y = top + 2;
-        let mut detail = v.advice.detail.as_str();
+        let pic = s.images && self.art(images, &v.advice.art, 10, top + 2, 62, 88);
+        let x = if pic { 82 } else { 16 };
+        let width = 362 - x;
+        let (action, name) = verb(&v.advice.name).unwrap_or(("", &v.advice.name));
+        let mut y = top + 3;
         let mut dx = x;
+        // The one loud element on the panel is what to do next.
+        if !action.is_empty() {
+            let w = self.width_of(action, 16) + 22;
+            self.round(x, y, w, 26, 8, MINT);
+            self.center(x, y + 2, w, 16, BG, action);
+            dx += w + 9;
+        }
         // Separate only explicit slot and cost fields. Preserve free-form reasons.
+        let mut detail = v.advice.detail.as_str();
+        let mut facts = vec![];
         for _ in 0..3 {
             let (part, rest) = detail.split_once('·').unwrap_or((detail, ""));
             let part = part.trim();
@@ -236,126 +297,139 @@ impl Surface {
             if !slot && !gold && !stats {
                 break;
             }
-            let label = if gold {
-                format!("{} gold", part.trim_end_matches('g'))
-            } else {
-                part.to_owned()
-            };
-            let w = 16 + label.len() as i32 * 9;
-            if dx + w > 365 {
-                break;
-            }
-            self.pill(
-                dx,
-                y,
-                w,
+            facts.push((
                 if gold {
-                    GOLD
-                } else if slot {
-                    HUD_LILAC
+                    format!("{} gold", part.trim_end_matches('g'))
                 } else {
-                    HUD_SKY
+                    part.to_owned()
                 },
-                &label,
-            );
-            dx += w + 6;
+                if gold { GOLD } else { LIGHT },
+            ));
             detail = rest.trim();
         }
-        if dx == x {
-            self.pill(
-                x,
-                y,
-                108,
-                MINT,
-                if v.picking { "PICK NOW" } else { "NEXT MOVE" },
-            );
-            dx += 114;
-        }
-        if s.focus && first.comparison.confidence == "Close call" && dx + 88 <= 363 {
-            self.pill(dx, y, 88, HUD_SKY, "Close call");
-        }
-        y += 26;
-        y += self.text(x, y, 366 - x, 21, LIGHT, true, &v.advice.name) + 1;
-        if !detail.is_empty() {
-            let left = if pic && y - top < 78 && detail.chars().count() < 74 {
-                x
-            } else {
-                16
-            };
-            if left == 16 && pic {
-                y = y.max(top + 80);
+        for (fact, color) in &facts {
+            let w = self.width_of(fact, 15);
+            if dx + w > 364 {
+                break;
             }
-            y += self.text(left, y, 366 - left, 16, DIM, false, detail) + 3;
+            self.line(dx, y + 3, w + 4, 15, *color, fact);
+            dx += w + 12;
+        }
+        let close = first.comparison.confidence == "Close call";
+        if close && s.focus && dx + 74 <= 364 {
+            self.draw_text(288, y + 3, 76, 14, HUD_SKY, true, "Close call", DT_RIGHT);
+        }
+        if dx > x {
+            y += 30;
+        }
+        y += self.text(x, y, width, 22, LIGHT, true, name) + 1;
+        // An effect target arrives as "0g → board 4".
+        let target = detail
+            .split_once("→ board ")
+            .filter(|(cost, _)| cost.trim().ends_with('g'))
+            .map(|(_, slot)| format!("On board slot {slot}"));
+        let detail = target.as_deref().unwrap_or(detail);
+        if !detail.is_empty() {
+            y += self.text(x, y, width, 15, DIM, false, detail) + 3;
         }
         if pic {
-            y = y.max(top + 78);
+            y = y.max(top + 92);
         }
         if v.plan.len() > 1 {
-            y += 3;
-            self.fill(12, y, 354, 1, EDGE);
-            y += 5;
+            y += 4;
+            self.fill(16, y, 346, 1, EDGE);
+            y += 7;
             for (i, step) in v.plan.iter().enumerate().take(3).skip(1) {
                 let start = y;
-                self.round(12, y, 22, 22, 10, TEAL);
-                self.center(12, y, 22, 15, MINT, &(i + 1).to_string());
-                y += self.text(42, y, 324, 16, LIGHT, true, &step.text).max(22) + 3;
+                self.round(16, y, 22, 22, 11, RAISED);
+                self.center(16, y + 1, 22, 14, LIGHT, &(i + 1).to_string());
+                y += self.text(47, y, 316, 16, LIGHT, true, &step.text).max(22) + 4;
                 steps.push((start, y, i));
             }
         }
         let cmp = &first.comparison;
-        if cmp.choices.len() > 1 && (!s.focus || cmp.confidence == "Close call") {
+        if cmp.choices.len() > 1 && (!s.focus || close) {
             let alt = cmp.choices.get(1).map(|v| v.text.as_str()).unwrap_or("");
             let label = if s.focus {
                 "Or start with"
             } else {
                 cmp.confidence.as_str()
             };
-            let h = self
-                .text(390, 0, 226, 16, DIM, false, alt)
-                .max(self.text(390, 0, 104, 15, GOLD, true, label))
-                .max(23);
-            self.round(12, y, 354, h + 7, 9, TILE);
-            self.text(22, y + 3, 104, 15, GOLD, true, label);
-            self.text(131, y + 3, 226, 16, DIM, false, alt);
-            y += h + 8;
+            let lead = self.width_of(label, 15) + 12;
+            let h = self.text(400, 0, 326 - lead, 15, LIGHT, true, alt).max(20);
+            self.round(10, y, 358, h + 11, 9, TILE);
+            self.line(22, y + 5, lead, 15, DIM, label);
+            self.text(22 + lead, y + 5, 326 - lead, 15, LIGHT, true, alt);
+            y += h + 14;
         }
         y
+    }
+    pub(super) unsafe fn width_of(&self, text: &str, size: i32) -> i32 {
+        self.draw_text(
+            0,
+            0,
+            500,
+            size,
+            LIGHT,
+            true,
+            text,
+            DT_SINGLELINE | DT_CALCRECT,
+        )
+    }
+    /// A quiet stat tile. Only the value carries colour.
+    pub(super) unsafe fn stat(&self, x: i32, y: i32, w: i32, label: &str, value: &str, color: u32) {
+        self.round(x, y, w, 50, 9, TILE);
+        self.center(x, y + 4, w, 13, DIM, label);
+        self.center(x, y + 19, w, 21, color, value);
     }
     pub(super) unsafe fn fight_summary(&self, y: i32, fight: &bobai::view::FightSummary) -> i32 {
         let [w, t, l] = fight.odds;
         let title = self.text(16, y, 346, 18, LIGHT, true, fight.title);
         let y = y + title;
         let y = y + self.text(16, y, 346, 15, DIM, false, &fight.matchup) + 4;
-        for (i, (label, n, color)) in [("Win", w, MINT), ("Tie", t, GOLD), ("Loss", l, RED)]
-            .into_iter()
-            .enumerate()
-        {
-            let x = 16 + 118 * i as i32;
-            self.round(x, y, 110, 24, 7, tint(color));
-            self.center(x, y + 1, 110, 16, color, &format!("{label} {n}%"));
-        }
-        y + 29
+        self.line(
+            16,
+            y,
+            346,
+            16,
+            LIGHT,
+            &format!("Win {w}%   ·   Tie {t}%   ·   Loss {l}%"),
+        );
+        self.bar(y + 25, fight.odds);
+        y + 42
     }
     pub(super) unsafe fn odds(&self, y: i32, v: &View, odds: [i32; 3]) -> i32 {
         let [w, t, l] = odds;
-        let mut x = 16;
-        for (i, (label, n, color)) in [("WIN", w, MINT), ("TIE", t, GOLD), ("LOSS", l, RED)]
-            .into_iter()
-            .enumerate()
-        {
-            let dx = 16 + 118 * i as i32;
-            self.round(dx, y, 110, 49, 9, tint(color));
-            self.center(dx, y + 1, 110, 14, color, label);
-            self.center(dx, y + 16, 110, 24, LIGHT, &format!("{n}%"));
-            let len = if i == 2 { 362 - x } else { 346 * n / 100 };
-            if len > 0 {
-                self.fill(x, y + 53, len, 4, color);
-            }
-            x += len;
+        for (x, label, n, color, align) in [
+            (16, "Win", w, MINT, DT_LEFT),
+            (133, "Tie", t, DIM, DT_CENTER),
+            (252, "Loss", l, RED, DT_RIGHT),
+        ] {
+            self.draw_text(
+                x,
+                y,
+                110,
+                22,
+                color,
+                true,
+                &format!("{label} {n}%"),
+                align | DT_SINGLELINE,
+            );
         }
-        let mut end = y + 60;
-        end += self.text(16, end, 346, 16, DIM, false, &v.matchup);
-        end
+        self.bar(y + 33, odds);
+        y + 48 + self.text(16, y + 48, 346, 15, DIM, false, &v.matchup)
+    }
+    /// Win, tie and loss as one bar that adds up to the whole width.
+    unsafe fn bar(&self, y: i32, [w, t, _]: [i32; 3]) {
+        self.round(16, y, 346, 8, 4, RED);
+        let tie = 346 * (w + t) / 100;
+        if t > 0 && tie >= 8 {
+            self.round(16, y, tie, 8, 4, 0x8a7a80);
+        }
+        let win = 346 * w / 100;
+        if win >= 8 {
+            self.round(16, y, win, 8, 4, MINT);
+        }
     }
     pub(super) unsafe fn special_row(&self, top: i32, item: &TrackerRow) -> Option<i32> {
         let y = top + 4;
@@ -368,22 +442,20 @@ impl Surface {
                 reserve,
             } => {
                 for (i, (title, val, color)) in [
-                    ("GOLD", *gold, GOLD),
-                    ("REFRESH", *refresh, HUD_LILAC),
-                    ("FREE", *free, MINT),
+                    ("Gold", *gold, GOLD),
+                    ("Refresh", *refresh, LIGHT),
+                    ("Free", *free, if *free > 0 { MINT } else { LIGHT }),
                 ]
                 .into_iter()
                 .enumerate()
                 {
                     let x = 8 + i as i32 * 114;
-                    self.round(x, y, 108, 49, 9, tint(color));
-                    self.center(x, y + 1, 108, 14, color, title);
-                    let value = if title == "REFRESH" {
+                    let value = if title == "Refresh" {
                         format!("{val}g")
                     } else {
                         val.to_string()
                     };
-                    self.center(x, y + 17, 108, 22, LIGHT, &value);
+                    self.stat(x, y, 108, title, &value, color);
                 }
                 self.row_tile(y + 54, 64, false);
                 self.pill(
@@ -461,20 +533,21 @@ impl Surface {
                 if !role.is_empty() {
                     self.pill(277, y + 2, 56, color, role);
                 }
-                self.pill(53, y + h + 6, 65, HUD_LILAC, &format!("Tier {tier}"));
-                self.pill(124, y + h + 6, 65, RED, &format!("♥ {hp}"));
+                self.pill(53, y + h + 6, 65, LIGHT, &format!("Tier {tier}"));
+                self.pill(
+                    124,
+                    y + h + 6,
+                    65,
+                    if *hp <= 10 { RED } else { LIGHT },
+                    &format!("♥ {hp}"),
+                );
                 if scout.is_some() {
                     self.pill(
                         196,
                         y + h + 6,
                         137,
                         if *age > 2 { GOLD } else { MINT },
-                        &format!(
-                            "{} ›",
-                            tribe
-                                .replace("MECHANICAL", "MECH")
-                                .replace("ABERRATION", "ABERR.")
-                        ),
+                        &format!("{} ›", calm(tribe)),
                     );
                 } else {
                     self.draw_text(
@@ -484,7 +557,7 @@ impl Surface {
                         15,
                         DIM,
                         false,
-                        tribe,
+                        &calm(tribe),
                         DT_SINGLELINE | DT_END_ELLIPSIS,
                     );
                 }
@@ -494,41 +567,41 @@ impl Surface {
             _ => self.run_row(y, item),
         }
     }
+    /// One cell of the resource strip. Only gold and low health stand out.
     pub(super) unsafe fn resource(&self, x: i32, y: i32, w: i32, label: &str, val: &str) {
-        let (glyph, color) = match label {
-            "HP" => ("♥", RED),
-            "TURN" => ("◷", MINT),
-            "TIER" => ("◆", HUD_LILAC),
-            "GOLD" => ("●", GOLD),
-            "HAND" => ("▤", HUD_SKY),
-            "LEVEL" => ("↑", GOLD),
-            "FREE" => ("↻", MINT),
-            _ => ("✦", RED),
+        let low = label == "HP" && val.parse::<i32>().is_ok_and(|n| n <= 10);
+        let color = match label {
+            "HP" if low => RED,
+            "GOLD" => GOLD,
+            "FREE" => MINT,
+            _ => LIGHT,
+        };
+        let name = match label {
+            "HP" => "Health",
+            "TURN" => "Turn",
+            "TIER" => "Tier",
+            "GOLD" => "Gold",
+            "HAND" => "Hand",
+            "LEVEL" => "Level",
+            "FREE" => "Free",
+            other => other,
         };
         if w >= 90 {
-            let split = if w < 105 { w / 2 } else { w * 55 / 100 };
-            self.round(x + 2, y + 1, w - 4, 30, 8, tint(color));
-            let tag = format!("{glyph} {label}");
-            self.center(
-                x + 2,
-                y + 6,
-                split,
+            let half = w * 55 / 100;
+            self.draw_text(
+                x,
+                y + 7,
+                half - 5,
                 13,
-                color,
-                if w < 110 { label } else { &tag },
+                DIM,
+                false,
+                name,
+                DT_RIGHT | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
-            self.center(
-                x + split,
-                y + 4,
-                w - split - 2,
-                if val.len() > 4 { 15 } else { 17 },
-                LIGHT,
-                val,
-            );
+            self.line(x + half, y + 4, w - half, 17, color, val);
             return;
         }
-        self.round(x + 2, y + 3, w - 4, 42, 9, tint(color));
-        self.center(x + 1, y + 4, w - 2, 13, color, label);
-        self.center(x + 2, y + 18, w - 4, 19, LIGHT, val);
+        self.center(x, y + 4, w, 12, DIM, name);
+        self.center(x, y + 18, w, 18, color, val);
     }
 }

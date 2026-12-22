@@ -1,7 +1,7 @@
 //! The sign-in process owns the tray icon. Only a running game needs the engine.
 use super::*;
 use std::process::{Child, Command};
-use windows_sys::Win32::UI::Shell::NIM_MODIFY;
+use windows_sys::Win32::UI::Shell::{NIF_INFO, NIIF_INFO, NIM_MODIFY};
 const CLASS: &str = "BobAI.Tray";
 const EVENT: u32 = WM_APP + 42;
 const CLICK: u32 = WM_APP + 44;
@@ -168,6 +168,7 @@ pub fn run() -> Result<()> {
         let mut missing = 0;
         let mut stopping = false;
         let mut failed = false;
+        let mut told = false;
         let mut msg: MSG = std::mem::zeroed();
         loop {
             let playing = !FindWindowW(null(), game.as_ptr()).is_null();
@@ -282,6 +283,24 @@ pub fn run() -> Result<()> {
                     && PostMessageW(win, PAUSE, usize::from(!paused), 0) != 0
                 {
                     paused = !paused;
+                    // The overlay just vanished. Say once how to bring it back.
+                    if paused && !told {
+                        told = true;
+                        let mut note = icon;
+                        note.uFlags = NIF_INFO;
+                        note.dwInfoFlags = NIIF_INFO;
+                        for (field, text) in [
+                            (&mut note.szInfoTitle[..], "BobAI is hidden"),
+                            (
+                                &mut note.szInfo[..],
+                                "Still recording. Press Ctrl+Shift+B in Hearthstone or use this icon to bring it back.",
+                            ),
+                        ] {
+                            let text = wide(text);
+                            field[..text.len()].copy_from_slice(&text);
+                        }
+                        Shell_NotifyIconW(NIM_MODIFY, &note);
+                    }
                 }
             }
         }

@@ -31,7 +31,7 @@ impl Ui {
         };
         let title = canvas.text(w + 4, 0, w - 194, 21, LIGHT, true, &board.hero);
         let head = title + 32;
-        canvas.wash(0, head, 0x49322b, TEAL);
+        canvas.fill(0, 0, w, head, BAR);
         canvas.text(14, 3, w - 194, 21, LIGHT, true, &board.hero);
         canvas.pill(
             w - 174,
@@ -49,7 +49,7 @@ impl Ui {
             &format!(
                 "Last seen   ·   Tier {}   ·   {}",
                 board.tier,
-                tribe.split(" · ").next().unwrap_or("Mixed")
+                calm(tribe.split(" · ").next().unwrap_or("Mixed"))
             ),
         );
         let top = head + 4;
@@ -135,7 +135,7 @@ impl Ui {
             y,
             w - 28,
             14,
-            accent,
+            DIM,
             if board.unopposed {
                 "Reserve board   ·   Recorded attack / health"
             } else if old {
