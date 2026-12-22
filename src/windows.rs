@@ -576,6 +576,9 @@ struct Settings {
     threats: bool,
     picks: bool,
     rows: [[i32; 3]; 5],
+    warp: [i32; 3],
+    hotkeys: bool,
+    hide_solo: Option<bool>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -605,10 +608,20 @@ impl Default for Settings {
                 [500, 320, 282],
                 [500, 302, 265],
             ],
+            // Unmeasured default. Align it once from the right-click menu.
+            warp: [500, 367, 150],
+            hotkeys: true,
+            hide_solo: None,
         }
     }
 }
 impl Settings {
+    fn row(&self, zone: usize) -> [i32; 3] {
+        self.rows.get(zone).copied().unwrap_or(self.warp)
+    }
+    fn row_mut(&mut self, zone: usize) -> &mut [i32; 3] {
+        self.rows.get_mut(zone).unwrap_or(&mut self.warp)
+    }
     fn load(path: &Path) -> Self {
         if let Some(mut s) = fs::read(path)
             .ok()
@@ -868,6 +881,14 @@ impl Ui {
             }
         }
         self.browser.pin = self.pin.clone();
+    }
+    /// Move to the next or previous tracker tab from the keyboard.
+    fn cycle(&mut self, v: &View, forward: bool) {
+        self.browser.open = false;
+        self.settings.folded = false;
+        self.last_page[self.tab] = self.index;
+        self.tab = (self.tab + if forward { 1 } else { 5 }) % 6;
+        self.index = self.last_page[self.tab].min(v.tabs[self.tab].len().saturating_sub(1));
     }
     fn toggle_pin(&mut self, v: &View, cat: &Catalog, root: &Path) -> Result<()> {
         let Some(build) = v.tabs[3]
@@ -1351,7 +1372,7 @@ impl Ui {
         let mut used = 0;
         let demo;
         let badges = if let Some(z) = self.align {
-            let n = [7, 7, 5, 3, 4][z];
+            let n = [7, 7, 5, 3, 4, 5][z];
             demo = (1..=n)
                 .map(|i| Badge {
                     zone: z,
@@ -1360,7 +1381,7 @@ impl Ui {
                     grade: None,
                     outlook: None,
                     role: None,
-                    label: ["Shop", "Board", "Hand", "Offers", "Heroes"][z].into(),
+                    label: ["Shop", "Board", "Hand", "Offers", "Heroes", "Timewarp"][z].into(),
                     note: String::new(),
                 })
                 .collect::<Vec<_>>();
@@ -1430,11 +1451,11 @@ impl Ui {
             {
                 continue;
             }
-            let shop = z == 0 && !enemy;
+            let shop = matches!(z, 0 | bobai::view::WARP_ZONE) && !enemy;
             let [cx, cy, space] = if enemy && s.rows[0] == [500, 367, 127] {
                 [500, 302, 140]
             } else {
-                s.rows[z]
+                s.row(z)
             };
             let d = badge.slot as f64 - (badge.count as f64 + 1.) / 2.;
             let step = space as f64;
@@ -1671,6 +1692,7 @@ impl Ui {
             ("Choice ranks", &mut s.picks),
             ("Solo shop grades", &mut s.grades),
             ("Now and later", &mut s.outlook),
+            ("Hotkeys · Ctrl+Shift+B, F, ← →", &mut s.hotkeys),
         ];
         let mut items: Vec<_> = flags
             .iter()
@@ -1702,9 +1724,11 @@ impl Ui {
                 let i = menu(
                     win,
                     pt,
-                    &["Shop", "Board", "Offers", "Heroes"].map(String::from),
+                    &["Shop", "Board", "Offers", "Heroes", "Timewarp"].map(String::from),
                 );
-                self.align = i.checked_sub(1).and_then(|j| [0, 1, 3, 4].get(j).copied())
+                self.align = i
+                    .checked_sub(1)
+                    .and_then(|j| [0, 1, 3, 4, 5].get(j).copied())
             }
             _ if extra == 2 => {
                 let mut names = vec!["Automatic".to_string()];
@@ -1756,6 +1780,54 @@ pub fn recover(cat: Arc<Catalog>, root: &Path, logs: &Path) {
         }
     });
 }
+/// What Duos Link shows a partner. Nothing is shared outside recruitment.
+fn shared(v: &View, idle: bool, root: &Path, cat: &Catalog) -> Option<bobai::link::Share> {
+    let s = v
+        .build_state
+        .as_deref()
+        .filter(|s| !idle && matches!(s.phase.as_str(), "recruit" | "pick"))?;
+    let build = load_pin(root, cat)
+        .or_else(|| bobai::planner::fit(&s.board, cat).map(|(b, _)| b.name.clone()));
+    bobai::link::Share::new(s, v.plan.first(), build.as_deref())
+}
+/// Shortcuts exist only while Hearthstone is in front, so other apps keep them.
+struct Hotkeys(bool);
+impl Hotkeys {
+    const HIDE: usize = 1;
+    const FOCUS: usize = 2;
+    const NEXT: usize = 3;
+    const PREVIOUS: usize = 4;
+    const KEYS: [(usize, u32); 4] = [
+        (Self::HIDE, b'B' as u32),
+        (Self::FOCUS, b'F' as u32),
+        (Self::NEXT, VK_RIGHT as u32),
+        (Self::PREVIOUS, VK_LEFT as u32),
+    ];
+    unsafe fn set(&mut self, on: bool) {
+        if self.0 == on {
+            return;
+        }
+        self.0 = on;
+        for (id, key) in Self::KEYS {
+            if on {
+                // Another program may already own a combination. Skip that one.
+                RegisterHotKey(
+                    null_mut(),
+                    id as i32,
+                    MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+                    key,
+                );
+            } else {
+                UnregisterHotKey(null_mut(), id as i32);
+            }
+        }
+    }
+}
+impl Drop for Hotkeys {
+    fn drop(&mut self) {
+        unsafe { self.set(false) }
+    }
+}
 pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1785,6 +1857,9 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
         let mut ui = Ui::new(Settings::load(&cfg), Images::new(root, &cat));
         let cat = Arc::new(cat);
         let library = library(&cat);
+        let duos_only = bobai::history::History::open(root)
+            .and_then(|db| db.recent())
+            .is_ok_and(|g| bobai::insights::duos_only(&g));
         if let Some(folder) = env::var_os("BOBAI_PREVIEW_DIR") {
             return preview(&mut ui, &cat, &logs, Path::new(&folder), root);
         }
@@ -1808,7 +1883,15 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             let mut reviews_page = Page::default();
             let mut history = (0, 0, 0);
             let mut force = true;
+            let mut link = bobai::link::Runner::new(&cache);
             loop {
+                let partner = link.poll(&worker);
+                if partner.as_ref().map(|l| l.version)
+                    != tail.parser.linked.as_ref().map(|l| l.version)
+                {
+                    tail.parser.linked = partner;
+                    force = true;
+                }
                 if let Ok(m) = commands.try_recv() {
                     manual = m;
                     force = true
@@ -1818,10 +1901,13 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                         let p = &tail.parser;
                         let mut v =
                             bobai::view::live_view(p, &worker, tail.idle, manual, Some(&profile));
+                        if link.active() {
+                            link.send(shared(&v, tail.idle, &cache, &worker));
+                        }
                         let key = (
                             tail.path().to_owned(),
                             p.completed.len(),
-                            p.completed.last().map(|r| r.start.clone()),
+                            p.completed.last().map(|r| (r.start.clone(), r.place)),
                         );
                         if synced.as_ref() != Some(&key) {
                             let result = db.as_mut().map_err(|e| e.to_string()).and_then(|db| {
@@ -1925,6 +2011,8 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
         let mut settings_time = fs::metadata(&cfg).and_then(|m| m.modified()).ok();
         let mut last_check = Instant::now();
         let mut last_art = Instant::now();
+        let mut hotkeys = Hotkeys(false);
+        let mut hidden = false;
         'app: loop {
             if supervised && supervisor_check.elapsed() >= Duration::from_secs(3) {
                 if tray::status() == "Tracker off" {
@@ -1939,6 +2027,19 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                 }
                 if msg.message == tray::PAUSE {
                     paused = msg.wParam != 0;
+                    continue;
+                }
+                if msg.message == WM_HOTKEY {
+                    match msg.wParam {
+                        Hotkeys::HIDE => hidden = !hidden,
+                        Hotkeys::FOCUS => {
+                            ui.settings.focus = !ui.settings.focus;
+                            ui.settings.compact = false;
+                        }
+                        key => ui.cycle(&v, key == Hotkeys::NEXT),
+                    }
+                    ui.settings.save(&cfg);
+                    dirty = true;
                     continue;
                 }
                 let left = msg.hwnd == ui.left.0;
@@ -2044,7 +2145,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                                 } else {
                                     1
                                 };
-                                let t = &mut ui.settings.rows[i][k];
+                                let t = &mut ui.settings.row_mut(i)[k];
                                 *t = (*t + delta * 4).clamp(40, 960);
                                 ui.settings.save(&cfg)
                             } else if left && ui.browser.open {
@@ -2116,6 +2217,13 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                         next.tabs[i].extend_from_slice(tab)
                     }
                 }
+                if ui.settings.hide_solo.unwrap_or(duos_only) && !next.context.starts_with("solo") {
+                    meta::hide_solo(&mut next.tabs[4]);
+                    if ui.tab == 4 {
+                        ui.index = ui.index.min(next.tabs[4].len().saturating_sub(1));
+                    }
+                    ui.last_page[4] = ui.last_page[4].min(next.tabs[4].len().saturating_sub(1));
+                }
                 // The live guide is inserted during recruitment. Keep a browsed
                 // library page stable when that extra page appears or disappears.
                 if let Some(name) = v.tabs[3]
@@ -2156,7 +2264,10 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                 dirty = true;
             }
             let game = FindWindowW(null(), wide("Hearthstone").as_ptr());
+            let front = !game.is_null() && GetForegroundWindow() == game;
+            hotkeys.set(front && ui.settings.hotkeys && !paused);
             let show = !paused
+                && !hidden
                 && if game.is_null() {
                     !supervised
                 } else {
@@ -2217,14 +2328,56 @@ unsafe fn preview(
         .and_then(|v| v.parse::<i32>().ok());
     let pass_preview = env::var_os("BOBAI_PREVIEW_PASS").is_some();
     let opening = env::var_os("BOBAI_PREVIEW_OPENING").is_some();
+    let warp = env::var_os("BOBAI_PREVIEW_WARP").is_some();
     let mut options = false;
+    let mut was_choice = false;
     for line in BufReader::new(File::open(path)?).split(10) {
         let line = line?;
         let l = String::from_utf8_lossy(&line);
         let listed = l.contains("GameState.DebugPrintOptions()");
         let ready = options && !listed;
         options = listed;
+        if warp
+            && !l.contains("DebugPrintEntityChoices()")
+            && was_choice
+            && p.snapshot(cat)
+                .is_some_and(|s| s.alternate && s.choices.len() == 5)
+        {
+            let mut v = view(&p, cat, false, None);
+            let x =
+                GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 100;
+            let rect = RECT {
+                left: x,
+                top: 0,
+                right: x + 1920,
+                bottom: 1080,
+            };
+            ui.settings = Settings::default();
+            ui.paint(&v, &rect, true);
+            ensure!(!v.badges.is_empty(), "No Timewarped markers");
+            for (b, win) in v.badges.iter().zip(&ui.badges) {
+                let mut r = rect;
+                GetWindowRect(win.0, &mut r);
+                println!(
+                    "Offer {} · {} · {} · at {},{}",
+                    b.slot,
+                    b.label,
+                    b.note,
+                    r.left - rect.left,
+                    r.top
+                );
+            }
+            println!("{} · {}", v.advice.name, v.advice.detail);
+            // The Meta tab as a Duos-only player sees it.
+            v.tabs[4] = library(cat)[4].clone();
+            meta::hide_solo(&mut v.tabs[4]);
+            ui.tab = 4;
+            ui.paint(&v, &rect, true);
+            return Ok(());
+        }
+        was_choice = l.contains("DebugPrintEntityChoices()");
         if (l.contains("GameState.SendOption()") || (focus_turn.is_some() && ready))
+            && !warp
             && p.snapshot(cat).is_some_and(|s| {
                 s.phase == "recruit"
                     && focus_turn.map_or(

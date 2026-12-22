@@ -279,6 +279,17 @@ pub fn check_plan(initial: &State, cat: &Catalog, plan: &[Action]) -> Result<Vec
                 last && a.cost == planner::refresh_price(&s),
                 "wrong refresh price or continued after refresh"
             ),
+            "PICK" if initial.alternate => {
+                ensure!(
+                    planner::offers(initial, cat)
+                        .iter()
+                        .any(|v| v.entity_id == id)
+                        && plan[..n].iter().all(|p| p.target_entity_id != id),
+                    "invalid Timewarped offer"
+                );
+                ensure!(a.cost <= s.gold, "basket exceeds Chronum");
+                s.gold -= a.cost;
+            }
             "PICK" => ensure!(
                 n == 0 && last && planner::offers(&s, cat).iter().any(|v| v.entity_id == id),
                 "invalid offer"

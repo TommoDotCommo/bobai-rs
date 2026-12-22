@@ -1,5 +1,9 @@
 //! Native control centre. Rendering stays independent of log parsing and network work.
 use super::*;
+#[path = "progress.rs"]
+mod progress;
+#[path = "simulator.rs"]
+mod simulator;
 #[path = "stages.rs"]
 mod stages;
 #[path = "tavern.rs"]
@@ -18,7 +22,9 @@ const AQUA: Color = Color::from_rgb(100, 225, 190);
 const HONEY: Color = Color::from_rgb(255, 201, 109);
 const INK: Color = Color::from_rgb(16, 14, 29);
 const SURFACE: Color = Color::from_rgb(32, 28, 49);
-const MENU: [&str; 8] = [
+/// Page numbers are fixed. ORDER sets how the menu lists them.
+const ORDER: [usize; 10] = [0, 1, 2, 8, 3, 4, 5, 9, 6, 7];
+const MENU: [&str; 10] = [
     "Overview",
     "Live game",
     "Replay",
@@ -27,6 +33,16 @@ const MENU: [&str; 8] = [
     "Overlay",
     "Data & learning",
     "Validation",
+    "Simulator",
+    "Duos Link",
+];
+/// Card rows that can be aligned, by overlay zone.
+const ROWS: [(usize, &str); 5] = [
+    (0, "Shop"),
+    (1, "Board"),
+    (3, "Offers"),
+    (4, "Heroes"),
+    (bobai::view::WARP_ZONE, "Timewarp"),
 ];
 fn tag(ui: &mut Panel, s: impl Into<String>) {
     ui.label(Text::new(s).size(14.).color(AQUA).strong());
@@ -394,6 +410,8 @@ fn score_ui(ui: &mut Panel, card: &bobai::scorecard::Scorecard) -> Option<usize>
     jump
 }
 struct Desk {
+    progress: progress::Progress,
+    simulator: simulator::Simulator,
     landscape: Landscape,
     positions: HashMap<usize, Vec<bobai::coach::PositionReview>>,
     show_move: bool,
@@ -464,7 +482,10 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
                 let key = (
                     tail.path().to_owned(),
                     tail.parser.completed.len(),
-                    tail.parser.completed.last().map(|r| r.start.clone()),
+                    tail.parser
+                        .completed
+                        .last()
+                        .map(|r| (r.start.clone(), r.place)),
                 );
                 let mut capture = if tail.idle || tail.path().as_os_str().is_empty() {
                     "Waiting for an active Power.log".into()
@@ -529,6 +550,8 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
         textures: Default::default(),
     };
     let app = Desk {
+        progress: progress::Progress::new(root, &games),
+        simulator: Default::default(),
         landscape: Landscape::default(),
         positions: HashMap::new(),
         show_move: false,
@@ -606,6 +629,8 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
                 w.bg_fill = SURFACE;
                 w.bg_stroke.color = EDGE_LINE;
             }
+            // Keep empty checkboxes visible on panels.
+            style.visuals.widgets.inactive.bg_fill = Color::from_rgb(74, 64, 104);
             style.visuals.widgets.hovered.weak_bg_fill = Color::from_rgb(82, 64, 107);
             style.visuals.widgets.hovered.bg_stroke.color = LILAC;
             style.visuals.widgets.active.weak_bg_fill = Color::from_rgb(101, 78, 122);
@@ -649,7 +674,8 @@ fn comparison(ui: &mut Panel, c: &bobai::decision::Comparison) {
         ui.small("Points relative to the leading plan. Stats are the modeled change in attack + health before combat. Unknown effects and future shops can change the result.");
         for x in &c.choices {
             styled(ui,&x.text,18.,HONEY);
-            rich(ui,format!("{:+.1} pts   ·   {}g left   ·   {:+} stats",x.points,x.gold_left,x.board_delta));
+            // Timewarped baskets buy cards only, so gold and stat changes say nothing.
+            rich(ui,if x.sequence.is_empty() {format!("{:+.1} pts",x.points)} else {format!("{:+.1} pts   ·   {}g left   ·   {:+} stats",x.points,x.gold_left,x.board_delta)});
             if x.sequence.len()>1 {rich(ui,format!("Then {}",x.sequence[1..].join(" / ")));}
             rich(ui,&x.reason);
         }
@@ -661,6 +687,7 @@ impl Desk {
         self.games = db.recent()?;
         self.records = db.recordings()?;
         self.positions.clear();
+        self.progress.reload(&self.root, &self.games);
         self.sandbox = Default::default();
         self.show_move = false;
         self.profile = bobai::endgame::Profile::learn(&self.records);
@@ -693,6 +720,7 @@ impl Desk {
         });
     }
     fn overview(&mut self, ui: &mut Panel) {
+        self.notices(ui);
         self.home(ui);
         if let Ok(error) = fs::read_to_string(self.root.join("recovery-error.txt"))
             && !error.is_empty()
@@ -704,6 +732,9 @@ impl Desk {
         }
         ui.add_space(10.);
         if !self.records.is_empty() {
+            progress::section(ui, "Who was right? You or BobAI", |ui| {
+                self.who_was_right(ui)
+            });
             ui.collapsing("Coaching, positioning and gold use", |ui| self.coaching(ui));
         }
         ui.collapsing("Hero and build performance", |ui| {
@@ -919,6 +950,32 @@ impl Desk {
             }
             rich(ui, format!("Decision {} / {}", self.step + 1, max + 1));
         });
+        ui.horizontal_wrapped(|ui| {
+            for (label, list, tip) in [
+                (
+                    "Next disagreement",
+                    tape.disagreements(),
+                    "Decisions where you did something else, not the same moves in another order.",
+                ),
+                (
+                    "Next mistake",
+                    tape.mistakes(),
+                    "Turns you lost after refreshing or leveling past a buy BobAI wanted.",
+                ),
+            ] {
+                let button = egui::Button::new(format!("{label} · {}", list.len()));
+                if ui
+                    .add_enabled(!list.is_empty(), button)
+                    .on_hover_text(tip)
+                    .clicked()
+                    && let Some(i) = bobai::insights::next_after(&list, self.step)
+                {
+                    self.step = i;
+                }
+            }
+        });
+        self.progress
+            .odds_graph(ui, self.game, tape, &self.cat, &mut self.step);
         let turns = tape.economy();
         let turn = tape.steps[self.step].state.turn;
         if let Some(t) = turns.iter().find(|t| t.turn == turn) {
@@ -1229,6 +1286,7 @@ impl Desk {
     }
 
     fn browse(&mut self, ui: &mut Panel) {
+        let hide_solo = self.hide_solo();
         ui.horizontal_wrapped(|ui| {
             for (i, k) in ["All", "Minions", "Spells", "Heroes"].iter().enumerate() {
                 if ui.selectable_value(&mut self.category, i, *k).changed() {
@@ -1341,7 +1399,7 @@ impl Desk {
                             });
                         });
                     }
-                    if self.cat.turns.fresh() && let Some(turns)=self.cat.turns.cards.get(&d.card_id){
+                    if !hide_solo && self.cat.turns.fresh() && let Some(turns)=self.cat.turns.cards.get(&d.card_id){
                         ui.collapsing("Firestone · Solo results by turn",|ui|{
                             ui.small("Top 10% MMR · Last patch · Positive means a better finish. At least 50 plays. Comparisons require 50 in each group.");
                             for (turn,sample) in turns {
@@ -1558,21 +1616,25 @@ impl Desk {
         }
     }
     fn layout(&mut self, ui: &mut Panel) {
+        let hide_solo = self.hide_solo();
         let s = &mut self.settings;
         ui.label("Drag the panels and card rows. Save to apply to the running overlay.");
         ui.horizontal(|ui| {
-            for (i, name) in ["Tavern", "Offers", "Heroes"].iter().enumerate() {
+            for (i, name) in ["Tavern", "Offers", "Heroes", "Timewarp"]
+                .iter()
+                .enumerate()
+            {
                 ui.selectable_value(&mut self.layout_zone, i, *name);
             }
         });
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 236.), egui::Sense::hover());
         ui.painter().rect_filled(r, 10., SURFACE);
 
-        for &(i, ref label) in &[(0, "Shop"), (1, "Board"), (3, "Offers"), (4, "Heroes")] {
+        for &(i, ref label) in &ROWS {
             if (i < 3 && self.layout_zone != 0) || (i >= 3 && i != self.layout_zone + 2) {
                 continue;
             }
-            let row = &mut s.rows[i];
+            let row = s.row_mut(i);
             let pos = r.min
                 + vec2(
                     row[0] as f32 * r.width() / 1000.,
@@ -1674,20 +1736,36 @@ impl Desk {
             ]) {
                 box_ui(col, |ui| {
                     tag(ui, k);
-                    for (name, flag) in flags {
+                    for (name, flag) in flags
+                        .into_iter()
+                        .filter(|(name, _)| !hide_solo || *name != "Solo shop grades")
+                    {
                         ui.checkbox(flag, name);
                     }
                 });
             }
         });
         ui.collapsing("How to read the overlay",|ui|{ui.small("Focus keeps the next plays and one priority tip. Select Details on the advisor for all notes and card metrics.");ui.small("Now shows stats and keywords. Later shows potential growth. Solo grades reflect historical placements, not a guarantee.");});
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut s.hotkeys, "Hotkeys in Hearthstone")
+                .on_hover_text("Ctrl+Shift+B hides or shows BobAI. Ctrl+Shift+F switches Focus and Details. Ctrl+Shift+Left and Right change tabs.");
+            let mut hide = s.hide_solo.unwrap_or(self.progress.duos_only);
+            if ui
+                .checkbox(&mut hide, "Hide Solo-only sections")
+                .on_hover_text("On by default when all your saved games are Duos. Solo games still show everything in the overlay.")
+                .changed()
+            {
+                s.hide_solo = Some(hide);
+            }
+        });
+        ui.small("Hotkeys: Ctrl+Shift+B hide or show · Ctrl+Shift+F Focus or Details · Ctrl+Shift+Left / Right change tab");
         ui.collapsing("Fine-tune position and spacing", |ui| {
-            for &(i, label) in &[(0, "Shop"), (1, "Board"), (3, "Offers"), (4, "Heroes")] {
+            for &(i, label) in &ROWS {
                 ui.horizontal(|ui| {
                     ui.label(label);
                     for (j, k) in ["x", "y", "spacing"].iter().enumerate() {
                         ui.add(
-                            egui::DragValue::new(&mut s.rows[i][j])
+                            egui::DragValue::new(&mut s.row_mut(i)[j])
                                 .range(40..=960)
                                 .prefix(format!("{k}  ")),
                         );
@@ -2053,7 +2131,10 @@ impl Desk {
         ui.label(
             "Restart BobAI to use refreshed card definitions. Match data stays on this computer.",
         );
-        if self.cat.turns.fresh() {
+        let hide_solo = self.hide_solo();
+        if hide_solo {
+            // Solo shop samples never affect Duos advice.
+        } else if self.cat.turns.fresh() {
             rich(
                 ui,
                 format!(
@@ -2155,7 +2236,11 @@ impl Desk {
         ui.separator();
         tag(ui, "PERSONAL WIN MODEL");
         ui.label("Trained locally on the last recorded recruit decision of each resolved turn. Each test game uses only earlier games. Lower prediction error is better.");
-        for (mode, m) in ["Duos", "Solo"].into_iter().zip(&self.profile.models) {
+        for (mode, m) in ["Duos", "Solo"]
+            .into_iter()
+            .zip(&self.profile.models)
+            .filter(|(mode, _)| !hide_solo || *mode == "Duos")
+        {
             box_ui(ui, |ui| {
                 tag(ui, mode.to_uppercase());
                 metrics(
@@ -2215,6 +2300,7 @@ impl eframe::App for Desk {
             self.snapshot = (v, state);
             self.capture = capture;
         }
+        self.progress.poll(&self.root);
         if self.page == 7 {
             let stamp = fs::metadata(self.root.join("combat-review.json"))
                 .and_then(|m| m.modified())
@@ -2277,8 +2363,8 @@ impl eframe::App for Desk {
                             let (r, _) =
                                 ui.allocate_exact_size(vec2(40., 42.), egui::Sense::hover());
                             brand_icon(ui, r.center(), 40.);
-                            for (i, name) in MENU.iter().enumerate() {
-                                if nav(ui, i, name, i == self.page) {
+                            for i in ORDER {
+                                if nav(ui, i, MENU[i], i == self.page) {
                                     self.page = i;
                                 }
                             }
@@ -2306,7 +2392,7 @@ impl eframe::App for Desk {
                             return;
                         }
                         brand(ui);
-                        for (i, name) in MENU.iter().enumerate() {
+                        for i in ORDER {
                             if let Some(section) = match i {
                                 0 => Some("PLAY"),
                                 3 => Some("LIBRARY"),
@@ -2316,7 +2402,7 @@ impl eframe::App for Desk {
                                 ui.add_space(9.);
                                 ui.label(Text::new(format!("   {section}")).size(12.).color(LILAC));
                             }
-                            if nav(ui, i, name, i == self.page) {
+                            if nav(ui, i, MENU[i], i == self.page) {
                                 self.page = i;
                             }
                         }
@@ -2357,9 +2443,15 @@ impl eframe::App for Desk {
                 if !self.status.is_empty() {
                     ui.label(Text::new(&self.status).color(HONEY));
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt(self.page)
-                    .show(ui, |ui| {if self.page!=0 {self.landscape.chapter(ui,self.page);}match self.page {
+                let mut area = egui::ScrollArea::vertical().id_salt(self.page);
+                if self.shot.is_some()
+                    && let Some(y) = env::var("BOBAI_TEST_SCROLL")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                {
+                    area = area.vertical_scroll_offset(y);
+                }
+                area.show(ui, |ui| {if self.page!=0 {self.landscape.chapter(ui,self.page);}match self.page {
                         0 => self.overview(ui),
                         1 => {
                             let (v, state) = &self.snapshot;
@@ -2454,12 +2546,17 @@ impl eframe::App for Desk {
                         4 => self.strategy(ui),
                         5 => self.layout(ui),
                         6 => self.data_panel(ui),
+                        8 => self.simulator_page(ui),
+                        9 => self.duos_link(ui),
                         _ => self.validation(ui),
                     }});
             });
         card_preview(ctx, &self.cat, &mut self.art);
         if let Some(folder) = &self.shot {
-            if self.art.images.pending.is_empty() || env::var_os("BOBAI_WAIT_ART").is_none() {
+            if !self.progress.busy()
+                && !self.simulator.busy()
+                && (self.art.images.pending.is_empty() || env::var_os("BOBAI_WAIT_ART").is_none())
+            {
                 self.frames += 1;
             } else {
                 self.frames = 0;

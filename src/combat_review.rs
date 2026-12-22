@@ -338,24 +338,26 @@ mod tests {
         };
         let saber = |hero| side(hero, "Manasaber", 4, 1);
         let cub = |hero| side(hero, "Cubling", 0, 1);
-        let mut t = Tape::default();
-        t.waves = vec![
-            Wave {
-                ours: true,
-                left: saber("A"),
-                right: side("B", "Small", 0, 1),
-            },
-            Wave {
-                ours: true,
-                left: saber("A"),
-                right: saber("C"),
-            },
-            Wave {
-                ours: false,
-                left: side("D", "Camper", 2, 3),
-                right: cub("C"),
-            },
-        ];
+        let mut t = Tape {
+            waves: vec![
+                Wave {
+                    ours: true,
+                    left: saber("A"),
+                    right: side("B", "Small", 0, 1),
+                },
+                Wave {
+                    ours: true,
+                    left: saber("A"),
+                    right: saber("C"),
+                },
+                Wave {
+                    ours: false,
+                    left: side("D", "Camper", 2, 3),
+                    right: cub("C"),
+                },
+            ],
+            ..Default::default()
+        };
         let review = |t: &Tape| Review::run(&[("game".into(), t.clone())], &Catalog::default());
         let result = review(&t);
         assert_eq!(

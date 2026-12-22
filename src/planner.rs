@@ -161,12 +161,24 @@ pub struct Offer<'a> {
     pub reason: String,
     score: f64,
 }
+impl<'a> Offer<'a> {
+    pub(crate) fn new(card: &'a Card, reason: String, score: f64) -> Self {
+        Self {
+            card,
+            reason,
+            score,
+        }
+    }
+}
 pub fn ranked_offers<'a>(s: &'a State, cat: &Catalog) -> Vec<Offer<'a>> {
+    if s.alternate {
+        return crate::timewarp::ranked(s, cat);
+    }
     let build = fit(&s.board, cat).map(|x| x.0);
     let urgent = s.hp() > 0 && (s.hp() <= 15 || s.hp() <= s.damage_cap);
     let mut ranked = vec![];
     for c in &s.choices {
-        let paid = s.alternate || c.card_type == "BATTLEGROUND_TRINKET";
+        let paid = c.card_type == "BATTLEGROUND_TRINKET";
         if paid && c.cost > s.gold {
             continue;
         }
@@ -353,6 +365,27 @@ pub fn effects(c: &Card, cat: &Catalog) -> Vec<Effect> {
     }
     vec![e]
 }
+/// The weakest replaceable body on a full board.
+fn bench_floor(s: &State, cat: &Catalog) -> Option<f64> {
+    if s.board.len() < 7 {
+        return Some(0.);
+    }
+    let build = fit(&s.board, cat).map(|x| x.0);
+    s.board
+        .iter()
+        .filter(|c| sale_guard(s, c, build).is_none())
+        .map(|c| value(c, &s.board, cat))
+        .min_by(f64::total_cmp)
+}
+/// Credit for a minion waiting in hand. On a full board it only counts for what
+/// it adds over the body it would replace, unless it is part of a pair.
+fn bench(s: &State, c: &Card, floor: Option<f64>, cat: &Catalog) -> f64 {
+    let worth = value(c, &s.board, cat);
+    if s.copies(c) > 0 {
+        return worth * 0.36;
+    }
+    floor.map_or(0., |f| (worth - f).max(0.)) * 0.36
+}
 #[derive(Clone)]
 struct Line {
     state: State,
@@ -378,12 +411,13 @@ impl Line {
         {
             score += ((n - 5).max(0) as f64 * 1.35).min(13.)
         }
+        let floor = bench_floor(s, cat);
         for c in &s.hand {
             if c.restriction() == Some(HandRestriction::Locked) {
                 continue;
             }
             score += if c.minion() {
-                value(c, b, cat) * 0.36
+                bench(s, c, floor, cat)
             } else {
                 1.
             };
@@ -399,7 +433,7 @@ impl Line {
             shielded.divine_shield = true;
             let battlecry = cat.description(c).is_some_and(|d| d.has("BATTLECRY"));
             let summoned = value(&shielded, b, cat) - if battlecry { 2. } else { 0. };
-            score += weight * (summoned - value(c, b, cat) * 0.36);
+            score += weight * (summoned - bench(s, c, floor, cat));
         }
         let low = s.hp() <= 15;
         score += s.tavern_tier as f64 * if low { 2.0 } else { 5.2 }
@@ -978,6 +1012,7 @@ pub struct Partner<'a> {
     pub seen: Option<&'a crate::log::Seen>,
     pub build: Option<&'a Build>,
     pub rival: Option<&'a crate::log::Seen>,
+    pub live: Option<&'a crate::link::Live>,
 }
 impl<'a> Partner<'a> {
     pub fn new(
@@ -1000,7 +1035,23 @@ impl<'a> Partner<'a> {
             seen,
             build,
             rival: None,
+            live: None,
         }
+    }
+    /// Use a partner's own snapshot. A manual build choice still wins.
+    pub fn with_live(
+        mut self,
+        cat: &'a Catalog,
+        live: Option<&'a crate::link::Live>,
+        manual: Option<usize>,
+    ) -> Self {
+        self.live = live;
+        if manual.is_none()
+            && let Some(b) = live.and_then(|l| cat.builds.get(l.build?))
+        {
+            self.build = Some(b);
+        }
+        self
     }
     fn offer(&self, line: &Line, c: &Card, cat: &Catalog) -> Option<Line> {
         let s = &line.state;
@@ -1011,6 +1062,7 @@ impl<'a> Partner<'a> {
             || s.copies(c) > 0
             || line.actions.iter().any(|a| a.kind == "PASS")
             || fit(&s.board, cat).is_some_and(|(b, _)| synergy(c, b) == 5)
+            || self.live.is_some_and(|l| l.hand.len() >= 10)
         {
             return None;
         }
@@ -1021,15 +1073,27 @@ impl<'a> Partner<'a> {
         if !bought && !c.passable {
             return None;
         }
-        let copies = self.seen.map_or(0, |a| {
-            a.board
-                .iter()
-                .filter(|x| !x.golden && x.name == c.name)
-                .count()
-        });
+        let copies = self.live.map_or_else(
+            || {
+                self.seen.map_or(0, |a| {
+                    a.board
+                        .iter()
+                        .filter(|x| !x.golden && x.name == c.name)
+                        .count()
+                })
+            },
+            |l| l.copies(&c.name),
+        );
         let core = self.build.is_some_and(|b| synergy(c, b) == 5);
         let (reason, benefit) = if c.ally_triple || copies >= 2 {
-            ("possible partner triple", 15.)
+            (
+                if self.live.is_some() {
+                    "partner triple"
+                } else {
+                    "possible partner triple"
+                },
+                15.,
+            )
         } else if core && (s.hp() > 15 || !bought) {
             ("partner engine", 10.)
         } else if (c.ally_pair || copies == 1) && self.build.is_some_and(|b| synergy(c, b) >= 3) {
@@ -1819,10 +1883,13 @@ pub fn advise_with_model(
     personal: Option<&crate::coach::Model>,
 ) -> Vec<Action> {
     alternatives.clear();
+    if s.alternate && !s.choices.is_empty() {
+        return warp_plan(s, cat, alternatives);
+    }
     if !s.choices.is_empty() {
         if let Some(offer) = ranked_offers(s, cat).first() {
             let c = offer.card;
-            let cost = if s.alternate || c.card_type == "BATTLEGROUND_TRINKET" {
+            let cost = if c.card_type == "BATTLEGROUND_TRINKET" {
                 c.cost
             } else {
                 0
@@ -1927,6 +1994,84 @@ pub fn advise_with_model(
         detail: "Check positioning before combat".into(),
         ..Default::default()
     }]
+}
+/// Buy the best complete basket. Alternatives are other whole baskets.
+fn warp_plan(s: &State, cat: &Catalog, alternatives: &mut Vec<Action>) -> Vec<Action> {
+    let ranked = crate::timewarp::baskets(s, cat);
+    let Some(best) = ranked.first() else {
+        return vec![];
+    };
+    let plan = best
+        .ids
+        .iter()
+        .zip(&best.reasons)
+        .enumerate()
+        .filter_map(|(i, (id, reason))| {
+            let c = s.get(*id)?;
+            let mut a = action("PICK", c, c.cost);
+            a.detail = format!("Offer {} · {} Chronum", c.zone_position, c.cost);
+            if i == 0 && best.ids.len() > 1 {
+                a.detail += &format!(" · Take both: {}", crate::timewarp::label(s, best));
+            }
+            if !reason.is_empty() {
+                a.detail += &format!(" · {reason}");
+            }
+            if best.cost < s.gold && i + 1 == best.ids.len() {
+                a.detail += " · Leftover Chronum is lost";
+            }
+            Some(a)
+        })
+        .collect::<Vec<_>>();
+    for other in ranked
+        .iter()
+        .skip(1)
+        .filter(|b| !best.ids.iter().all(|id| b.ids.contains(id)))
+        .filter(|b| b.cost == best.cost)
+        .take(2)
+    {
+        if let Some(c) = other.ids.first().and_then(|id| s.get(*id)) {
+            let mut a = action("PICK", c, c.cost);
+            a.text = format!("Pick {}", crate::timewarp::label(s, other));
+            a.detail = format!("{:+.1} pts vs the best basket", other.score - best.score);
+            alternatives.push(a);
+        }
+    }
+    let mut plan = plan;
+    if let Some(first) = plan.first_mut() {
+        let gap = ranked
+            .iter()
+            .find(|b| b.cost == best.cost && b.ids != best.ids)
+            .map(|b| best.score - b.score);
+        first.comparison = crate::decision::Comparison {
+            confidence: match gap {
+                None => "Only scored line",
+                Some(g) if g < 1. => "Close call",
+                Some(g) if g < 4. => "Moderate lead",
+                _ => "Clear lead",
+            }
+            .into(),
+            choices: ranked
+                .iter()
+                .filter(|b| b.cost == best.cost)
+                .take(4)
+                .map(|b| crate::decision::OptionScore {
+                    text: format!("Pick {}", crate::timewarp::label(s, b)),
+                    reason: b
+                        .reasons
+                        .iter()
+                        .filter(|r| !r.is_empty())
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(" / "),
+                    sequence: vec![],
+                    points: b.score - best.score,
+                    gold_left: s.gold - b.cost,
+                    board_delta: 0,
+                })
+                .collect(),
+        };
+    }
+    plan
 }
 fn refresh(s: &State) -> Action {
     let price = refresh_price(s);

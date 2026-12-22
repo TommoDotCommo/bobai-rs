@@ -104,6 +104,8 @@ pub struct Parser {
     pub scouted: HashMap<i32, Seen>,
     pub prior: HashMap<i32, Seen>,
     pub ally: Option<Seen>,
+    /// Live snapshot from Duos Link. Never recorded as an observed board.
+    pub linked: Option<crate::link::Live>,
     pub wave: Option<Wave>,
     // Server state can be a whole combat ahead of the on-screen animation.
     playback: Option<State>,
@@ -694,6 +696,21 @@ impl Parser {
             if tag == "TURN" || tag == "STATE" || val == "MAIN_END" {
                 self.clear_pick()
             }
+        }
+        // A loss is logged just before the leaderboard moves, so the place saved
+        // with it can be too good. Losing the final used to count as first.
+        if tag == "PLAYER_LEADERBOARD_PLACE"
+            && self.finished
+            && let Ok(place) = val.parse::<i32>()
+            && self
+                .local()
+                .is_some_and(|(_, p)| p.s("PLAYSTATE") == "LOST" && p.n("HERO_ENTITY") == id)
+            && let (Some(game), Some(result)) = (self.completed.last_mut(), self.results.last_mut())
+            && place > game.place
+        {
+            game.place = place;
+            result.1 = place;
+            self.changes += 1;
         }
         if tag == "PLAYSTATE"
             && !self.finished

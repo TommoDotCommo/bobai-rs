@@ -520,8 +520,24 @@ pub struct Review {
 }
 
 impl Tape {
-    /// Surface concrete alternatives, at most one per lost turn. No causal score.
+    /// The three clearest alternatives. No causal score.
     pub fn highlights(&self) -> Vec<Review> {
+        let mut all = self.missed_buys();
+        all.truncate(3);
+        all
+    }
+    /// Every flagged decision in the order it was played.
+    pub fn mistakes(&self) -> Vec<usize> {
+        let mut all = self
+            .missed_buys()
+            .iter()
+            .map(|r| r.index)
+            .collect::<Vec<_>>();
+        all.sort_unstable();
+        all
+    }
+    /// Concrete alternatives, most notable first and at most one per lost turn.
+    fn missed_buys(&self) -> Vec<Review> {
         let mut candidates = Vec::new();
         for (index, step) in self.steps.iter().enumerate() {
             let s = &step.state;
@@ -598,7 +614,6 @@ impl Tape {
         candidates
             .into_iter()
             .filter(|(_, t, _)| used.insert(*t))
-            .take(3)
             .map(|(_, _, r)| r)
             .collect()
     }

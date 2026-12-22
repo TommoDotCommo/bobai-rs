@@ -28,11 +28,15 @@ pub struct Profile {
     pub wins: usize,
     pub complete: usize,
     pub review: Option<(usize, usize)>,
+    pub pace: crate::insights::Pace,
+    pub lesson: Option<crate::insights::Lesson>,
 }
 impl Profile {
     pub fn learn(records: &[(String, Tape)]) -> Self {
         let mut profile = Self {
             models: ["duos", "solo"].map(|m| crate::coach::Model::fit(records, m)),
+            pace: crate::insights::Pace::learn(records),
+            lesson: crate::insights::lesson(records),
             ..Default::default()
         };
         for (game, (_, t)) in records.iter().enumerate() {
@@ -138,6 +142,17 @@ impl Profile {
         Some(line)
     }
     pub fn apply(&self, v: &mut View, s: &State, p: &crate::log::Parser) {
+        // Repeat last game's takeaway once, before the first purchase matters.
+        if s.turn <= 1
+            && s.phase != "combat"
+            && let Some(l) = &self.lesson
+        {
+            v.notes
+                .push(("LESSON".into(), format!("Last game · {}", l.title)));
+        }
+        if let Some(line) = self.pace.warning(s) {
+            v.notes.insert(0, ("DIP".into(), line));
+        }
         if v.plan.first().is_some_and(|a| a.kind == "ROLL")
             && let Some(msg) = self.habits.hint(s)
         {

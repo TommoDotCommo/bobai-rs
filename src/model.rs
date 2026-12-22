@@ -353,6 +353,7 @@ pub struct Catalog {
     pub tribes: Vec<(String, f64, i32)>,
     pub guides: HashMap<String, (String, Vec<String>)>,
     pub warps: HashMap<String, f64>,
+    pub warp_samples: HashMap<String, (f64, i32)>,
     pub roles: HashMap<String, Vec<String>>,
 }
 pub fn num(v: &Value) -> i32 {

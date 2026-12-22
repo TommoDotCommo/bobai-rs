@@ -1,0 +1,129 @@
+# Changelog
+
+## 0.43
+
+### Live advice
+
+- **Timewarped Tavern.** BobAI compares complete purchases, since unspent Chronum is lost. It recommends the best basket and marks the cards when all five offers are showing.
+- **Weak-turn warning.** When your saved games show a stretch where your results usually drop, a DIP note appears if your board is smaller than the ones that held.
+- **Last game's lesson.** Overview picks one takeaway from your newest game. The overlay repeats it on turn one of the next.
+- **Full boards.** A minion waiting in hand now counts only for what it adds over the body it would replace. BobAI suggests far fewer buys that it has no room to play.
+- **Duos Link.** Optional. Two partners can share their hand, gold, board and plan during recruitment, and pass advice uses the live data.
+- **Hotkeys.** Ctrl+Shift+B hides or shows BobAI, Ctrl+Shift+F switches Focus and Details, and Ctrl+Shift+Left or Right changes tabs.
+
+### Control Centre
+
+- **Session recap.** Games, placements and final boards since you started playing, with a rating you can type in.
+- **Fight odds.** Replay charts the simulated win chance of each fight against what happened.
+- **Who was right?** Compares turns where you went against BobAI with similar turns where you didn't. It says so when there are too few fights to tell.
+- **Replay jumps.** Next disagreement and Next mistake go straight to the decisions worth reviewing.
+- **Simulator.** Build two boards or load them from a recorded fight or your live game. Share them as a text code.
+- **Setup.** BobAI detects when Hearthstone's Power logging is off and can turn it on. It also shows a notice when a newer release is available.
+- **Duos first.** Solo-only sections are hidden when all your saved games are Duos. Change this under Overlay.
+- Match and session tiles use cropped portraits.
+
+### Fixed
+
+- **Lost finals.** A lost final could be saved with the placement from before the last fight, so third place might be recorded as second. BobAI rereads the Hearthstone logs you still have once after updating and corrects those games.
+
+## 0.42 · Shopping opportunities
+
+The build guide shows the shop or Discover slots for a matching card even if you already own it. A pair or triple label counts eligible copies on your board and in hand. Locked and golden copies are excluded. Open Builds for the location details.
+
+The live summary prioritizes triples and visible key cards. Otherwise, when a missing key card can appear, it estimates your chance of finding one across the refreshes you can afford while reserving a standard minion purchase. The estimate includes free refreshes and assumes the pool and shop size stay unchanged. Hidden copies and changing prices can affect the actual odds.
+
+## 0.41 · Full build guide
+
+The right-hand guide keeps all key and support cards in view, including cards already on your board. Gold stars mark key cards and blue diamonds mark support. Hover over a tile to inspect its card. In short windows, the guide switches to a compact strip. The Builds tab lists the full roster with locations and flags cards outside the current lobby or pool.
+
+The shop and Discover markers use a single shaded badge. In narrow slots the star or diamond stands in for the role name.
+
+## 0.40 · Pinned builds
+
+Open Builds → Browse, choose a guide and click Pin, or use Strategy → Pin to overlay in the Control Centre. The right-hand guide tracks missing key cards and shows where to find matching cards. The pin stays across games and restarts until you switch builds or click Unpin.
+
+Gold ★ KEY and blue SUPPORT labels mark cards listed in the pinned guide in the Tavern and Discover offers. They appear alongside action advice, including in Focus mode. Pinning leaves purchase scoring and your Duos partner setting unchanged and adds no markers over your hand.
+
+With no build pinned, stars flag key cards from any guide. Turn off **Key cards before pinning** in Overlay settings to hide those stars.
+
+## 0.39 · Combat intelligence
+
+**Validation → Investigate unusual results** lists unmatched Duos handoffs and recorded team outcomes with a predicted probability of 20% or less among decisive outcomes. Select a match to inspect the wave in Combat Lab. The closest trial maximizes consecutive attacker and defender pairs, then uses matching stats to break ties. The first difference can reflect random targeting, missing events or trigger timing. It does not establish the cause of a loss.
+
+Combat now reads Impending Sacrifice, Wingmen and Spirit of the Beast attachments, handles Redemption, and tracks a pending Rapid Reanimation when the opening and first attack show a full board and a replacement Reborn body. Older recordings can recover effects from saved attachments. Where the random creation pool or prior Automaton count is unknown, Combat Lab may offer a labeled scenario based on later evidence. These scenarios use a matching new hand card or a base-stat Automaton seen in the attack log. They never count toward validation coverage or live odds.
+
+During recruitment BobAI tests moves to every slot against scouts up to two turns old. It screens moves with 40 trials and checks promising changes with 160, 320 and 600 trials. The hint labels the oldest scout turn and distinguishes 1v1 from four-board Duos comparisons. Average damage savings require known enemy tiers and a complete matchup. Shop refreshes reuse the search while combat inputs stay unchanged. The recommendation assumes the scouted boards stayed the same.
+
+## 0.38 · Combat lab
+
+Open **Replay → Combat lab** on a recorded turn, or select a flagged fight in **Validation**. Choose a wave to see the 320 simulation trials from the friendly board’s perspective. These odds cover only that wave. A partner can still win the team fight after a loss. Select an outcome to see an example, or use **Closest opening** to find the longest sequence of matching attacker and defender names and sides. The comparison highlights the first stat difference within those pairs. Duplicate cards, trigger timing and missing recorded attacks can affect the comparison.
+
+Choose **Test changes** to edit minion stats and keywords on either side. **Run comparison** reruns the same random seeds and shows the change in win percentage points. These hypothetical edits affect only this replay view and are discarded when you switch waves or reset. No simulation runs if required combat inputs are missing.
+
+## 0.37 · Automatic combat checks
+
+BobAI checks saved combats after a match is recorded or imported. The background checker exits when finished. It reuses unchanged results from the latest 60 recordings and rechecks them when BobAI or its card data changes. Open **Validation** to see the latest report. **Check saved combats** forces a full rerun. The equivalent commands are `bobai.exe combat-auto` for incremental checks and `bobai.exe combat-check` for a full rerun.
+
+The win comparison covers recorded wins and losses where the simulator produced at least one decisive outcome. It excludes ties from both sides of the comparison. The Brier score measures the mean squared error of those win probabilities. Lower is better. These are retrospective checks of recorded boards. They can include information that was unavailable during live play.
+
+BobAI saves the report in `combat-review.json` and per-game summaries and flagged combat inputs in `combat-checks.json` in the local cache. Flagged cases survive rotation of the source recordings. **Still unmatched** means the simulation has yet to reproduce the outcome. **Regressed** means it previously reproduced the outcome and now misses it. **Missing inputs** means the check could not run. A rare result can be absent from a finite set of simulations even when the mechanics are correct.
+
+## 0.36 · Combat events
+
+Open **Replay → Explore simulated fights** and select a wave. Choose a trial from 1 to 320 to see a possible sequence of strikes, triggered damage, shield losses, deaths, summons and Reborn. The trial uses the same starting boards and random seed as the corresponding sample in the wave estimate. Only the selected example collects events. The result is for that wave alone. **Recorded attacks** shows the original game log separately.
+
+The simulator tracks individual minions through summons and replacements, resolves triggered damage before the next strike, and tracks immediate Whelp attacks separately from the regular attack order. Simultaneous deaths enter the resurrection pool together. Recruit projections can trigger Jaws of Death and recognize magnetic Replicating Menace effects when the log supplies them. Captured boards skip previously resolved opening effects.
+
+Event traces show modeled actions and omit some stat changes. Hidden effects, trigger ordering and random summons remain sources of uncertainty. A missing required effect can still block a simulation.
+
+## 0.35 · Combat timeline
+
+In **Replay**, select a turn, then choose a stage in the combat strip. Select it again to collapse the boards. **Recruit end** shows your board and hand at the end of shopping. **Opening** shows the first visible matchup when the battle-starting marker clears. **First attack** and subsequent waves show the boards at attack time, including damaged survivors. **Final hit** shows the boards at the hero attack when observed. The damage taken is the change in your combined health and armor over combat.
+
+Open **Changes before the first attack** to compare the opening with the first attack. A partner may already have taken over an empty board. Open **Attached enchantments** to inspect effects grouped under their host cards. Hover an effect for its card ID and observed script values. These values have different meanings for different cards.
+
+Only recorded stages appear. Use **Data & learning → Import logs** to add matching stages to older games while the original logs are available. Combat odds still use the first attack and handoff boards. The earlier snapshots are for review and do not cause opening effects to run twice.
+
+## 0.34.2 · Combat updates
+
+Battlecruiser uses the observed upgrade values for its opening shot, Rally and Deathrattle. Captured waves already include opening damage. Timewarped Converter uses the recorded Deity buff on each trigger. Import matching logs to recover Battlecruiser upgrades for older recordings.
+
+Validation now reports when a single partner taking over is consistent with a stalemate. Flagged handoffs show the wave, heroes and which side changed. Where an attack log exists, the report can also identify a card that appeared after the opening snapshot. This may be a normal summon.
+
+## 0.34.1 · Hand restrictions
+
+The recruit panel shows **Locked** for unavailable cards and **Hold** for minions that would die if played this turn. H1 means the leftmost card in hand. BobAI waits for the game to clear the restriction before suggesting a play. It also avoids passing these cards or selling a minion to make room for one. It does not plan deliberate sacrifices to trigger Deathrattles.
+
+Combat treats a summon from hand separately from playing a card. Sneed’s New Shredder can use a Tomb Turned minion. The simulator assumes locked minions are unavailable to Shredder but still contribute to hand stat totals. Reimporting matching logs can add missing Tomb Turning warnings without changing the recorded advice.
+
+## 0.34 · Checking saved combats
+
+Open **Validation → Check saved combats** or run `bobai.exe combat-check`. The check reads up to 60 local recordings, including games whose raw logs have rotated out. It writes the latest report to `combat-review.json` in the local cache. Use **Import logs** to fill gaps in older combat snapshots when the matching Power logs still exist.
+
+Each supported wave gets 320 trials. Each complete supported Duos round with a recorded win or loss gets 800 trials. A handoff is inferred from the next pairing in the same turn. A change of players can result from a stalemate. The check lists those inferences separately from recorded team results. Select a flagged match in Validation to inspect the turn. A flag means no trial reproduced that outcome. Small samples, missing effects and incomplete snapshots can all cause flags. Coverage and flags alone do not measure calibration.
+
+Combat now tracks remaining shield hits, magnetic Auto Assemblers, observed Avenge progress, active player Blood Gem values and Deity countdowns where exposed. It also carries effects through Duos fights and allows an unused reserve to fight after a stalemate. Trials keep the requested sample count. Percentages are rounded to whole numbers, with at least one point for each observed outcome.
+
+Combat remains an approximation. Random summon pools, simultaneous triggers, mid-combat copies, Deity buff distribution and hidden effects can diverge from the game. Unknown Deathrattles and missing required values can block a forecast. Old recordings without the original logs may lack these details.
+
+## 0.32.4 · Combat estimates
+
+[Macaw](https://hearthstone.blizzard.com/en-gb/battlegrounds/62230-monstrous-macaw/) triggers the leftmost eligible Deathrattle. Hand and shop rewards such as Flying Monkey's Bananas consume the trigger without changing combat stats directly. Move Goldrinn to the left of Flying Monkey if you want Macaw to trigger Goldrinn. Unrecognized triggers are reported by the name of the card carrying them.
+
+Ghastcoiler samples the local catalog of pool Deathrattles. Kangor's Apprentice uses the first friendly Mechs that died, with their printed stats. These rules follow the approach in [Twan van Laarhoven's simulator](https://github.com/twanvl/hearthstone-battlegrounds-simulator/blob/b02bc5ce8934c1a5aa1e39e04e4ac78d642fbb65/src/minion_events.cpp#L136-L145). BobAI uses its own Rust implementation and the installed card definitions.
+
+The simulator resolves Jailbird Juggernaut's Golem before the main attack when there is room. [Resilient](https://hearthstone.blizzard.com/en-gb/news/24315645/patch-372-is-now-live-battlegrounds-season-15-new-event-and-more) halves incoming attack damage, rounded up. First-attack snapshots skip already resolved opening effects.
+
+Estimates approximate random summon pools, keyword choices, stacked effects, Deity buffs on visible minions, Sandy copies and improving Rally stats. Generated minions can have effects that are only partially modeled. Hidden hand contents, missing counters, unknown Battlecries and unobserved Stitched Salvager victims can still prevent a forecast. Replay coverage counts fights with enough data to simulate and does not measure accuracy.
+
+## 0.32 · Comparing decisions
+
+**Overlay and Live game.** The ranked recruit search compares visible purchase, play, pass, sale and upgrade sequences. A sale can also fund a specific immediate buy and play when one gold short. Refresh and Freeze are terminal choices because the next shop is unknown. A targeted refresh needs a standard buy reserve or a free refresh. The planner can still spend spare gold on a fallback refresh. Freeze protects unaffordable triples and build engines. The advisor checks hero powers separately.
+
+**Compare plans.** The score gaps describe the best sequence found for each opening move. Gold and attack plus health changes cover the modeled sequence. The search stops at unknown reveals. Close calls are under one point apart. A clear lead needs at least four points. Conditional recommendations rely on a refresh, freeze or partner pass. Labels are relative to the searched moves. A single scored line provides no confidence comparison.
+
+**Two-turn outlook.** Builds compares upgrade routes and values engines with supporting pieces. The growth scenario tracks positive attack plus health changes between the first observed recruit decisions of consecutive turns for matching entity and card IDs. It drops sold pieces. Repeating buffs may overestimate one-off effects. Duos suggestions include the portal cost and use recent partner boards. Confirm partner intent, hand space and portal availability before passing.
+
+**Before combat.** Validation reconstructs the last eligible recruit forecast separately from replay simulations that know the opening boards. Live odds require scouts at most two turns old. Older estimates appear in their own validation group. Repeat scouting can produce a stress scenario when at least two thirds of the lineup remains. It spreads observed growth evenly across existing bodies, capped at one third of current total stats. The paired Brier scores compare both scenarios on the same decisive fights. Small samples cannot establish accuracy.
+
+**Local review.** New recordings retain up to four ranked opening lines. Re-evaluate older decisions with the current catalogue and saved partner board. Run `bobai.exe recheck` to check saved plans without needing the original logs. Missing scouting and manual settings can change the reconstruction. Data & learning counts the next observed buy, refresh, freeze or upgrade after a paid refresh within a turn. The personal hint requires eight observations in its mode and budget group.

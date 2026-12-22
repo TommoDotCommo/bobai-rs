@@ -240,6 +240,13 @@ impl Catalog {
             }
         }
         for row in list(&stats["timewarped"]) {
+            // Small samples are shrunk where they are used.
+            if num(&row["taken"]) >= 10
+                && let Some(avg) = row["avg"].as_f64().filter(|a| (1.0..=8.).contains(a))
+            {
+                self.warp_samples
+                    .insert(txt(&row["id"]).into(), (avg, num(&row["taken"])));
+            }
             if num(&row["taken"]) >= 30 {
                 self.warps
                     .insert(txt(&row["id"]).into(), row["avg"].as_f64().unwrap_or(4.));
@@ -475,6 +482,10 @@ pub fn check_updates(root: &Path) {
         .ok()
         .and_then(|t| t.elapsed().ok())
         .is_some_and(|d| d.as_secs() < 86400);
+    if !fresh {
+        // A private or missing release page is not worth reporting.
+        let _ = crate::setup::check_release(root);
+    }
     if !fresh && let Err(err) = refresh(root) {
         let _ = fs::write(
             root.join("update-report.txt"),

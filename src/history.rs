@@ -185,6 +185,11 @@ impl History {
             }
             count+=tx.execute("INSERT INTO matches VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(session,started) DO NOTHING",
                 params![session,r.start,r.mode,r.place,r.turn,r.hero,r.build,r.board_turn])?;
+            // Correct games saved before the final leaderboard update arrived.
+            tx.execute(
+                "UPDATE matches SET place=? WHERE session=? AND started=? AND place<?",
+                params![r.place, session, r.start, r.place],
+            )?;
             if !r.tape.steps.is_empty() {
                 let sql = if r.tape.engine.is_empty() {
                     "INSERT INTO recordings VALUES(?,?,?) ON CONFLICT(session,started) DO NOTHING"
@@ -262,7 +267,8 @@ impl History {
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("Power.log");
-        let stamp = format!("{}-{:?}", meta.len(), meta.modified()?);
+        // Raise the revision to read every remaining log once more after a parser fix.
+        let stamp = format!("{}-{:?}-r2", meta.len(), meta.modified()?);
         if changed_only
             && self.0.query_row(
                 "SELECT EXISTS(SELECT 1 FROM scanned WHERE session=? AND name=? AND stamp=?)",

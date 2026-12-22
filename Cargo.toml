@@ -1,6 +1,6 @@
 [package]
 name="bobai"
-version="0.42.0"
+version="0.43.0"
 edition="2024"
 publish=false
 default-run="bobai"
@@ -16,6 +16,7 @@ ureq="2"
 time={version="0.3",features=["parsing","formatting"]}
 rusqlite = { version = "0.32", features = ["bundled"] }
 rayon = "1.11"
+ring = "0.17.14"
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version="0.31.1", default-features=false, features=["glow","default_fonts"] }

@@ -145,7 +145,7 @@ impl Surface {
         if tab == 4
             && let Some(p) = pages.get(index)
         {
-            self.meta_header(p);
+            self.meta_header(pages, p);
             return;
         }
         if let Some(active) = pin {

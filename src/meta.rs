@@ -5,12 +5,24 @@ const SECTIONS: [(&str, &str); 3] = [
     ("Solo heroes", "Solo"),
     ("Solo tribes", "Tribes"),
 ];
+/// Sections present in this list. Solo pages may be hidden for Duos players.
+fn sections(pages: &[Page]) -> Vec<(&'static str, &'static str)> {
+    SECTIONS
+        .into_iter()
+        .filter(|(title, _)| pages.iter().any(|p| p.title == *title))
+        .collect()
+}
+pub(super) fn hide_solo(pages: &mut Vec<Page>) {
+    pages.retain(|p| p.title == SECTIONS[0].0);
+}
 pub(super) fn select(pages: &[Page], index: usize, x: i32) -> usize {
     let Some(page) = pages.get(index) else {
         return 0;
     };
     if (32..320).contains(&x) {
-        let section = SECTIONS[((x - 32) / 96) as usize].0;
+        let list = sections(pages);
+        let i = (x - 32) as usize * list.len() / 288;
+        let section = list.get(i).map_or("", |s| s.0);
         return pages
             .iter()
             .position(|p| p.title == section)
@@ -33,14 +45,23 @@ pub(super) fn select(pages: &[Page], index: usize, x: i32) -> usize {
     }
 }
 impl Surface {
-    pub(super) unsafe fn meta_header(&self, page: &Page) {
+    pub(super) unsafe fn meta_header(&self, pages: &[Page], page: &Page) {
         self.center(0, NAV, 32, 26, HUD_LILAC, "‹");
         self.center(320, NAV, 32, 26, HUD_LILAC, "›");
-        for (i, (title, short)) in SECTIONS.iter().enumerate() {
-            let x = 34 + i as i32 * 96;
+        let list = sections(pages);
+        let w = 288 / list.len().max(1) as i32;
+        for (i, (title, short)) in list.iter().enumerate() {
+            let x = 34 + i as i32 * w;
             let active = *title == page.title;
-            self.round(x, NAV + 4, 92, 30, 9, if active { MINT } else { TILE });
-            self.center(x, NAV + 8, 92, 16, if active { BG } else { LIGHT }, short);
+            self.round(x, NAV + 4, w - 4, 30, 9, if active { MINT } else { TILE });
+            self.center(
+                x,
+                NAV + 8,
+                w - 4,
+                16,
+                if active { BG } else { LIGHT },
+                short,
+            );
         }
     }
     pub(super) unsafe fn rankings(

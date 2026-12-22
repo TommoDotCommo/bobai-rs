@@ -127,7 +127,7 @@ fn run_app() -> Result<()> {
     );
     if matches!(cmd, "--help" | "help" | "-h") {
         println!(
-            "bobai check | combat-check | combat-auto | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
+            "bobai check | combat-check | combat-auto | insights | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
         );
         return Ok(());
     }
@@ -182,11 +182,20 @@ fn run_app() -> Result<()> {
             let r = bobai::regression::run(&root, &cat, cmd == "combat-check")?;
             println!("{}", r.summary());
             println!("{}", r.calibration.summary());
+            // Refresh the decision report in the same background pass.
+            println!("{}", bobai::insights::run(&root, &cat)?.summary());
             let c = r.regression;
             println!(
                 "{} games reused · {} cases reproduced · {} unmatched · {} blocked · {} regressions",
                 c.reused, c.passed, c.unresolved, c.blocked, c.regressed
             );
+        }
+        "insights" => {
+            let r = bobai::insights::run(&root, &cat)?;
+            println!("{}", r.summary());
+            for g in &r.groups {
+                println!("{} · {} · {}", g.title(), g.detail(), g.verdict);
+            }
         }
         "recheck" => {
             let games = bobai::history::History::open(&root)?.recordings()?;

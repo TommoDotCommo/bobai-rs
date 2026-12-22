@@ -124,6 +124,7 @@ pub fn build_badges(s: &State, cat: &Catalog, pin: Option<&Build>, base: &[Badge
     let (zone, count, cards) = match s.phase.as_str() {
         "recruit" if !s.alternate && s.choices.is_empty() => (0, s.shop.len(), &s.shop),
         "pick" if !s.alternate && (2..=4).contains(&s.slots) => (3, s.slots, &s.choices),
+        "pick" if s.alternate && s.slots == 5 => (WARP_ZONE, s.slots, &s.choices),
         _ => return badges,
     };
     for mark in badges
@@ -224,6 +225,8 @@ pub fn pin_target(page: &Page) -> Option<&str> {
     }
 }
 
+/// Marker row for the five-card Timewarped Tavern.
+pub const WARP_ZONE: usize = 5;
 pub const TABS: [&str; 6] = ["Lobby", "Shop", "Cards", "Builds", "Meta", "Runs"];
 #[derive(Clone, Default, Serialize)]
 pub struct Badge {
@@ -285,7 +288,8 @@ impl View {
             return self.notes.iter().find(|(k, _)| k == "RISK");
         }
         [
-            "CLEAVE", "ORDER", "GROWTH", "TEAM", "ODDS", "VS", "POWER", "ALLY", "DUOS", "PLAN",
+            "LESSON", "DIP", "CLEAVE", "ORDER", "GROWTH", "TEAM", "ODDS", "VS", "POWER", "ALLY",
+            "DUOS", "PLAN",
         ]
         .iter()
         .find_map(|label| self.notes.iter().find(|(k, _)| k == label))
@@ -847,7 +851,50 @@ fn build_view(
         .scouted
         .get(&s.next)
         .filter(|e| (1..=4).contains(&(s.turn - e.turn)));
-    let mut partner = Partner::new(&s, cat, p.ally.as_ref(), manual);
+    let teammate = p
+        .lobby(cat)
+        .into_iter()
+        .find(|r| r.5 == "Ally")
+        .map(|r| r.2);
+    let live = p
+        .linked
+        .as_ref()
+        .zip(teammate.as_ref())
+        .filter(|(l, hero)| {
+            matches!(s.phase.as_str(), "recruit" | "pick") && l.matches(&s, &hero.card_id)
+        });
+    let live_board = live
+        .filter(|(l, _)| !l.board.is_empty())
+        .map(|(l, hero)| l.seen(&s, &hero.name));
+    let live = live.map(|(l, _)| l);
+    let mut partner = Partner::new(&s, cat, live_board.as_ref().or(p.ally.as_ref()), manual)
+        .with_live(cat, live, manual);
+    if let Some(l) = live {
+        let wanted = l.wanted();
+        let mut text = format!("Live · {}g · hand {}/10", l.gold, l.hand.len());
+        if !wanted.is_empty() {
+            text += &format!(" · needs {}", wanted.join(", "));
+        }
+        if !l.plan.is_empty() {
+            text += &format!(" · next: {}", l.plan);
+        }
+        v.note("ALLY", &text);
+        let mut rows = vec![row(text, "Shared by your partner through Duos Link.", "")];
+        for (place, cards) in [("Board", &l.board), ("Hand", &l.hand)] {
+            for c in cards {
+                rows.push(row(
+                    &c.name,
+                    format!(
+                        "{place} · {}{}",
+                        c.stats(),
+                        if c.golden { " · Golden" } else { "" }
+                    ),
+                    &c.card_id,
+                ));
+            }
+        }
+        v.tabs[1].push(page("Partner live", rows));
+    }
     if s.next_partner > 0 && s.next_partner != s.next {
         partner.rival = p.scouted.get(&s.next_partner)
     }
@@ -943,13 +990,23 @@ fn build_view(
         v.picking = true;
         let mut rows = vec![];
         let choices = ranked_offers(&s, cat);
+        // Only the full five-card shop has a known layout. A second purchase
+        // renumbers the remaining offers, so the panel carries that step.
+        let warp = s.alternate && s.slots == 5;
+        let basket = v
+            .plan
+            .iter()
+            .map(|a| a.target_entity_id)
+            .collect::<Vec<_>>();
         for (i, offer) in choices.iter().enumerate() {
             let c = offer.card;
             let text = cat.description(c).map_or("", |d| d.text.as_str());
             let mut name = c.name.clone();
             if let Some((avg, n)) = cat.hero_stats(c, &s.mode) {
                 name += &format!(" · {avg:.2} ({n})")
-            } else if s.alternate || c.card_type == "BATTLEGROUND_TRINKET" {
+            } else if s.alternate {
+                name += &format!(" · {} Chronum", c.cost)
+            } else if c.card_type == "BATTLEGROUND_TRINKET" {
                 name += &format!(" · {}g", c.cost)
             }
             let detail = if c.card_type == "HERO" || offer.reason.is_empty() {
@@ -958,6 +1015,19 @@ fn build_view(
                 format!("{} · {text}", offer.reason)
             };
             rows.push(row(name, detail, &c.card_id));
+            if warp && basket.contains(&c.entity_id) {
+                v.badge(
+                    WARP_ZONE,
+                    s.slots,
+                    c,
+                    if basket.len() > 1 {
+                        format!("BUY {}", c.cost)
+                    } else {
+                        "BUY".into()
+                    },
+                    String::new(),
+                )
+            }
             if !s.alternate && (2..=4).contains(&s.slots) {
                 v.badge(
                     if c.card_type == "HERO" { 4 } else { 3 },
@@ -2208,8 +2278,10 @@ mod tests {
     }
     #[test]
     fn grade_merges_by_shop_position_only() {
-        let mut cat = Catalog::default();
-        cat.turns = crate::turn_stats::tests::feed();
+        let cat = Catalog {
+            turns: crate::turn_stats::tests::feed(),
+            ..Default::default()
+        };
         let mut s = crate::turn_stats::tests::state();
         let mut v = View::default();
         v.badge(1, 2, &s.shop[1], "PLAY", "".into());

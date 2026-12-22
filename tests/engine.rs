@@ -395,6 +395,85 @@ fn playback_stops_only_on_the_local_final_result() {
 }
 
 #[test]
+fn duos_link_reaches_the_live_view_for_the_right_partner_only() {
+    let cat = Catalog::default();
+    let mut p = Parser::default();
+    for l in stream().lines() {
+        p.feed_live(l, &cat);
+    }
+    for m in [
+        "TAG_CHANGE Entity=User tag=BACON_DUO_TEAMMATE_PLAYER_ID value=5",
+        "TAG_CHANGE Entity=40 tag=PLAYER_LEADERBOARD_PLACE value=1",
+        "FULL_ENTITY - Creating ID=41 CardID=PartnerHero",
+        "tag=PLAYER_ID value=5",
+        "tag=CONTROLLER value=12",
+        "tag=ZONE value=SETASIDE",
+        "tag=CARDTYPE value=HERO",
+        "tag=HEALTH value=30",
+        "tag=PLAYER_LEADERBOARD_PLACE value=2",
+    ] {
+        p.feed_live(&format!("GameState.DebugPrintPower() - {m}"), &cat);
+    }
+    p.feed_live("GameState.DebugPrintOptions() - id=1", &cat);
+    let turn = p.displayed_state(&cat).unwrap().turn;
+    let twin = card("Twin", 2, 2);
+    let mut live = bobai::link::Live {
+        turn,
+        hero: "PartnerHero".into(),
+        gold: 6,
+        tier: 3,
+        plan: "Buy Twin".into(),
+        hand: vec![twin.clone(), twin],
+        ..Default::default()
+    };
+    let mut note = |live: &bobai::link::Live| {
+        p.linked = Some(live.clone());
+        let v = bobai::view::live_view(&p, &cat, false, None, None);
+        let page = v.tabs[1].iter().any(|x| x.title == "Partner live");
+        let text = v
+            .notes
+            .into_iter()
+            .find(|(k, t)| k == "ALLY" && t.starts_with("Live"));
+        assert_eq!(page, text.is_some());
+        text.map(|x| x.1)
+    };
+    let text = note(&live).unwrap();
+    assert!(
+        text.contains("6g · hand 2/10 · needs Twin · next: Buy Twin"),
+        "{text}"
+    );
+    live.hero = "Stranger".into();
+    assert_eq!(note(&live), None);
+    live.hero = "PartnerHero".into();
+    live.turn += 1;
+    assert_eq!(note(&live), None);
+}
+#[test]
+fn losing_the_final_uses_the_later_leaderboard_place() {
+    let cat = Catalog::default();
+    let mut p = Parser::default();
+    for l in stream().lines() {
+        p.feed_live(l, &cat);
+    }
+    let mut feed = |entity: &str, tag: &str, value: &str| {
+        p.feed_live(
+            &format!(
+                "GameState.DebugPrintPower() - TAG_CHANGE Entity={entity} tag={tag} value={value}"
+            ),
+            &cat,
+        );
+        p.completed.last().map(|g| g.place)
+    };
+    let hero = "40";
+    let place = "PLAYER_LEADERBOARD_PLACE";
+    feed(hero, place, "1");
+    assert_eq!(feed("User", "PLAYSTATE", "LOST"), Some(1));
+    assert_eq!(feed("9999", place, "4"), Some(1));
+    assert_eq!(feed(hero, place, "2"), Some(2));
+    assert_eq!(feed(hero, place, "1"), Some(2));
+    assert_eq!(p.results.last().unwrap().1, 2);
+}
+#[test]
 fn hand_restrictions_follow_entities_and_expire() {
     let cat = Catalog::default();
     let mut p = Parser::default();

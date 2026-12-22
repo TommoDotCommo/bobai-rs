@@ -194,16 +194,24 @@ pub fn team_plan(s: &State, p: &Partner) -> Option<String> {
         .filter(|(c, cost)| c.minion() && !c.golden && *cost <= s.gold && s.copies(c) == 0)
         .filter_map(|(c, cost)| {
             let triple = c.ally_triple
-                || a.board
-                    .iter()
-                    .filter(|x| !x.golden && x.name == c.name)
-                    .count()
-                    >= 2;
+                || p.live.map_or_else(
+                    || {
+                        a.board
+                            .iter()
+                            .filter(|x| !x.golden && x.name == c.name)
+                            .count()
+                    },
+                    |l| l.copies(&c.name),
+                ) >= 2;
             (triple || p.build.is_some_and(|b| b.engines.contains(&c.name)))
                 .then_some((triple, c, cost))
         })
         .max_by_key(|(triple, _, cost)| (*triple, -cost));
-    let mut text = format!("{lead}. Ally was tier {} on turn {}.", a.tier, a.turn);
+    let mut text = if p.live.is_some() {
+        format!("{lead}. Ally is tier {} now.", a.tier)
+    } else {
+        format!("{lead}. Ally was tier {} on turn {}.", a.tier, a.turn)
+    };
     if let Some((triple, c, cost)) = target {
         text += &format!(
             " · {} for {} costs {cost}g with pass ({}g left). Check portal and partner space.",

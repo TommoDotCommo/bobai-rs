@@ -93,7 +93,7 @@ pub(super) fn primary(label: &str) -> egui::Button<'_> {
         .corner_radius(8.)
         .min_size(vec2(145., 37.))
 }
-fn fit(ui: &Panel, text: &str, font: FontId, width: f32) -> String {
+pub(super) fn fit(ui: &Panel, text: &str, font: FontId, width: f32) -> String {
     let mut t = text.to_owned();
     if ui
         .painter()
@@ -197,6 +197,8 @@ impl Landscape {
             4 => (3, "STRATEGY", "Build guides"),
             5 => (0, "CUSTOMISE", "Overlay"),
             6 => (1, "LOCAL HISTORY", "Data & learning"),
+            8 => (2, "TEST A FIGHT", "Simulator"),
+            9 => (0, "PLAY TOGETHER", "Duos Link"),
             _ => (3, "SIMULATION", "Validation"),
         };
         let r = self.banner(ui, n, (ui.available_width() / 8.4).clamp(86., 135.));
@@ -384,7 +386,7 @@ impl Desk {
         let most_recent = g.and_then(|g| {
             self.records
                 .iter()
-                .position(|(name, _)| *name == format!("{} · #{} {}", g.start, g.place, g.hero))
+                .position(|(name, _)| *name == progress::record_name(g))
         });
         let button = Rect::from_min_size(base + vec2(0., 39.), vec2(154., 39.));
         if ui
@@ -406,6 +408,8 @@ impl Desk {
         }
         ui.advance_cursor_after_rect(r);
         ui.add_space(6.);
+        self.session(ui);
+        self.lesson(ui);
         for mode in ["duos", "solo"] {
             let games = self
                 .games
@@ -510,37 +514,8 @@ impl Desk {
                         if let Some(s) = tape.steps.iter().rev().find(|s| !s.state.board.is_empty())
                         {
                             let size = ((width - 28. - 6. * 4.) / 7.).min(35.);
-                            for (slot, unit) in s.state.board.iter().take(7).enumerate() {
-                                let tile = Rect::from_min_size(
-                                    c + vec2(slot as f32 * (size + 4.), 83.),
-                                    vec2(size, size),
-                                );
-                                if !self.art.thumbnail(ui, &unit.card_id, tile) {
-                                    p.text(
-                                        tile.center(),
-                                        Align2::CENTER_CENTER,
-                                        unit.name
-                                            .split_whitespace()
-                                            .take(2)
-                                            .filter_map(|part| part.chars().next())
-                                            .collect::<String>(),
-                                        FontId::proportional(13.),
-                                        MUTED,
-                                    );
-                                }
-                                inspect(
-                                    &ui.interact(tile, res.id.with(slot), Sense::hover()),
-                                    &unit.card_id,
-                                );
-                                if unit.golden {
-                                    p.rect_stroke(
-                                        tile,
-                                        6.,
-                                        Stroke::new(1.5_f32, HONEY),
-                                        StrokeKind::Inside,
-                                    );
-                                }
-                            }
+                            self.art
+                                .strip(ui, &s.state.board, c + vec2(0., 83.), size, res.id);
                         }
                         if res
                             .on_hover_cursor(egui::CursorIcon::PointingHand)

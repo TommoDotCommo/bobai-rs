@@ -562,6 +562,18 @@ pub(super) fn nav(ui: &mut Panel, i: usize, name: &str, active: bool) -> bool {
                 line(x, y, x, 7.);
             }
         }
+        8 => {
+            line(-8., -8., 6., 6.);
+            line(8., -8., -6., 6.);
+            line(-8., 3., -3., 8.);
+            line(8., 3., 3., 8.);
+        }
+        9 => {
+            for x in [-5., 5.] {
+                p.circle_stroke(point(x, 0.), 4.5, st);
+            }
+            line(-2., 0., 2., 0.);
+        }
         _ => {
             p.circle_stroke(c, 9., st);
             line(-5., 0., -1., 4.);
