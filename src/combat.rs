@@ -2,11 +2,15 @@
 use crate::model::*;
 use std::{collections::VecDeque, sync::Mutex};
 
+mod timewarp;
+pub use timewarp::follows;
+
 #[derive(Clone, Copy)]
 enum DamageSource {
     Warden,
     Baneling,
     Battlecruiser,
+    Ragnaros,
 }
 
 #[derive(Clone, Copy)]
@@ -75,6 +79,15 @@ struct Unit<'a> {
     keeps: u8,
     avenge_every: u8,
     losses: u8,
+    /// Damage a Divine Shield just stopped.
+    blocked: i32,
+    /// A Divine Shield it keeps after the fight.
+    gifted: bool,
+    /// Other minions' Deathrattles belong to it, see `Side::learned`.
+    taught: bool,
+    /// Deathrattles handed over by Leapfroggers and Nightmares, then golden ones.
+    frogs: [u8; 2],
+    nightmares: [u8; 2],
 }
 impl<'a> Unit<'a> {
     fn aberration(&self) -> bool {
@@ -135,6 +148,11 @@ impl<'a> Unit<'a> {
             keeps: 0,
             avenge_every: 0,
             losses: 0,
+            blocked: 0,
+            gifted: false,
+            taught: false,
+            frogs: [0; 2],
+            nightmares: [0; 2],
             a: c.attack,
             h: c.health,
             base: def.map_or(c.attack, |d| d.attack),
@@ -194,6 +212,11 @@ impl<'a> Unit<'a> {
             kept: (0, 0),
             lost: 0,
             losses: 0,
+            blocked: 0,
+            gifted: false,
+            taught: false,
+            frogs: [0; 2],
+            nightmares: [0; 2],
             taunt: k & 1 != 0,
             shield: k & 2 != 0,
             wind: k & 4 != 0,
@@ -215,6 +238,7 @@ impl<'a> Unit<'a> {
         }
         target.last_health = target.last_health.max(target.h);
         if target.shield {
+            target.blocked += self.a;
             if target.tags.extra_shields > 0 {
                 target.tags.extra_shields -= 1;
             } else {
@@ -267,6 +291,10 @@ pub enum Cue {
     /// The seventh minion arrived.
     Fills,
     Survives,
+    /// It killed a minion.
+    Kills,
+    /// A friendly minion was summoned.
+    Summons,
     /// The minion itself died, once however many Deathrattles ran.
     Falls,
 }
@@ -346,8 +374,14 @@ struct Side<'a> {
     reanimation: Option<(usize, Unit<'a>)>,
     deaths: u32,
     power: Option<FightPower>,
-    /// Deathrattles each Fish of N'Zoth gained, by its serial number.
+    /// Deathrattles a minion gained from others, by its serial number.
     learned: Vec<(u32, Unit<'a>)>,
+    /// The same for Rallies.
+    rallies: Vec<(u32, Unit<'a>)>,
+    /// The Tavern Tier behind this board. Zero if nobody told.
+    tier: i32,
+    /// A Timewarped minion is here, so their effects are worth a look.
+    warped: bool,
 }
 impl<'a> Side<'a> {
     fn new(board: &'a [Card], cat: &'a Catalog, g: Gems) -> Self {
@@ -392,7 +426,7 @@ impl<'a> Side<'a> {
             .iter()
             .find_map(|c| c.shredder_hand.as_deref())
             .unwrap_or_default();
-        Self {
+        let mut side = Self {
             ledger: None,
             pools,
             deity: None,
@@ -450,7 +484,15 @@ impl<'a> Side<'a> {
             deaths: 0,
             power: None,
             learned: vec![],
-        }
+            rallies: vec![],
+            tier: 0,
+            warped: board
+                .iter()
+                .chain(hand_stats)
+                .any(|c| c.name.starts_with("Timewarped ")),
+        };
+        side.reopen();
+        side
     }
     fn from_seen(s: &'a crate::log::Seen, cat: &'a Catalog) -> Self {
         let mut side = Self::new(&s.board, cat, s.gems);
@@ -464,6 +506,7 @@ impl<'a> Side<'a> {
             .as_ref()
             .map(|c| ((c.zone_position - 1).max(0) as usize, Unit::from(c, cat)));
         self.deity = s.deity;
+        self.tier = s.tier;
         self.whelp = s.whelp;
         self.power = s.power;
         self.secrets = traps(&s.secrets);
@@ -501,13 +544,18 @@ impl<'a> Side<'a> {
                 .map(|p| p.mult() as u8)
                 .max()
                 .unwrap_or(0);
+            let all = if timewarp::dragon(&self.units[i]) {
+                self.poetry()
+            } else {
+                0
+            };
             let u = &mut self.units[i];
             let own = if u.name == "Tarecgosa" {
                 u.mult() as u8
             } else {
                 0
             };
-            u.keeps = own.max(near)
+            u.keeps = own.max(near).max(all)
         }
         self.ledger = Some(Box::new(Ledger {
             seat,
@@ -555,11 +603,12 @@ impl<'a> Side<'a> {
         };
         let k = &mut l.out.kept[slot];
         (k.a, k.h) = u.kept;
+        k.shield = u.gifted && !old.shield;
         if u.keeps > 0 {
             let n = i32::from(u.keeps);
             (k.a, k.h) = (n * (u.a - old.a).max(0), n * (u.h + u.lost - old.h).max(0));
             k.taunt = u.taunt && !old.taunt;
-            k.shield = u.shield && !old.shield;
+            k.shield |= u.shield && !old.shield;
             k.reborn = u.reborn && !old.reborn;
             k.windfury = u.wind && !old.wind;
             k.venomous = u.venom && !old.venom
@@ -573,7 +622,7 @@ impl<'a> Side<'a> {
     fn stand_down(&mut self) {
         for u in std::mem::take(&mut self.units) {
             self.take_home(&u);
-            if u.name == "Free Travel Winner" {
+            if matches!(u.name, "Free Travel Winner" | "Timewarped Winner") {
                 self.note(u, Cue::Survives)
             }
         }
@@ -602,7 +651,7 @@ impl<'a> Side<'a> {
                 self.note(c, Cue::Falls)
             }
             self.notice("Crypt Crawler", Cue::FriendDies);
-            if has_death(&c) {
+            if own_death(&c) {
                 self.notice("Shackled Shade", Cue::DeathrattleDies)
             }
             for i in 0..self.units.len() {
@@ -628,7 +677,8 @@ impl<'a> Side<'a> {
         self.death_effects(i, c, rng);
     }
     fn death_effects(&mut self, i: usize, c: Unit<'a>, rng: &mut StdRng) {
-        if has_death(&c) {
+        self.mourn(&c);
+        if own_death(&c) {
             for u in &self.units {
                 if u.name == FISH && u.serial != c.serial {
                     let gained = std::iter::repeat_n((u.serial, c), u.mult() as usize);
@@ -676,11 +726,7 @@ impl<'a> Side<'a> {
             }
         }
         if blessings > 0 {
-            self.beasts += blessings;
-            for u in self.units.iter_mut().filter(|u| u.beast) {
-                u.a += blessings;
-                u.h += blessings;
-            }
+            self.bless(blessings)
         }
         if deity > 0 {
             self.deity_buff(deity, deity);
@@ -831,6 +877,7 @@ impl<'a> Side<'a> {
         }
     }
     fn copy_partner(&mut self, ally: &Self, rng: &mut StdRng) {
+        self.warped |= ally.warped;
         for u in self
             .units
             .iter_mut()
@@ -842,12 +889,8 @@ impl<'a> Side<'a> {
             let mut candidates = ally.units.iter().filter(|c| c.h == hp);
             let n = candidates.clone().count();
             let mut copy = *candidates.nth(rng.gen_range(0..n)).unwrap();
-            if u.gold && !copy.gold {
-                copy.gold = true;
-                copy.a += copy.base;
-                copy.h += copy.base_health;
-                copy.base *= 2;
-                copy.base_health *= 2;
+            if u.gold {
+                copy.gild()
             }
             copy.opened = true;
             copy.serial = u.serial;
@@ -914,7 +957,7 @@ impl<'a> Side<'a> {
                         }
                     }
                 }
-                "Immortal" => {
+                "Immortal" | "Timewarped Immortal" => {
                     let adjacent = [i.checked_sub(1), Some(i + 1)]
                         .into_iter()
                         .flatten()
@@ -1005,6 +1048,7 @@ impl<'a> Side<'a> {
                         u.shield = true;
                     }
                 }
+                _ if self.warped => self.open(i, rng),
                 _ => {}
             }
         }
@@ -1126,6 +1170,7 @@ impl<'a> Side<'a> {
                 c.h += 2;
                 c.taunt = true
             }
+            self.greet(&mut c);
             if *i < self.cursor {
                 self.cursor += 1
             }
@@ -1136,6 +1181,7 @@ impl<'a> Side<'a> {
                 format!("{} {}/{} · slot {}", c.name, c.a, c.h, *i + 1)
             });
             self.units.insert(*i, c);
+            self.joined();
             if self.units.len() == 7 {
                 // The first script tag falls from 1 to 0 on mission completion.
                 let mut bonus = 0;
@@ -1305,7 +1351,7 @@ impl<'a> Side<'a> {
         }
     }
     fn death(&mut self, i: usize, c: Unit<'a>, rng: &mut StdRng) {
-        if c.name == FISH {
+        if c.name == FISH || c.taught {
             let (own, rest) = std::mem::take(&mut self.learned)
                 .into_iter()
                 .partition(|x: &(u32, Unit)| x.0 == c.serial);
@@ -1327,12 +1373,8 @@ impl<'a> Side<'a> {
     }
     fn trigger(&mut self, mut i: usize, c: Unit<'a>, rally: bool, rng: &mut StdRng) {
         let m = c.mult();
-        let times = 1 + self
-            .units
-            .iter()
-            .filter(|u| u.name == "Titus Rivendare")
-            .map(|u| u.mult())
-            .sum::<i32>();
+        let titus = self.units.iter().filter(|u| u.name == "Titus Rivendare");
+        let times = 1 + titus.map(|u| u.mult()).sum::<i32>().max(self.again());
         let plain = |name: &'static str, a, h| Unit {
             name,
             a,
@@ -1354,7 +1396,8 @@ impl<'a> Side<'a> {
             {
                 self.record("Deathrattle", || c.name.into());
             }
-            if has_death(&c) {
+            let runs = own_death(&c);
+            if runs {
                 self.note(c, Cue::Dies)
             }
             for name in [Some(c.name), c.half].into_iter().flatten() {
@@ -1454,7 +1497,7 @@ impl<'a> Side<'a> {
                         },
                         1,
                     ),
-                    "Sneed's New Shredder" => {
+                    "Sneed's New Shredder" | "Timewarped Bassgill" => {
                         let mut pool = self.shredder.clone();
                         for _ in 0..m {
                             let Some(high) = pool.iter().map(|v| v.h).max() else {
@@ -1630,9 +1673,11 @@ impl<'a> Side<'a> {
                             }
                         }
                     }
+                    _ if timewarp::deadly(name) => self.rattle(name, &mut i, &c, rally, rng),
                     _ => {}
                 }
             }
+            self.gifts(&mut i, &c, rng);
             for (gold, count) in c.tags.menace.into_iter().enumerate() {
                 if count > 0 {
                     let n = gold as i32 + 1;
@@ -1690,6 +1735,9 @@ impl<'a> Side<'a> {
                     i32::from(c.rituals),
                 );
             }
+            if runs {
+                self.rattled()
+            }
         }
         if c.reborn {
             self.record("Reborn", || {
@@ -1703,12 +1751,14 @@ impl<'a> Side<'a> {
         }
     }
     fn return_one(&mut self, slot: &mut usize, c: Unit<'a>, redemption: bool, rng: &mut StdRng) {
+        let fits = self.units.len() < 7;
         if c.tags.rebuilt && !redemption {
             let mut whole = self.exact(c);
             // Everything it lost in this fight comes back.
             whole.h += whole.lost;
             (whole.lost, whole.reborn) = (0, false);
-            return self.summon(rng, slot, whole, 1);
+            self.summon(rng, slot, whole, 1);
+            return self.returned();
         }
         let mut fresh = c.plain_copy();
         fresh.h = 1;
@@ -1718,6 +1768,9 @@ impl<'a> Side<'a> {
             fresh.h += 2 * self.automata * c.mult();
         }
         self.summon(rng, slot, fresh, 1);
+        if fits && !redemption {
+            self.returned()
+        }
     }
     fn after_hit(&mut self, i: usize, shield: bool, health: i32, rng: &mut StdRng) {
         let source = self.units[i];
@@ -1727,6 +1780,7 @@ impl<'a> Side<'a> {
                     if self.units[k].h > 0 {
                         self.units[k].a += 2;
                         self.units[k].h += 1;
+                        self.units[k].keep(2, 1);
                     }
                 }
             }
@@ -1739,6 +1793,7 @@ impl<'a> Side<'a> {
         if hit.h < health && hit.name == "Very Hungry Winterfinner" {
             self.note(source, Cue::Hurt)
         }
+        self.struck(i, source.h < health);
         if !shield || self.units[i].shield {
             return;
         }
@@ -1756,6 +1811,7 @@ impl<'a> Side<'a> {
                 u.h += h;
             }
         }
+        self.exposed(i)
     }
     fn resolve_fallen(&mut self, rng: &mut StdRng) {
         // Preserve a living next attacker when a casualty to its left is
@@ -1829,6 +1885,7 @@ impl<'a> Side<'a> {
                         DamageSource::Baneling => "Baneling",
                         DamageSource::Warden => "Merciless Warden",
                         DamageSource::Battlecruiser => "Battlecruiser",
+                        DamageSource::Ragnaros => "Timewarped Ragnaros",
                     },
                     target.name,
                     event.amount,
@@ -1869,6 +1926,9 @@ impl<'a> Side<'a> {
                 }
             }
         }
+        if self.warped {
+            self.barrage(other, rng)
+        }
         if !self.damage.is_empty() {
             self.fire(other, rng);
         }
@@ -1897,6 +1957,7 @@ impl<'a> Side<'a> {
     // which must neither reroll Taunt nor spend the next regular attack.
     fn exchange(&mut self, i: usize, other: &mut Self, j: usize, rng: &mut StdRng) -> (bool, bool) {
         let name = self.units[i].name;
+        other.brace(j);
         self.record("Strike", || {
             format!(
                 "{} {}/{} → {} {}/{}",
@@ -1975,6 +2036,8 @@ impl<'a> Side<'a> {
         let also = splash.iter().filter(|x| other.units[x.0].h <= 0).count();
         self.glory(i, usize::from(killed) + also);
         other.glory(j, usize::from(dead));
+        self.slew(i, usize::from(killed) + also, true);
+        other.slew(j, usize::from(dead), false);
         self.after_hit(i, before_a.0, before_a.1, rng);
         other.after_hit(j, before_d.0, before_d.1, rng);
         for (k, shield, hp) in splash {
@@ -2060,6 +2123,64 @@ impl<'a> Side<'a> {
                 copy,
                 if trap == Trap::Snake { 3 } else { 1 },
             );
+        }
+    }
+    /// What a Rally does for the attacker in slot `i`, which may have borrowed it.
+    fn rally(
+        &mut self,
+        source: Unit<'a>,
+        i: usize,
+        other: &mut Side<'a>,
+        j: usize,
+        rng: &mut StdRng,
+    ) {
+        if source.rally {
+            let serial = self.units[i].serial;
+            self.note(Unit { serial, ..source }, Cue::Rallies)
+        }
+        let m = source.mult();
+        match source.name {
+            "C'Thrax Wrecker" => self.wrecker(m),
+            "The Last One Standing" => {
+                for _ in 0..m {
+                    let (a, h) = self.units[i].script.unwrap_or((8, 8));
+                    for k in self.type_targets(rng) {
+                        self.units[k].a += a;
+                        self.units[k].h += h;
+                        self.units[k].keep(a, h);
+                    }
+                    self.units[i].script = Some((a + 1, h + 1));
+                }
+            }
+            "Heroic Underdog" => self.units[i].a += other.units[j].a * m,
+            "Sin'dorei Straight Shot" => {
+                other.units[j].taunt = false;
+                other.units[j].resilient = false;
+                other.units[j].reborn = false
+            }
+            "Sanguine Refiner" => {
+                self.g.0 += m;
+                self.g.1 += m
+            }
+            "Tusked Camper" => self.units[i].gem(self.g, m),
+            "Razorfen Vineweaver" => {
+                self.units[i].gem(self.g, 4 * m);
+                self.units[i].keep(self.g.0 * 4 * m, self.g.1 * 4 * m)
+            }
+            "Bonker" | "Timewarped Bonker" => {
+                for k in 0..self.units.len() {
+                    if k == i {
+                        continue;
+                    }
+                    if source.name == "Bonker" {
+                        self.play_gems(k, m, rng);
+                        continue;
+                    }
+                    self.play_gems(k, 2 * m, rng);
+                    self.units[k].keep(self.g.0 * 2 * m, self.g.1 * 2 * m)
+                }
+            }
+            name => self.cheer(name, m, i, rng),
         }
     }
     fn attack(&mut self, other: &mut Side<'a>, rng: &mut StdRng) {
@@ -2169,46 +2290,16 @@ impl<'a> Side<'a> {
                     }
                 }
             }
-            if self.units[i].rally {
-                self.note(self.units[i], Cue::Rallies)
+            for _ in 0..1 + self.again() {
+                self.rally(self.units[i], i, other, j, rng)
             }
-            match name {
-                "C'Thrax Wrecker" => self.wrecker(m),
-                "The Last One Standing" => {
-                    for _ in 0..m {
-                        let (a, h) = self.units[i].script.unwrap_or((8, 8));
-                        for k in self.type_targets(rng) {
-                            self.units[k].a += a;
-                            self.units[k].h += h;
-                            self.units[k].keep(a, h);
-                        }
-                        self.units[i].script = Some((a + 1, h + 1));
+            for k in 0..self.rallies.len() {
+                let (to, source) = self.rallies[k];
+                if to == attacker {
+                    for _ in 0..1 + self.again() {
+                        self.rally(source, i, other, j, rng)
                     }
                 }
-                "Heroic Underdog" => self.units[i].a += other.units[j].a * m,
-                "Sin'dorei Straight Shot" => {
-                    other.units[j].taunt = false;
-                    other.units[j].resilient = false;
-                    other.units[j].reborn = false
-                }
-                "Sanguine Refiner" => {
-                    self.g.0 += m;
-                    self.g.1 += m
-                }
-                "Tusked Camper" => self.units[i].gem(self.g, m),
-                "Razorfen Vineweaver" => {
-                    self.units[i].gem(self.g, 4 * m);
-                    self.units[i].keep(self.g.0 * 4 * m, self.g.1 * 4 * m)
-                }
-                "Bonker" | "Timewarped Bonker" => {
-                    for k in 0..self.units.len() {
-                        if k == i {
-                            continue;
-                        }
-                        self.play_gems(k, if name == "Bonker" { m } else { 2 * m }, rng)
-                    }
-                }
-                _ => {}
             }
             if name == "Obsidian Ravager" {
                 let mut targets = vec![j];
@@ -2284,50 +2375,52 @@ fn half<'a>(c: &Card, cat: &'a Catalog) -> Option<&'a Def> {
     cat.cards.get(cat.by_db.get(&c.combat.half?)?)
 }
 fn off_board_death(name: &str) -> bool {
-    matches!(
-        name,
-        "Flying Monkey"
-            | "Leeroy the Reckless"
-            | "Scrap Scraper"
-            | "Champion of Sargeras"
-            | "Gormling Gourmet"
-            | "Firescale Hoarder"
-            | "Shadowdancer"
-            | "Divine Sparkbot"
-            | "Shipwrecked Rascal"
-            | "Highkeeper Ra"
-            | "Draconic Warden"
-            | "Waveling"
-            | "Deepwater Chieftain"
-            | "Bristleback Bully"
-            | "Leyline Surfacer"
-            | "Locked-up Mutineer"
-            | "Trapped Clapper"
-            | "Imp-lusionist"
-            | "Rescue Bot"
-            | "Effusive Dancer"
-            | "Timeless Mount"
-            | "Ominous Ooze"
-            | "Shifty Snake"
-            | "Wheeled Crewmate"
-            | "Feisty Freshwater"
-            | "Generous Geomancer"
-            | "Gentle Djinni"
-            | "Timewarped Scrapsmith"
-            | "Timewarped Thunder Knight"
-            | "Timewarped Pillager"
-            | "Kil'rek"
-            | "Timewarped Busker"
-            | "Timewarped Cub"
-            | "Timewarped Mount"
-            | "Timewarped Kil'rek"
-            | "Gilded Gargoyle"
-            | "Timewarped Breakout"
-            | "Wintergrasp Ghoul"
-    )
+    timewarp::off_board(name)
+        || matches!(
+            name,
+            "Flying Monkey"
+                | "Leeroy the Reckless"
+                | "Scrap Scraper"
+                | "Champion of Sargeras"
+                | "Gormling Gourmet"
+                | "Firescale Hoarder"
+                | "Shadowdancer"
+                | "Divine Sparkbot"
+                | "Shipwrecked Rascal"
+                | "Highkeeper Ra"
+                | "Draconic Warden"
+                | "Waveling"
+                | "Deepwater Chieftain"
+                | "Bristleback Bully"
+                | "Leyline Surfacer"
+                | "Locked-up Mutineer"
+                | "Trapped Clapper"
+                | "Imp-lusionist"
+                | "Rescue Bot"
+                | "Effusive Dancer"
+                | "Timeless Mount"
+                | "Ominous Ooze"
+                | "Shifty Snake"
+                | "Wheeled Crewmate"
+                | "Feisty Freshwater"
+                | "Generous Geomancer"
+                | "Gentle Djinni"
+                | "Timewarped Scrapsmith"
+                | "Timewarped Thunder Knight"
+                | "Timewarped Pillager"
+                | "Kil'rek"
+                | "Timewarped Busker"
+                | "Timewarped Cub"
+                | "Timewarped Mount"
+                | "Timewarped Kil'rek"
+                | "Gilded Gargoyle"
+                | "Timewarped Breakout"
+                | "Wintergrasp Ghoul"
+        )
 }
 fn scripted_death(name: &str) -> bool {
     off_board_death(name)
+        || timewarp::deadly(name)
         || matches!(
             name,
             "U'cha the Mighty"
@@ -2371,6 +2464,10 @@ fn scripted_death(name: &str) -> bool {
         )
 }
 fn has_death(u: &Unit) -> bool {
+    own_death(u) || u.taught
+}
+/// A Deathrattle that the minion itself carries.
+fn own_death(u: &Unit) -> bool {
     scripted_death(u.name)
         || u.rituals > 0
         || u.tags.menace != [0, 0]
@@ -2380,6 +2477,8 @@ fn has_death(u: &Unit) -> bool {
         || u.tags.golem
         || u.tags.earth > 0
         || u.half.is_some_and(scripted_death)
+        || u.frogs != [0, 0]
+        || u.nightmares != [0, 0]
 }
 fn unsupported_hand(hand: &[Card]) -> bool {
     unsupported(hand).next().is_some()
@@ -2439,7 +2538,7 @@ pub fn unsupported(cards: &[Card]) -> impl Iterator<Item = &str> {
             {
                 true
             }
-            _ if unknown_death(c) => true,
+            _ if unknown_death(c) || timewarp::unknown(c) => true,
             _ if c.combat.half.is_some_and(|n| !HALVES.contains(&n)) => true,
             "Incorporeal Corporal" | "Arms Dealer" | "Flesheating Ghoul" | "Festeroot Hulk" => true,
             _ if c.combat.assemblers != [0, 0] && !count_known => true,
@@ -2845,6 +2944,7 @@ pub(crate) fn solo_samples(
 ) -> Estimate {
     let mut us = Side::new(&s.board, cat, s.gems);
     us.deity = s.deity;
+    us.tier = s.tavern_tier;
     let them = Side::from_seen(enemy, cat);
     trials(samples, s.hp(), s.damage_cap, |rng, _| {
         let (mut a, mut b) = (us.clone(), them.clone());
@@ -3028,7 +3128,14 @@ pub fn clash(teams: [[&crate::log::Seen; 2]; 2], cat: &Catalog, rng: &mut StdRng
     out
 }
 pub fn cleaves(name: &str) -> bool {
-    matches!(name, "Blade Collector" | "Cave Hydra" | "Foe Reaper 4000")
+    matches!(
+        name,
+        "Blade Collector"
+            | "Cave Hydra"
+            | "Foe Reaper 4000"
+            | "Timewarped Collector"
+            | "Timewarped Ultralisk"
+    )
 }
 pub fn splash_attacker(c: &Card) -> bool {
     c.attack > 0 && (cleaves(&c.name) || c.name == "Wildfire Elemental")

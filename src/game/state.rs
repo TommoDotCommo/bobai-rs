@@ -23,6 +23,8 @@ pub struct Unit {
     /// Keywords that disappear at the start of the next turn.
     pub temp: u16,
     pub cost: i32,
+    /// What an effect took off its price.
+    pub off: i32,
     pub golden: bool,
     pub locked: bool,
     /// Extra stats on one spell, beyond what the player's bonuses give.
@@ -45,6 +47,10 @@ pub struct Unit {
     pub wait: i32,
     /// Progress of a mission that counts what happens in fights.
     pub mission: i32,
+    /// Turns this player has had it.
+    pub age: i32,
+    /// How often its limited trigger worked this turn.
+    pub hits: i32,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Fight {
@@ -70,6 +76,8 @@ pub enum Pending {
     Into(i32, i32, i32),
     /// Kept for later by a Hero Power.
     Promise,
+    /// Goes to hand, and the partner gets the others.
+    Share,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Player {
@@ -121,6 +129,34 @@ pub struct Player {
     /// Gold set aside while the Timewarped Tavern sells for Chronum.
     pub bank: i32,
     pub warp: bool,
+    /// Chronum left while a visit waits for another choice.
+    pub purse: i32,
+    /// Offers of a visit that waits for another choice.
+    pub basket: Vec<Unit>,
+    /// A visit is going on, even if another choice is open.
+    pub visiting: bool,
+    /// Extra Chronum for the next visit.
+    pub saved: i32,
+    /// Effects that wait until no choice is open.
+    pub queue: Vec<Effect>,
+    /// Keywords for the next chosen card.
+    pub with_kw: u16,
+    /// Effects at the start of every turn.
+    pub each_turn: Vec<Effect>,
+    /// Effects after every refresh.
+    pub each_refresh: Vec<Effect>,
+    /// The Tavern always has seven cards.
+    pub full_shop: bool,
+    /// Tavern spells cast this turn.
+    pub spells_now: i32,
+    /// Gold spent this turn.
+    pub spent: i32,
+    /// Stats for the next minions bought this turn, then a factor.
+    pub next_buy: Vec<(i32, i32, i32)>,
+    /// Tavern spells bought this turn.
+    pub spells_bought: i32,
+    /// A minion of the warband changes prices.
+    pub priced: bool,
     pub deity: (i32, i32),
     pub passes: i32,
     pub fight: Fight,
@@ -128,7 +164,9 @@ pub struct Player {
     pub kept: bool,
     /// Something this turn follows rules the engine lacks.
     pub strange: Option<String>,
-    pub second_power: Option<Id>,
+    /// A second Hero Power, bought in the Timewarped Tavern.
+    pub second: Option<Unit>,
+    pub second_used: i32,
     /// Gold next turn for winning or tying the next fight.
     pub bet: (i32, i32),
     pub health_refreshes: i32,
@@ -145,6 +183,14 @@ pub struct Player {
     pub promised: Option<Id>,
 }
 impl Player {
+    /// Gold to spend, also while a visit has Chronum in its place.
+    pub fn wallet(&self) -> i32 {
+        if self.warp { self.bank } else { self.gold }
+    }
+    /// Chronum left in a visit to the Timewarped Tavern.
+    pub fn chronum(&self) -> i32 {
+        if self.warp { self.gold } else { self.purse }
+    }
     pub fn owned(&self) -> impl Iterator<Item = &Unit> {
         self.board.iter().chain(&self.hand)
     }
@@ -336,7 +382,11 @@ pub fn observe(s: &State, rules: &Rules, before: Option<&Player>) -> (Player, Ve
         p.shop = b.shop.clone()
     }
     if p.choices.is_empty() {
-        p.pending = Pending::None
+        p.pending = Pending::None;
+        p.visiting = false;
+        p.with_kw = 0;
+        p.queue.clear();
+        p.basket.clear()
     }
     p.warp = warp;
     (p, unknown)

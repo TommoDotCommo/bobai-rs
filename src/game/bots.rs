@@ -142,11 +142,16 @@ impl Brain for Greedy {
         if !me.choices.is_empty() {
             let mut best = (f64::MIN, me.choices[0].uid);
             for u in &me.choices {
-                if let Some(next) = self.after(rules, me, Act::Pick(u.uid)) {
-                    let v = self.value(rules, &next);
-                    if v > best.0 {
-                        best = (v, u.uid)
-                    }
+                let act = Act::Pick(u.uid);
+                let v = if me.warp {
+                    // A Timewarped spell is worth what playing it does.
+                    self.gain(rules, me, act, 0.)
+                } else {
+                    let next = self.after(rules, me, act);
+                    next.map(|next| self.value(rules, &next))
+                };
+                if let Some(v) = v.filter(|v| *v > best.0) {
+                    best = (v, u.uid)
                 }
             }
             return Some(Act::Pick(best.1));
@@ -220,11 +225,11 @@ impl Greedy {
             out.extend(self.gain(rules, me, act, now).map(|v| (v, act)))
         }
         for u in &me.board {
-            if rules.get(u.id).script.activation().is_none() || u.used {
+            let script = &rules.get(u.id).script;
+            if script.activation().is_none() || u.used {
                 continue;
             }
-            for aim in me
-                .board
+            for aim in (if script.eats() { &me.shop } else { &me.board })
                 .iter()
                 .filter(|t| t.uid != u.uid)
                 .map(|t| t.uid)
@@ -234,8 +239,9 @@ impl Greedy {
                 out.extend(self.gain(rules, me, act, now).map(|v| (v, act)))
             }
         }
-        for aim in power::targets(rules, me) {
-            let act = Act::Power(aim);
+        let powers = power::targets(rules, me).into_iter().map(Act::Power);
+        let second = power::second_targets(rules, me).into_iter();
+        for act in powers.chain(second.map(Act::Second)) {
             out.extend(self.gain(rules, me, act, now).map(|v| (v, act)))
         }
         out
@@ -301,8 +307,7 @@ impl<'a> Planner<'a> {
                     p = next
                 }
             }
-            p.choices.clear();
-            p.pending = Pending::None;
+            p.shut();
             Engine::new(rules, &mut p, &mut g.0).end_turn();
             total += might(rules, &p).ln();
             if turn == self.plan.ahead {
@@ -472,9 +477,10 @@ pub(super) fn points(rules: &Rules, p: &Player) -> f64 {
     board
         + hand
         + 2. * lasting
-        + GOLD * f64::from(p.gold)
+        + GOLD * f64::from(p.wallet())
         + 2. * f64::from(p.gold_next + 3 * p.gold_max)
         + f64::from(p.free)
         + if p.choices.is_empty() { 0. } else { 8. }
+        + if p.second.is_some() { 14. } else { 0. }
         + 0.5 * f64::from(p.hp + p.armor)
 }

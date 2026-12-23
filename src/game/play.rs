@@ -57,10 +57,13 @@ pub fn actions(rules: &Rules, p: &Player) -> Vec<Act> {
         out.extend(targets.iter().map(|t| Act::Play(u.uid, *t, 1)))
     }
     out.extend(power::targets(rules, p).into_iter().map(Act::Power));
+    let second = power::second_targets(rules, p).into_iter();
+    out.extend(second.map(Act::Second));
     for u in &p.board {
         out.push(Act::Sell(u.uid));
+        let eats = rules.get(u.id).script.eats();
         out.extend(
-            p.board
+            (if eats { &p.shop } else { &p.board })
                 .iter()
                 .filter(|t| t.uid != u.uid)
                 .map(|t| Act::Activate(u.uid, t.uid)),
@@ -133,6 +136,8 @@ pub fn random_games(rules: &Rules, games: usize, turns: i32, seed: u64) -> Tally
     for g in 0..games as u64 {
         let mut dice = Dice::new(seed.wrapping_add(g));
         let mut p = start(rules, 0, &mut dice);
+        // Game-long counters and the Timewarped Tavern belong to a whole game.
+        p.counting = true;
         while p.turn <= turns && p.hp + p.armor > 0 {
             for _ in 0..60 {
                 let options = actions(rules, &p);
@@ -153,8 +158,7 @@ pub fn random_games(rules: &Rules, games: usize, turns: i32, seed: u64) -> Tally
                     break;
                 }
             }
-            p.choices.clear();
-            p.pending = Pending::None;
+            p.shut();
             p.fight = [Fight::Win, Fight::Loss, Fight::Tie][dice.pick(3)];
             Engine::new(rules, &mut p, &mut dice).next_turn();
             out.turns += 1;

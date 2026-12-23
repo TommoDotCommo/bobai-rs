@@ -55,7 +55,8 @@ The **Practice table** is a Duos game in the Control Centre with a computer part
 
 - *Quick* opponents take the move that looks best now. *Thoughtful* opponents try a few turns ahead, and late turns can take a few seconds.
 - Both are weaker than strong players. Winning here does not predict your rating.
-- There are no trinkets and no Timewarped Tavern, and only heroes whose power the engine fully knows.
+- The Timewarped Tavern opens on its usual two turns. Prices are in Chronum there, and what you do not spend is lost.
+- There are no trinkets, and only heroes and Timewarped cards the engine fully knows.
 - Cards are played from their text. When part of a text is not understood, the card carries a ≈ sign and the line below the table says what is missing.
 - Practice games are not saved and never count toward your statistics.
 

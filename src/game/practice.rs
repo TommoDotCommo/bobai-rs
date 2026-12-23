@@ -6,6 +6,7 @@ use super::{
     bots::{Brain, Greedy, Plan, Planner},
     engine::*,
     lobby::*,
+    power,
     rules::{Kind, Rules},
     script::*,
     state::*,
@@ -15,8 +16,7 @@ use crate::{
     model::{Card, Catalog, State},
 };
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
-use regex::Regex;
-use std::{collections::HashMap, sync::OnceLock};
+use std::collections::HashMap;
 
 /// Heroes to choose from.
 const OFFERS: usize = 4;
@@ -83,6 +83,16 @@ pub struct Report {
     pub enemy: usize,
     pub ghost: bool,
 }
+/// One Hero Power, and what can be done with it now.
+#[derive(Clone, Debug, Default)]
+pub struct Ability {
+    pub card: Card,
+    /// What it can be aimed at. A single zero needs no target and nothing at
+    /// all means that it cannot be used now.
+    pub aims: Vec<i32>,
+    /// Its price, or why it cannot be used.
+    pub state: String,
+}
 /// Everything the person can see.
 #[derive(Clone, Debug, Default)]
 pub struct Scene {
@@ -93,11 +103,10 @@ pub struct Scene {
     pub rivals: Vec<Rival>,
     /// Ways to use a card from hand or on the board, by card.
     pub uses: HashMap<i32, Vec<Use>>,
-    /// What the Hero Power can be aimed at. A single zero needs no target and
-    /// nothing at all means that it cannot be used now.
-    pub power: Vec<i32>,
-    /// Its price, or why it cannot be used.
-    pub power_state: String,
+    /// The hero's own power, then the one from the Timewarped Tavern.
+    pub powers: Vec<Ability>,
+    /// Gold to spend. During a visit `state.gold` is Chronum.
+    pub wallet: i32,
     /// Parts of cards in sight that the engine does not play.
     pub gaps: HashMap<i32, String>,
     pub passes_free: bool,
@@ -170,8 +179,8 @@ pub fn follow(a: &crate::planner::Action, s: &Scene) -> Option<Act> {
         "ACTIVATE" => Act::Activate(id, aims(id)),
         "POWER" => {
             let t = a.effect_target_entity_id;
-            let first = s.power.first().copied();
-            Act::Power(if s.power.contains(&t) { t } else { first? })
+            let aims = &s.powers.first()?.aims;
+            Act::Power(if aims.contains(&t) { t } else { *aims.first()? })
         }
         _ => return None,
     })
@@ -328,27 +337,12 @@ impl<'a> Practice<'a> {
             let free = self.rules.get(u.id).script.passive.free_passes;
             free > p.passes
         });
-        s.power_state = p.power.as_ref().map_or_else(String::new, |u| {
-            let script = &self.rules.get(u.id).script;
-            let l = &script.power;
-            if script.effects(When::Play).next().is_none() {
-                "Passive".into()
-            } else if p.turn < l.turn {
-                format!("From turn {}", l.turn)
-            } else if p.tier < l.tier {
-                format!("From Tier {}", l.tier)
-            } else if p.powered >= l.per_turn
-                || p.turn < u.wait
-                || l.per_game > 0 && u.mission >= l.per_game
-            {
-                "Used".into()
-            } else {
-                format!("{}g", u.cost)
-            }
-        });
-        s.power = super::power::targets(self.rules, p)
-            .into_iter()
-            .map(outside)
+        s.wallet = p.wallet();
+        let own = (p.power.as_ref()).map(|u| (u, p.powered, power::targets(self.rules, p)));
+        let second =
+            (p.second.as_ref()).map(|u| (u, p.second_used, power::second_targets(self.rules, p)));
+        s.powers = (own.into_iter().chain(second))
+            .filter_map(|(u, used, aims)| self.ability(p, u, used, aims))
             .collect();
         for u in &p.hand {
             s.uses.insert(outside(u.uid), self.uses(p, u, When::Play));
@@ -368,6 +362,38 @@ impl<'a> Practice<'a> {
             }
         }
         s
+    }
+    fn ability(&self, p: &Player, u: &Unit, used: i32, aims: Vec<i32>) -> Option<Ability> {
+        let script = &self.rules.get(u.id).script;
+        let l = &script.power;
+        let state = if script.effects(When::Play).next().is_none() {
+            "Passive".into()
+        } else if p.turn < l.turn {
+            format!("From turn {}", l.turn)
+        } else if p.tier < l.tier {
+            format!("From Tier {}", l.tier)
+        } else if used >= l.per_turn || p.turn < u.wait || l.per_game > 0 && u.mission >= l.per_game
+        {
+            "Used".into()
+        } else {
+            format!("{}g", u.cost)
+        };
+        Some(Ability {
+            card: self.power_card(u)?,
+            aims: aims.into_iter().map(outside).collect(),
+            state,
+        })
+    }
+    fn power_card(&self, u: &Unit) -> Option<Card> {
+        let d = self.rules.get(u.id);
+        Some(Card {
+            entity_id: outside(u.uid),
+            card_id: d.key.clone(),
+            name: self.cat.cards.get(&d.key)?.name.clone(),
+            card_type: "HERO_POWER".into(),
+            cost: u.cost,
+            ..Default::default()
+        })
     }
     fn rivals(&self) -> Vec<Rival> {
         let lobby = &self.now.lobby;
@@ -416,23 +442,14 @@ impl<'a> Practice<'a> {
             refresh_cost: Some(p.refresh_cost),
             hero: hero.map(|h| h.name.clone()),
             hero_card_id: hero.map(|h| h.key.clone()),
-            hero_power: p.power.as_ref().and_then(|u| {
-                let d = rules.get(u.id);
-                Some(Card {
-                    entity_id: outside(u.uid),
-                    card_id: d.key.clone(),
-                    name: cat.cards.get(&d.key)?.name.clone(),
-                    card_type: "HERO_POWER".into(),
-                    cost: u.cost,
-                    ..Default::default()
-                })
-            }),
-            hero_power_used: super::power::targets(rules, p).is_empty(),
+            hero_power: p.power.as_ref().and_then(|u| self.power_card(u)),
+            hero_power_used: power::targets(rules, p).is_empty(),
+            alternate: p.warp,
             board: row(&p.board, rules, cat),
             hand: row(&p.hand, rules, cat),
             shop: row(&p.shop, rules, cat),
             choices: row(&p.choices, rules, cat),
-            slots: p.shop.len(),
+            slots: if p.warp { &p.choices } else { &p.shop }.len(),
             damage_cap: DAMAGE_CAP,
             gems: p.gems,
             deity: seen(p, rules, cat, lobby.deity()).deity,
@@ -456,9 +473,9 @@ impl<'a> Practice<'a> {
         if d.script.choose.len() == halves.len() && halves.len() > 1 {
             return halves
                 .into_iter()
-                .zip(&d.script.choose)
-                .map(|(name, e)| Use {
-                    aims: self.aims(p, u, e, &name),
+                .zip(d.script.choose.iter().zip(&d.script.halves))
+                .map(|(name, (e, aim))| Use {
+                    aims: self.aims(p, u, e, aim),
                     name,
                 })
                 .collect();
@@ -466,14 +483,13 @@ impl<'a> Practice<'a> {
         let effects: Vec<Effect> = d.script.effects(when).cloned().collect();
         vec![Use {
             name: String::new(),
-            aims: self.aims(p, u, &effects, text),
+            aims: self.aims(p, u, &effects, &d.script.aim),
         }]
     }
     /// Cards that change what these effects do when they are aimed at.
-    fn aims(&self, p: &Player, u: &Unit, effects: &[Effect], text: &str) -> Vec<i32> {
+    fn aims(&self, p: &Player, u: &Unit, effects: &[Effect], aim: &Aim) -> Vec<i32> {
         let rules = self.rules;
         let d = rules.get(u.id);
-        let aim = Aim::read(text);
         let mut start = p.clone();
         if d.minion() && start.board.iter().all(|x| x.uid != u.uid) {
             if start.board.len() >= BOARD {
@@ -488,20 +504,15 @@ impl<'a> Practice<'a> {
             q
         };
         let nothing = after(0);
-        let shop = p.shop.iter().filter(|_| !aim.friendly && !d.minion());
+        let eats = d.script.eats();
+        let shop = (p.shop.iter()).filter(|_| eats || !aim.friendly && !d.minion());
         let hand = p.hand.iter().filter(|_| aim.in_hand);
         p.board
             .iter()
             .chain(shop)
             .chain(hand)
             .filter(|x| x.uid != u.uid)
-            .filter(|x| {
-                let t = rules.get(x.id);
-                aim.in_hand
-                    || t.minion()
-                        && (aim.tribes == ANY || t.tribes & aim.tribes != 0)
-                        && t.tier <= aim.tier
-            })
+            .filter(|x| aim.in_hand || aim.fits(rules.get(x.id)))
             .filter(|x| after(x.uid) != nothing)
             .map(|x| outside(x.uid))
             .collect()
@@ -518,6 +529,7 @@ fn inside(act: Act) -> Act {
         Act::Move(n, at) => Act::Move(f(n), at),
         Act::Pass(n) => Act::Pass(f(n)),
         Act::Pick(n) => Act::Pick(f(n)),
+        Act::Second(t) => Act::Second(f(t)),
         Act::Roll | Act::Level | Act::Freeze => act,
     }
 }
@@ -576,39 +588,6 @@ fn report(lobby: &Lobby, cat: &Catalog, turn: i32, first: bool) -> Option<Report
     })
 }
 
-/// What a card's words say about its target. The effects themselves do not check.
-#[derive(Debug, PartialEq)]
-struct Aim {
-    tribes: u16,
-    tier: i32,
-    friendly: bool,
-    in_hand: bool,
-}
-impl Aim {
-    fn read(text: &str) -> Self {
-        static RE: OnceLock<Regex> = OnceLock::new();
-        let re = RE.get_or_init(|| {
-            Regex::new(
-                r"\b(?:[Aa]n?|[Aa]nother)( friendly)? (minion|[A-Z][a-z]+)\b(?: from Tier (\d) or below)?",
-            )
-            .unwrap()
-        });
-        let text = text.replace('\n', " ");
-        let kind = |word: &str| TRIBES.iter().find(|t| t.1 == word).map(|t| tribe_bit(t.0));
-        let found = re
-            .captures_iter(&text)
-            .find(|c| &c[2] == "minion" || kind(&c[2]).is_some());
-        let c = found.as_ref();
-        Self {
-            tribes: c.and_then(|c| kind(&c[2])).unwrap_or(ANY),
-            tier: c
-                .and_then(|c| c.get(3)?.as_str().parse().ok())
-                .unwrap_or(i32::MAX),
-            friendly: c.is_some_and(|c| c.get(1).is_some()),
-            in_hand: text.contains("in your hand"),
-        }
-    }
-}
 /// Both halves of a Choose One card, in words.
 fn halves(text: &str) -> Vec<String> {
     let text = text.replace("[x]", "").replace('\n', " ");
@@ -625,21 +604,6 @@ fn halves(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn card_text_limits_targets() {
-        let a = Aim::read("Battlecry: Give a friendly Murloc +2/+2.");
-        assert_eq!(a.tribes, tribe_bit("MURLOC"));
-        assert!(a.friendly);
-        let a = Aim::read("Choose a minion. Get a different minion of the same type.");
-        assert_eq!((a.tribes, a.friendly), (ANY, false));
-        let a = Aim::read("Choose a friendly minion from Tier 4 or below. Make it Golden.");
-        assert_eq!((a.tier, a.friendly), (4, true));
-        // "A Tavern spell" is no kind of minion.
-        assert_eq!(
-            Aim::read("Get a Tavern spell. Give a Beast +1/+1.").tribes,
-            1
-        );
-    }
     #[test]
     fn choose_one_cards_split_into_two_sentences() {
         let text = "[x]Choose One - Give a Beast +1/+1\nand Reborn; or +4 Attack\nand Windfury.";

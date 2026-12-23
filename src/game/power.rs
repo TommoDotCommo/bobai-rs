@@ -2,7 +2,7 @@
 //!
 //! As with every other card, a power is understood completely or not at all.
 //! Lobbies only deal heroes whose power is understood.
-use super::{engine::*, rules::Rules, script::*, state::*};
+use super::{engine::*, rules::Rules, script::*, state::*, timewarp::VISITS};
 use regex::Regex;
 
 /// When a power may be used, and what it changes without being used.
@@ -29,6 +29,8 @@ pub struct Limits {
     /// Copies the partner's power.
     pub copies: bool,
     pub arm: Option<Arm>,
+    /// Turn and card tier of an extra visit to the Timewarped Tavern.
+    pub visit: Option<(i32, i32)>,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -48,6 +50,7 @@ impl Default for Limits {
             third_free: false,
             copies: false,
             arm: None,
+            visit: None,
         }
     }
 }
@@ -341,6 +344,9 @@ fn whole(t: &str, s: &mut Script, find: Lookup) -> bool {
                     When::TurnEnd,
                     vec![Effect::Repeat(By::Turns, vec![hit])],
                 ))
+            } else if let Some(c) = re(r"^On Turn (\d+), visit the (Minor|Major) Timewarp\.$") {
+                let tier = VISITS[usize::from(&c[2] == "Major")].1;
+                l.visit = Some((num(&c, 1), tier))
             } else if let Some(c) = re(r"^Gain (\d+) Gold\. Increases by 1 each turn\.$") {
                 s.on.push(on(
                     When::Play,
@@ -438,13 +444,20 @@ fn script_only(t: &str, find: Lookup) -> Script {
 /// What a use of this power can be aimed at. Empty when it cannot be used, and
 /// a single zero when it needs no target.
 pub fn targets(rules: &Rules, p: &Player) -> Vec<i32> {
-    let Some(u) = &p.power else { return vec![] };
+    aims(rules, p, p.power.as_ref(), p.powered)
+}
+/// The same for the Hero Power bought in the Timewarped Tavern.
+pub fn second_targets(rules: &Rules, p: &Player) -> Vec<i32> {
+    aims(rules, p, p.second.as_ref(), p.second_used)
+}
+fn aims(rules: &Rules, p: &Player, power: Option<&Unit>, used: i32) -> Vec<i32> {
+    let Some(u) = power else { return vec![] };
     let script = &rules.get(u.id).script;
     let l = &script.power;
     let ready = p.turn >= l.turn
         && p.tier >= l.tier
         && p.turn >= u.wait
-        && p.powered < l.per_turn
+        && used < l.per_turn
         && (l.per_game == 0 || u.mission < l.per_game)
         && p.gold >= u.cost
         && p.choices.is_empty();
@@ -518,6 +531,12 @@ impl Engine<'_> {
         let u = self.p.power.as_ref()?;
         Some(&self.rules.get(u.id).script.power)
     }
+    /// Whether either Hero Power changes a rule.
+    pub(super) fn limit(&self, f: impl Fn(&Limits) -> bool) -> bool {
+        let both = self.p.power.iter().chain(&self.p.second);
+        both.into_iter()
+            .any(|u| f(&self.rules.get(u.id).script.power))
+    }
     /// Gives the player a Hero Power at the start of the game.
     pub fn take_power(&mut self, id: Id) {
         self.p.power = Some(Unit {
@@ -539,9 +558,24 @@ impl Engine<'_> {
         self.reprice();
         self.triples()
     }
+    /// Trades the Hero Power for a new one during the game.
+    pub(super) fn swap_power(&mut self, u: Unit) {
+        let l = &self.rules.get(u.id).script.power;
+        self.p.refresh_cost = l.refresh_cost;
+        self.p.powered = 0;
+        self.p.power = Some(u)
+    }
     /// Tells the Hero Power that something happened. `hears` returns how many
     /// of these events a trigger needs.
     pub(super) fn hero(&mut self, by: i32, hears: impl Fn(When) -> Option<i32>) {
+        self.hear(by, &hears);
+        if self.p.second.is_some() {
+            self.swap_powers();
+            self.hear(by, &hears);
+            self.swap_powers()
+        }
+    }
+    fn hear(&mut self, by: i32, hears: &impl Fn(When) -> Option<i32>) {
         let Some(id) = self.p.power.as_ref().map(|u| u.id) else {
             return;
         };
@@ -611,27 +645,43 @@ impl Engine<'_> {
     /// Prices that depend on what this player already bought.
     pub(super) fn reprice(&mut self) {
         let third = self.limits().is_some_and(|l| l.third_free);
-        if !third && !self.p.first_free && self.minion_price() == 3 {
+        let rules = self.rules;
+        let own = |u: &Unit| rules.get(u.id).script.passive;
+        let sum = |f: fn(&Passive) -> i32| self.p.board.iter().map(|u| f(&own(u))).sum::<i32>();
+        let (stats, cries) = (sum(|p| p.cheap_stats), sum(|p| p.cheap_battlecries));
+        let bought = self.p.spells_bought;
+        let some = (self.p.board.iter().map(|u| own(u).cheap_spells))
+            .filter(|x| x.0 > bought)
+            .map(|x| x.1)
+            .sum::<i32>();
+        let sale = sum(|p| p.cheap_spells.1) + stats + cries > 0;
+        let before = std::mem::replace(&mut self.p.priced, sale);
+        let price = self.minion_price();
+        if !third && !self.p.first_free && price == 3 && !sale && !before {
             return;
         }
-        let price = self.minion_price();
         let free = third
             && (self.p.power.as_ref())
                 .and_then(|u| u.n)
                 .is_some_and(|n| n.0 == 0);
-        let (rules, off) = (self.rules, self.p.discount);
+        let off = self.p.discount + some;
         for u in &mut self.p.shop {
             let d = rules.get(u.id);
             if d.minion() {
-                u.cost = price
-            } else if third {
-                u.cost = if free { 0 } else { (d.cost - off).max(0) }
+                let cry = if d.kw & BATTLECRY != 0 { cries } else { 0 };
+                u.cost = (price - cry - u.off).max(0)
+            } else if free {
+                u.cost = 0
+            } else {
+                let kind = d.spell_stats().map_or(0, |_| stats);
+                u.cost = (d.cost - off - kind - u.off).max(0)
             }
         }
     }
     /// Counts one bought card for the powers that care.
     pub(super) fn purchased(&mut self, id: Id, kw: u16) {
         let d = self.rules.get(id);
+        self.p.spells_bought += i32::from(!d.minion());
         if d.minion() {
             self.p.bought += 1
         } else if self.limits().is_some_and(|l| l.third_free)

@@ -28,6 +28,10 @@ pub struct CardDef {
     /// The golden version of a normal card, or the normal version of a golden one.
     pub twin: Option<Id>,
     pub pool: bool,
+    /// Sold in the Timewarped Tavern.
+    pub warp: bool,
+    /// A Timewarped card shows up if any of these types is in the lobby.
+    pub needs: u16,
     pub script: Script,
 }
 impl CardDef {
@@ -50,6 +54,7 @@ impl CardDef {
                 | Effect::Aura(_, a, h) => Some((*a, *h)),
                 _ => None,
             })
+            .or(self.script.printed)
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +71,8 @@ pub struct Rules {
     pub cards: Vec<CardDef>,
     /// Heroes whose power the engine understands.
     pub heroes: Vec<Hero>,
+    /// Timewarped cards that the engine and the fight simulator both follow.
+    pub warps: Vec<Id>,
     ids: HashMap<String, Id>,
     names: HashMap<String, Id>,
 }
@@ -83,6 +90,15 @@ fn kind(d: &Def) -> Option<Kind> {
         "SPELL" => Kind::Spell,
         "HERO_POWER" => Kind::Power,
         _ => return None,
+    })
+}
+/// Minion types that a text names, also through their Blood Gems.
+fn named_types(text: &str) -> u16 {
+    TRIBES.iter().enumerate().fold(0, |m, (n, t)| {
+        let mut words = text.split(|c: char| !c.is_alphabetic());
+        let named = words.any(|w| w.trim_end_matches('s') == t.1);
+        let gems = t.0 == "QUILBOAR" && text.contains("Blood Gem");
+        m | u16::from(named || gems) << n
     })
 }
 impl Rules {
@@ -195,6 +211,7 @@ impl Rules {
                     .and_then(|n| cat.by_db.get(&n))
                     .and_then(|k| ids.get(k))
                     .copied();
+                let tribes = d.tribes.iter().fold(0, |m, t| m | tribe_bit(t));
                 CardDef {
                     key: d.card_id.clone(),
                     name: d.name.clone(),
@@ -203,11 +220,13 @@ impl Rules {
                     cost: d.cost,
                     a: d.attack,
                     h: d.health,
-                    tribes: d.tribes.iter().fold(0, |m, t| m | tribe_bit(t)),
+                    tribes,
                     kw,
                     golden: d.normal_db.is_some() || s.passive.always_golden,
                     twin,
                     pool: d.is_pool_minion || d.is_pool_spell,
+                    warp: d.is_warp,
+                    needs: tribes | named_types(&d.text),
                     script: s,
                 }
             })
@@ -225,25 +244,33 @@ impl Rules {
                 let power = cat.cards.get(cat.by_db.get(&d.hero_power_dbf_id?)?)?;
                 let id = *ids.get(&power.card_id)?;
                 let s = &cards[id as usize].script;
-                let tribes = TRIBES.iter().enumerate().fold(0, |m, (n, t)| {
-                    let named = power.text.split(|c: char| !c.is_alphabetic());
-                    let named = named.into_iter().any(|w| w.trim_end_matches('s') == t.1);
-                    let gems = t.0 == "QUILBOAR" && power.text.contains("Blood Gem");
-                    m | u16::from(named || gems) << n
-                });
                 (s.gaps.is_empty() && s.fight_gaps.is_empty()).then(|| Hero {
                     key: d.card_id.clone(),
                     name: d.name.clone(),
                     armor: d.armor,
                     power: id,
-                    tribes,
+                    tribes: named_types(&power.text),
                 })
             })
             .collect();
         heroes.sort_by(|a, b| a.key.cmp(&b.key));
+        let whole = |s: &Script| s.gaps.is_empty() && s.fight_gaps.is_empty();
+        let warps = (cards.iter().enumerate())
+            .filter(|(_, c)| c.warp && !c.golden && whole(&c.script))
+            .filter(|(_, c)| crate::combat::follows(&cat.cards[&c.key]))
+            .filter(|(_, c)| {
+                // A second Hero Power has to be understood as well.
+                c.script.on.iter().flat_map(|x| &x.1).all(|e| match e {
+                    Effect::SecondPower(id) => whole(&cards[*id as usize].script),
+                    _ => true,
+                })
+            })
+            .map(|(n, _)| n as Id)
+            .collect();
         Self {
             cards,
             heroes,
+            warps,
             ids,
             names,
         }

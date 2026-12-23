@@ -5,9 +5,11 @@ copies the simple greedy player, then improves by playing against itself (PPO).
 
     python training/learn.py target/release/bobai OUTPUT_FOLDER [--hours 4]
 
-Needs PyTorch and a graphics card. A stopped run continues where it was.
+Needs PyTorch and a graphics card. A stopped run continues where it was, and
+SIGTERM stops one after its current step. With --start, a new run begins with the
+network of an earlier one, even if cards or inputs were added since.
 """
-import argparse, json, random, struct, subprocess, tempfile, time
+import argparse, json, random, signal, struct, subprocess, tempfile, time
 from pathlib import Path
 
 import numpy as np
@@ -89,6 +91,42 @@ class Judge(nn.Module):
 
     def forward(self, b):
         return self.out(self.body(b, b["secret"])[1]).squeeze(-1)
+
+
+def grow(model, old, cards):
+    """Loads a model that knew fewer cards or inputs. New inputs start at zero."""
+    z, now = model.body.z, model.state_dict()
+    secret = now["body.one.weight"].shape[1] - z["zones"] * UNIT - z["place"]
+    # Parts of each input row. Only the one marked None may have grown.
+    parts = {
+        "body.card.weight": (EMBED, None),
+        "body.one.weight": (z["zones"] * UNIT, None, secret),
+        "action.weight": (None, z["change"], UNIT, UNIT),
+    }
+    for name, new in now.items():
+        x = old[name].to(new.device)
+        if name == "body.embed.weight":
+            row = {key: n for n, key in enumerate(cards)}
+            for n, key in enumerate(z["cards"]):
+                if key in row:
+                    new[n] = x[row[key]]
+            new[-1] = x[-1]
+        elif name in parts:
+            known = sum(p or 0 for p in parts[name])
+            sizes = lambda w: [w.shape[1] - known if p is None else p for p in parts[name]]
+            for to, part in zip(new.split(sizes(new), 1), x.split(sizes(x), 1)):
+                assert part.shape[1] <= to.shape[1], f"{name} lost inputs"
+                to.zero_()
+                to[:, : part.shape[1]] = part
+        else:
+            new.copy_(x)
+
+
+def known_cards(path):
+    with open(path, "rb") as f:
+        f.read(8)
+        size = struct.unpack("<I", f.read(4))[0]
+        return json.loads(f.read(size))["cards"]
 
 
 class Tape:
@@ -180,10 +218,10 @@ class Games:
         self.z = json.loads(self.run.stdout.readline())
         self.folder, self.n = Path(folder), 0
 
-    def ask(self, net, rival, share, games, seed):
+    def ask(self, net, rival, share, rise, games, seed):
         self.n ^= 1
         path = self.folder / f"tape{self.n}"
-        self.run.stdin.write("\t".join(map(str, [net, rival, share, games, seed, path])) + "\n")
+        self.run.stdin.write("\t".join(map(str, [net, rival, share, rise, games, seed, path])) + "\n")
         self.run.stdin.flush()
         return path
 
@@ -196,12 +234,14 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("program")
     p.add_argument("folder", type=Path)
+    p.add_argument("--start", type=Path, help="folder of an earlier run")
     p.add_argument("--hours", type=float, default=1)
     p.add_argument("--games", type=int, default=384)
     p.add_argument("--rate", type=float, default=3e-4)
     p.add_argument("--curious", type=float, default=0.01, help="bonus for trying things")
     p.add_argument("--keep", type=float, default=0.97, help="how far credit reaches back")
     p.add_argument("--share", type=int, default=20, help="percent of games with rivals")
+    p.add_argument("--rise", type=int, default=25, help="percent of teams that level by themselves")
     p.add_argument("--copy", type=int, default=6, help="batches of greedy games to copy")
     p.add_argument("--memory", type=float, default=0.65, help="share of the card's memory")
     a = p.parse_args()
@@ -222,9 +262,16 @@ def main():
         judge.load_state_dict(s["judge"])
         learn.load_state_dict(s["learn"])
         step, seed = s["step"], s["seed"]
+    elif a.start:
+        s = torch.load(a.start / "state.pt", map_location=device, weights_only=True)
+        cards = known_cards(a.start / "now.net")
+        with torch.no_grad():
+            grow(player, s["player"], cards)
+            grow(judge, s["judge"], cards)
+        player.save(a.folder / "old" / "0.net")
     else:
         for n in range(a.copy):
-            path = games.ask("greedy", "greedy", 0, 1500, seed)
+            path = games.ask("greedy", "greedy", 0, 0, 1500, seed)
             games.wait()
             seed += 1500 * 1000003
             t = Tape(path, games.z, device)
@@ -242,15 +289,23 @@ def main():
     for g in learn.param_groups:
         g["lr"] = a.rate
     player.save(now)
-    end = time.time() + a.hours * 3600
+
+    def keep():
+        s = {"player": player.state_dict(), "judge": judge.state_dict(), "learn": learn.state_dict()}
+        part = Path(str(state) + ".part")
+        torch.save(s | {"step": step, "seed": seed}, part)
+        part.replace(state)
+
+    end, stop = time.time() + a.hours * 3600, []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(True))
     t = b = None
-    while time.time() < end:
+    while time.time() < end and not stop:
         t0 = time.time()
         old = sorted((a.folder / "old").glob("*.net"), key=lambda p: int(p.stem))
         # Recent rivals are more useful, but old tricks must keep failing too.
         rival = random.choice(old[-10:] if random.random() < 0.7 else old)
         rival = "greedy" if random.random() < 0.1 else rival
-        path = games.ask(now, rival, a.share, a.games, seed)
+        path = games.ask(now, rival, a.share, a.rise, a.games, seed)
         games.wait()
         seed += a.games * 1000003
         t1 = time.time()
@@ -287,9 +342,7 @@ def main():
         player.save(now)
         if step % 25 == 0:
             player.save(a.folder / "old" / f"{step}.net")
-            s = {"player": player.state_dict(), "judge": judge.state_dict(), "learn": learn.state_dict()}
-            torch.save(s | {"step": step, "seed": seed}, str(state) + ".part")
-            Path(str(state) + ".part").replace(state)
+            keep()
         if step % 5 == 0 or step < 4:
             s = torch.stack(stats).mean(0)
             turns = t.place[:, 0].float().max() / games.z["step"] * 10
@@ -299,6 +352,7 @@ def main():
                 f"result {t.result.mean():+.3f}, last turn {turns:.0f}",
                 flush=True,
             )
+    keep()
 
 
 main()

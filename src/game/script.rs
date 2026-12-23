@@ -2,7 +2,11 @@
 //!
 //! Compilation is strict. Every sentence must be understood completely, or it is
 //! kept as a gap. A card with gaps never counts as modeled.
-use super::power::{Bought, Limits, Trick};
+use super::{
+    power::{Bought, Limits, Trick},
+    rare::{self, Per, Rare},
+    timewarp::{self, Extra},
+};
 use crate::combat::Cue;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -111,11 +115,14 @@ pub enum Who {
     FirstInHand,
     /// A random minion in hand.
     InHand,
+    Golden,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
     Any,
     Is(i32),
+    /// This one or higher.
+    From(i32),
     Mine,
     /// Stored on the card when it was created, such as a Triple Reward.
     Card,
@@ -147,6 +154,17 @@ pub enum Draw {
     PowerType,
     /// One of a fixed set of cards whose names end in this word.
     Named(&'static str),
+    /// A Tavern spell that raises stats.
+    StatSpell,
+    /// A Tavern spell of at least this price.
+    DearSpell(i32),
+    /// Any card of this tier.
+    Whatever(i32),
+    Timewarped {
+        tier: i32,
+        cost: i32,
+        minion: bool,
+    },
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
@@ -197,7 +215,8 @@ pub enum Effect {
     Growth(Who, i32, i32),
     Battlecry,
     Remove,
-    SellAbsorb,
+    /// Sells the target for a multiple of its stats.
+    SellAbsorb(i32),
     DiscardAll,
     PerDiscard(Vec<Effect>),
     Rewind,
@@ -232,7 +251,7 @@ pub enum Effect {
     /// The card can be activated again.
     Ready,
     /// Magnetic Satellites with this minion's stats and keywords.
-    Satellites(usize),
+    Satellites(usize, bool),
     GetAndTrigger(Draw, usize),
     EachType(i32, i32),
     /// Happens in the next fight only.
@@ -253,8 +272,8 @@ pub enum Effect {
     CheaperUpgrade(i32),
     /// "After the Tavern is Refreshed this game, give a random minion in it +6/+6."
     Gust(i32, i32),
-    /// A Lockbox, or one turn less to wait for the one in hand.
-    Lockbox,
+    /// A Lockbox, or this many turns less to wait for the one in hand.
+    Lockbox(i32),
     /// Random Bonus Keywords the target does not have yet.
     RandomKeyword {
         who: Who,
@@ -273,6 +292,8 @@ pub enum Effect {
     NextTurn(Vec<Effect>),
     Tally(Count, i32),
     Trick(Trick),
+    Extra(Extra),
+    Rare(Rare),
 }
 /// A number that grows during a game and feeds the stats of some cards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,15 +302,26 @@ pub enum Count {
     Scribes,
     Damage,
     Passes,
+    Discards,
+    Battlecries,
+    /// Orc-estra Conductors the team has played.
+    Orchestras,
+    /// Golden minions played.
+    Goldens,
 }
-pub const COUNTS: usize = 4;
+pub const COUNTS: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
     OwnKeywords,
     WarbandKeywords,
     Friendly(Filter),
+    Golden,
     /// Once for every turn so far.
     Turns,
+    /// Different types on the board.
+    Types,
+    /// Once more if the target has this type. Repeats the whole card.
+    Target(u16),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum When {
@@ -315,6 +347,8 @@ pub enum When {
     GainKeyword,
     GemOnMe,
     Excess,
+    /// The same, for tokens of this type.
+    ExcessOf(u16),
     Spent(i32),
     AfterPass,
     FirstPass,
@@ -334,6 +368,34 @@ pub enum When {
     Summoned(u16),
     /// While in hand, after a minion of this type is played.
     PlayedInHand(u16),
+    // Only Timewarped cards listen for these.
+    PlayedPlain,
+    PlayedCard,
+    /// After playing a card of at least this tier.
+    PlayedHigh(i32),
+    AfterAnySpell,
+    /// After selling this many minions of a type.
+    Sells(i32, u16),
+    SoldTier(i32),
+    Buys(u16),
+    Refreshes(i32),
+    Spells(i32),
+    /// Once, after this many cards came to hand.
+    Collected(i32),
+    /// Once, after friendly minions gained this many Bonus Keywords.
+    Keywords(i32),
+    /// Once, after this many spells were cast on this minion.
+    SpellsOnMe(i32),
+    /// Once, as soon as this minion has this much Attack.
+    Reaches(i32),
+    /// This gained stats, or only Attack.
+    Gains,
+    GainsAttack,
+    FriendGainsAttack,
+    /// While in hand, after a minion of this type gained stats.
+    GainsInHand(u16),
+    /// This was Magnetized to another minion.
+    Attached,
     // The rest is only for Hero Powers.
     GameStart,
     HeroBuys(i32, Bought),
@@ -364,6 +426,15 @@ pub struct Passive {
     pub magnetic_undead: bool,
     pub cheaper_power: i32,
     pub health_refreshes: i32,
+    /// How much less Tavern spells cost that give stats.
+    pub cheap_stats: i32,
+    pub cheap_battlecries: i32,
+    /// How often Bounties cast.
+    pub bounties: i32,
+    /// Copies of a minion Magnetized elsewhere that this one gets.
+    pub also_magnetic: usize,
+    /// This many Tavern spells each turn cost this much less.
+    pub cheap_spells: (i32, i32),
     /// "Has +4/+2 for each …", which depends on more than the board.
     pub scales: Option<(Count, i32, i32)>,
 }
@@ -375,6 +446,37 @@ pub struct Aftermath {
     pub mission: i32,
     pub effects: Vec<Effect>,
 }
+/// Which minions a card may be aimed at, as its text says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Aim {
+    pub tribes: u16,
+    /// The highest tier allowed.
+    pub tier: Option<i32>,
+    pub friendly: bool,
+    pub in_hand: bool,
+}
+impl Aim {
+    /// Nothing if the text names no kind of minion.
+    pub fn read(text: &str) -> Option<Self> {
+        let kind = |word: &str| TRIBES.iter().find(|t| t.1 == word).map(|t| tribe_bit(t.0));
+        let c = re!(
+            r"\b(?:[Aa]n?|[Aa]nother)( friendly)? (minion|[A-Z][a-z]+)\b(?: from Tier (\d) or below)?"
+        )
+        .captures_iter(text)
+        .find(|c| &c[2] == "minion" || kind(&c[2]).is_some())?;
+        Some(Self {
+            tribes: kind(&c[2]).unwrap_or(ANY),
+            tier: c.get(3).and_then(|t| t.as_str().parse().ok()),
+            friendly: c.get(1).is_some(),
+            in_hand: text.contains("in your hand"),
+        })
+    }
+    pub fn fits(&self, d: &super::rules::CardDef) -> bool {
+        d.minion()
+            && (self.tribes == ANY || d.tribes & self.tribes != 0)
+            && self.tier.is_none_or(|t| d.tier <= t)
+    }
+}
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Script {
     pub on: Vec<(When, Vec<Effect>)>,
@@ -383,12 +485,24 @@ pub struct Script {
     pub fight_gaps: Vec<String>,
     /// Alternatives of a Choose One card.
     pub choose: Vec<Vec<Effect>>,
+    /// Which minions this may be aimed at.
+    pub aim: Aim,
+    /// The same for every option of `choose`.
+    pub halves: Vec<Aim>,
     /// "Discard a card to …"
     pub discards: bool,
     /// "(Improved by each different Bonus Keyword in your warband!)"
     pub per_keyword: bool,
     /// Its numbers change during the game, so the card's own counters count.
     pub improves: bool,
+    /// The first numbers on a card that improves but only acts in fights.
+    pub printed: Option<(i32, i32)>,
+    /// Its numbers grow by themselves every turn.
+    pub ripens: bool,
+    /// Its trigger works this often each turn. Zero has no limit.
+    pub per_turn: i32,
+    /// Its stats are multiplied by one more than this count.
+    pub per: Option<Per>,
     pub passive: Passive,
     pub keywords: u16,
     /// Only for Hero Powers.
@@ -411,15 +525,17 @@ impl Script {
     }
 }
 
-fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
+pub(super) fn cached(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).unwrap())
 }
+/// A pattern that is compiled once.
 macro_rules! re {
     ($p:expr) => {{
-        static CELL: OnceLock<Regex> = OnceLock::new();
-        re(&CELL, $p)
+        static CELL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        $crate::game::script::cached(&CELL, $p)
     }};
 }
+pub(super) use re;
 /// Plain text without markup, plus the parenthesized notes that change behavior.
 pub fn clean(text: &str) -> (String, Vec<String>) {
     let t = text.replace("[x]", "").replace(['\n', '\u{a0}'], " ");
@@ -453,11 +569,12 @@ pub(super) fn count(word: &str) -> Option<usize> {
         "three" => 3,
         "four" => 4,
         "five" => 5,
+        "ten" => 10,
         w => w.parse().ok()?,
     })
 }
 /// "+2/+1", "+4 Attack", "+3 Health".
-fn stats(text: &str) -> Option<(i32, i32)> {
+pub(super) fn stats(text: &str) -> Option<(i32, i32)> {
     if let Some(c) = re!(r"^\+(\d+)/\+(\d+)$").captures(text) {
         return Some((c[1].parse().ok()?, c[2].parse().ok()?));
     }
@@ -563,7 +680,7 @@ fn names(text: &str) -> Vec<String> {
 }
 pub type Lookup<'a> = &'a dyn Fn(&str) -> Option<Id>;
 
-fn named(text: &str, find: Lookup) -> Option<Id> {
+pub(super) fn named(text: &str, find: Lookup) -> Option<Id> {
     names(text.trim()).iter().find_map(|n| find(n))
 }
 fn gem(text: &str, find: Lookup) -> Option<Id> {
@@ -575,7 +692,12 @@ fn gem(text: &str, find: Lookup) -> Option<Id> {
         _ => return None,
     })
 }
-fn draw(text: &str, find: Lookup) -> Option<Draw> {
+pub(super) fn draw(text: &str, find: Lookup) -> Option<Draw> {
+    common_draw(text, find)
+        .or_else(|| timewarp::draw(text.trim(), find))
+        .or_else(|| rare::draw(text.trim()))
+}
+fn common_draw(text: &str, find: Lookup) -> Option<Draw> {
     let t = text.trim();
     let minion = |tribe: &str, tier| {
         Some(Draw::Minion {
@@ -685,6 +807,12 @@ fn draw(text: &str, find: Lookup) -> Option<Draw> {
 }
 /// One sentence without its trigger.
 fn effect(text: &str, find: Lookup) -> Option<Vec<Effect>> {
+    let t = text.trim().trim_end_matches('.').trim();
+    common(t, find)
+        .or_else(|| timewarp::effect(t, find))
+        .or_else(|| rare::effect(t, find))
+}
+fn common(text: &str, find: Lookup) -> Option<Vec<Effect>> {
     let t = text.trim().trim_end_matches('.').trim();
     let one = |e| Some(vec![e]);
     let num = |s: &str| s.parse::<i32>().ok();
@@ -823,7 +951,7 @@ fn effect(text: &str, find: Lookup) -> Option<Vec<Effect>> {
     if let Some(c) = re!(r"^If it already has (.+), remove it$").captures(t) {
         return one(Effect::Toggle(keyword(&c[1])?));
     }
-    if let Some(c) = re!(r"^[Tt]his plays (an?|\d+) Blood Gems? on (.+)$").captures(t) {
+    if let Some(c) = re!(r"^[Tt]his plays (an?|two|\d+) Blood Gems? on (.+)$").captures(t) {
         let target = match &c[2] {
             "itself" => Who::Me,
             "a minion" | "another minion" => Who::Target,
@@ -1006,7 +1134,7 @@ fn growth(t: &str, find: Lookup) -> Option<Vec<Effect>> {
         return one(Effect::Gust(a, h));
     }
     if t == "Get a Lockbox" {
-        return one(Effect::Lockbox);
+        return one(Effect::Lockbox(1));
     }
     if let Some(c) = re!(r"^[Gg]ive a friendly minion of each type (\+\d+/\+\d+)(?: permanently)?( and improve this)?$").captures(t) {
         let (a, h) = stats(&c[1])?;
@@ -1077,7 +1205,7 @@ fn special(t: &str, find: Lookup) -> Option<Vec<Effect>> {
         "Trigger a friendly minion's Battlecry" => Effect::Battlecry,
         "Remove a friendly minion" => Effect::Remove,
         "Discover one from a Tier lower to get" => Effect::Discover(Draw::LowerTier),
-        "Sell a friendly minion to gain its Bonus Keywords and stats" => Effect::SellAbsorb,
+        "Sell a friendly minion to gain its Bonus Keywords and stats" => Effect::SellAbsorb(1),
         "Discard all cards in your hand" => Effect::DiscardAll,
         "rewind it" => Effect::Rewind,
         "improve this" | "Improve this" => Effect::Improve,
@@ -1087,7 +1215,10 @@ fn special(t: &str, find: Lookup) -> Option<Vec<Effect>> {
         "it casts Misplaced Tea Set" => Effect::Cast(find("Misplaced Tea Set")?, Who::Me, 1),
         "Give a friendly minion of each type +3/+3" => Effect::EachType(3, 3),
         "get 2 Magnetic Satellites with this minion's Bonus Keywords and stats" => {
-            Effect::Satellites(2)
+            Effect::Satellites(2, false)
+        }
+        "get 2 Golden Magnetic Satellites with this minion's Bonus Keywords and stats" => {
+            Effect::Satellites(2, true)
         }
         "get a random Chromadrake and trigger its Battlecry" => {
             Effect::GetAndTrigger(Draw::Named("Chromadrake"), 1)
@@ -1187,10 +1318,14 @@ pub(super) fn effects(t: &str, find: Lookup) -> Option<Vec<Effect>> {
     Some([effect(a, find)?, effect(b, find)?].concat())
 }
 fn repeat(t: &str) -> Option<By> {
+    if let Some(by) = rare::repeat(t) {
+        return Some(by);
+    }
     let w = t.trim_end_matches('.').strip_prefix("Repeat for each ")?;
     Some(match w {
         "Bonus Keyword this has" => By::OwnKeywords,
         "different Bonus Keyword in your warband" => By::WarbandKeywords,
+        "friendly Golden minion" => By::Golden,
         _ => {
             let c = re!(r"^friendly minion with (.+)$").captures(w)?;
             By::Friendly(Filter {
@@ -1206,6 +1341,15 @@ enum Lead {
 }
 /// Splits a leading trigger from a sentence.
 fn lead(s: &str) -> Option<(Lead, &str)> {
+    if let Some((when, rest)) = rare::lead(s) {
+        return Some((Lead::On(when), rest));
+    }
+    common_lead(s).or_else(|| {
+        let (when, rest) = timewarp::lead(s)?;
+        Some((when.map_or(Lead::Combat, Lead::On), rest))
+    })
+}
+fn common_lead(s: &str) -> Option<(Lead, &str)> {
     for (p, w) in [
         ("Battlecry: ", When::Play),
         ("Battlecry and Deathrattle: ", When::Play),
@@ -1307,7 +1451,7 @@ fn lead(s: &str) -> Option<(Lead, &str)> {
     }
     // These can only fire while minions fight.
     re!(
-        r"^(Deathrattle|Start of Combat|Rally|Avenge \(\d+\)|Deathrattle and Rally): |^Whenever this (is attacked|takes damage|attacks)|^After this attacks|^After a friendly minion loses Divine Shield|^Whenever a friendly Rally minion attacks|^Once you have space each combat|^After you summon a Beast in combat|^Whenever you summon a Mech during combat|^Your Deathrattles trigger|^Mission: Once (this is attacked|this deals|\d+ friendly minions|this minion survives)|^Whenever a friendly Deathrattle minion dies|^This permanently keeps|^Adjacent Dragons permanently keep"
+        r"^(Deathrattle|Start of Combat|Rally|(?:Deathrattle and )?Avenge \(\d+\)|Deathrattle and Rally): |^Whenever this (is attacked|takes damage|attacks)|^After this attacks|^After a friendly minion loses Divine Shield|^Whenever a friendly Rally minion attacks|^Once you have space each combat|^After you summon a Beast in combat|^Whenever you summon a Mech during combat|^Your Deathrattles trigger|^Mission: Once (this is attacked|this deals|\d+ friendly minions|this minion survives)|^Whenever a friendly Deathrattle minion dies|^This permanently keeps|^Adjacent Dragons permanently keep"
     )
     .is_match(s)
     .then_some((Lead::Combat, ""))
@@ -1323,6 +1467,14 @@ fn aftermath(s: &str) -> Option<(Vec<Cue>, i32, &str)> {
             &[Cue::Dies, Cue::Rallies],
         ),
         ("Rally: ", &[Cue::Rallies]),
+        ("Battlecry and Rally: ", &[Cue::Rallies]),
+        ("Whenever this kills a minion, ", &[Cue::Kills]),
+        (
+            "Once per combat, when this attacks and kills a minion, ",
+            &[Cue::Kills],
+        ),
+        ("After you summon a minion in combat, ", &[Cue::Summons]),
+        ("If this minion survived last combat, ", &[Cue::Survives]),
         ("Whenever this is attacked, ", &[Cue::Attacked]),
         ("Whenever this takes damage, ", &[Cue::Hurt]),
         (
@@ -1341,8 +1493,10 @@ fn aftermath(s: &str) -> Option<(Vec<Cue>, i32, &str)> {
     if let Some(rest) = s.strip_prefix("Mission: Once this minion survives combat, ") {
         return Some((vec![Cue::Survives], 1, rest));
     }
-    if let Some(c) = re!(r"^Avenge \(\d+\): ").captures(s) {
-        return Some((vec![Cue::Avenges], 0, &s[c[0].len()..]));
+    if let Some(c) = re!(r"^(Deathrattle and )?Avenge \(\d+\): ").captures(s) {
+        let dies = c.get(1).map(|_| Cue::Dies);
+        let cues = dies.into_iter().chain([Cue::Avenges]).collect();
+        return Some((cues, 0, &s[c[0].len()..]));
     }
     for (p, cue) in [
         (
@@ -1370,12 +1524,15 @@ fn lasts(e: &Effect, cue: Cue) -> bool {
         | Effect::SpellPower(..)
         | Effect::FreeRefresh(_)
         | Effect::Gold(_)
+        | Effect::GoldNext(_)
+        | Effect::MaxGold(_)
         | Effect::Fodder(..)
         | Effect::Gust(..)
-        | Effect::Lockbox
+        | Effect::Lockbox(_)
+        | Effect::Rare(Rare::GetGolden(..))
         | Effect::CheaperUpgrade(_)
         | Effect::Tavern { .. } => true,
-        Effect::Buff { who, .. } => *who == Who::InHand,
+        Effect::Buff { who, .. } => matches!(who, Who::InHand | Who::FirstInHand),
         Effect::Aura(..) => matches!(cue, Cue::DeathrattleDies | Cue::FriendDies),
         Effect::Mate(inner) => inner.iter().any(|e| lasts(e, cue)),
         _ => false,
@@ -1419,6 +1576,7 @@ fn passive(s: &str, p: &mut Passive) -> bool {
             "of your team's San'layn Scribes that died this game" => Count::Scribes,
             "damage your hero has taken this game" => Count::Damage,
             "time your team has Passed this game" => Count::Passes,
+            "card you've discarded this game" => Count::Discards,
             _ => return false,
         };
         let Some((a, h)) = stats(&c[1]) else {
@@ -1442,7 +1600,9 @@ fn passive(s: &str, p: &mut Passive) -> bool {
     } else if t == "Can Magnetize to Mechs or Undead" {
         p.magnetic_undead = true
     } else {
-        return re!(r"^This costs \(\d+\)$").is_match(t);
+        return re!(r"^This costs \(\d+\)$").is_match(t)
+            || timewarp::passive(t, p)
+            || rare::passive(t, p);
     }
     true
 }
@@ -1492,8 +1652,8 @@ fn sentences(text: &str) -> Vec<String> {
 pub fn compile(text: &str, spell: bool, find: Lookup) -> Script {
     let raw_text = re!(r"\s+")
         .replace_all(&re!(r"<[^>]+>").replace_all(text, ""), " ")
-        .into_owned();
-    let (text, notes) = clean(text);
+        .replace("[x]", "");
+    let (text, notes) = clean(&rare::tidy(&timewarp::tidy(&raw_text)));
     let mut out = Script {
         gaps: notes,
         ..Default::default()
@@ -1501,6 +1661,7 @@ pub fn compile(text: &str, spell: bool, find: Lookup) -> Script {
     out.passive.no_triple = raw_text.contains("Can't be tripled");
     out.per_keyword = raw_text.contains("Improved by each different");
     out.improves = text.contains("mprove this") || text.contains("mproves permanently");
+    out.aim = Aim::read(&raw_text).unwrap_or_default();
     let (kw, rest) = keywords(&text);
     out.keywords = kw;
     let rest = match rest.strip_prefix("Casts When Bought ") {
@@ -1544,12 +1705,18 @@ pub fn compile(text: &str, spell: bool, find: Lookup) -> Script {
                     if twice {
                         e.extend(e.clone())
                     }
-                    out.choose.push(e)
+                    out.choose.push(e);
+                    out.halves.push(Aim::read(&full).unwrap_or(out.aim))
                 }
                 None => out.gaps.push(option.into()),
             }
         }
         return out;
+    }
+    for note in std::mem::take(&mut out.gaps) {
+        if !timewarp::note(&note, &mut out) && !rare::note(&note, &mut out) {
+            out.gaps.push(note)
+        }
     }
     let improved = out.gaps.clone();
     let mut fight: Option<(Vec<Cue>, i32)> = None;
@@ -1560,6 +1727,11 @@ pub fn compile(text: &str, spell: bool, find: Lookup) -> Script {
             continue;
         }
         if passive(s, &mut out.passive) {
+            continue;
+        }
+        if let (Some(by @ By::Target(_)), Some(last)) = (repeat(s), out.on.last_mut()) {
+            let all = last.1.clone();
+            last.1.push(Effect::Repeat(by, all));
             continue;
         }
         if let Some(by) = repeat(s) {
@@ -1596,6 +1768,7 @@ pub fn compile(text: &str, spell: bool, find: Lookup) -> Script {
                         }
                     }
                 }
+                None if timewarp::settled(line) => {}
                 None => out.fight_gaps.push(line.into()),
             }
         }
@@ -1624,6 +1797,9 @@ pub fn compile(text: &str, spell: bool, find: Lookup) -> Script {
                 }
             }
         }
+    }
+    if out.improves {
+        out.printed = timewarp::printed(&text)
     }
     if out.on.is_empty() && out.gaps == improved {
         // "(Improved by …)" on a Deathrattle changes nothing before the fight.
@@ -1707,6 +1883,19 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(clean("<b>Activate (1):</b> Go.").0, "Activate (1): Go.");
+    }
+    #[test]
+    fn card_text_limits_targets() {
+        let aim = |t: &str| Aim::read(t).unwrap();
+        let a = aim("Battlecry: Give a friendly Murloc +2/+2.");
+        assert_eq!(a.tribes, tribe_bit("MURLOC"));
+        assert!(a.friendly);
+        let a = aim("Choose a minion. Get a different minion of the same type.");
+        assert_eq!((a.tribes, a.friendly), (ANY, false));
+        let a = aim("Choose a friendly minion from Tier 4 or below. Make it Golden.");
+        assert_eq!((a.tier, a.friendly), (Some(4), true));
+        // "A Tavern spell" is no kind of minion.
+        assert_eq!(aim("Get a Tavern spell. Give a Beast +1/+1.").tribes, 1);
     }
     #[test]
     fn choose_one_reads_both_options() {

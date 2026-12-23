@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.45.1 · Timewarped fights and visits
+
+- **Combat odds.** Many Timewarped minions with fight effects, such as Promo-Drake, Ragnaros and Hawkstrider, used to fight as plain minions without a warning. They now fight as their text says, or the odds name what is missing.
+- **Practice table.** The Timewarped Tavern now opens in practice games too, with Chronum and second Hero Powers.
+- **Practice table.** More than 30 further cards do what they say, such as missions, cheaper Taverns and shared Discovers. A card that names a type can only be aimed at that type.
+
 ## 0.45 · On the table and in practice
 
 ### In the game

@@ -881,6 +881,7 @@ impl Parser {
         let threshold = match c.name.as_str() {
             "Merciless Warden" | "Deathly Striker" => 4,
             "Vindictive Preacher" | "Timewarped Cage Gnawer" => 3,
+            "Timewarped Geomancer" => 5,
             _ => 0,
         };
         // A minion made of two carries the card of one and names both.

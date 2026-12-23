@@ -1087,7 +1087,7 @@ fn network(kinds: [f32; learn::KINDS], cards: &[&str]) -> Vec<u8> {
     [b"BOBNET1\n", &size[..], head.as_bytes(), &body].concat()
 }
 /// End, Freeze, Roll, Level, Buy, Sell, Play, Power, Activate, Pass, Pick.
-const EAGER: [f32; learn::KINDS] = [1., 0., 2., 3., 4., 0., 5., 0., 0., 0., 1.];
+const EAGER: [f32; learn::KINDS] = [1., 0., 2., 3., 4., 0., 5., 0., 0., 0., 1., 0.];
 #[test]
 fn a_network_file_decides_what_to_play() {
     let cat = catalog();
@@ -1152,6 +1152,7 @@ fn recorded_games_fill_every_column() {
             net,
             rival: None,
             share,
+            rise: 25,
         };
         let tape = learn::record(&rules, &cat, &m, 2, 3);
         tape.save(&path).unwrap();

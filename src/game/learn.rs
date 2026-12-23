@@ -20,14 +20,14 @@ use std::{cell::RefCell, collections::HashMap, io::Write, path::Path};
 /// Numbers that describe one card, besides which card it is.
 pub const CARD: usize = 47;
 /// Numbers that describe the player and the lobby.
-pub const PLACE: usize = 86;
+pub const PLACE: usize = 94;
 /// Numbers only the training sees, such as the opponents' boards.
 pub const SECRET: usize = TEAMS * 7;
 /// Numbers that describe what an action changes at once.
 pub const CHANGE: usize = 4;
-/// Board, hand, shop, choices, partner's board, Hero Power.
+/// Board, hand, shop, choices, partner's board, Hero Powers.
 pub const ZONES: usize = 6;
-pub const KINDS: usize = 11;
+pub const KINDS: usize = 12;
 /// Actions compared at once.
 const OPTIONS: usize = 64;
 /// Actions in one turn before the player stops by itself.
@@ -161,12 +161,12 @@ fn place([me, partner]: [&Player; 2], total: [f64; 2], t: &Table) -> [i16; PLACE
     r.add(f64::from(me.turn) / 10.);
     r.add(1. / f64::from(me.turn.max(1)));
     r.one_of(me.tier.clamp(1, 7) as usize - 1, 7);
-    r.add(f64::from(me.gold) / 10.);
+    r.add(f64::from(me.wallet()) / 10.);
     r.add(f64::from(me.gold_next) / 5.);
     r.add(f64::from(me.gold_max) / 5.);
     r.add(flag(me.upgrade.is_none()));
     r.add(f64::from(me.upgrade.unwrap_or(0)) / 10.);
-    r.add(f64::from(me.upgrade.unwrap_or(99) - me.gold).clamp(-10., 10.) / 5.);
+    r.add(f64::from(me.upgrade.unwrap_or(99) - me.wallet()).clamp(-10., 10.) / 5.);
     r.add(f64::from(me.refresh_cost));
     r.add(f64::from(me.free) / 3.);
     r.add(f64::from(me.discount) / 3.);
@@ -192,8 +192,11 @@ fn place([me, partner]: [&Player; 2], total: [f64; 2], t: &Table) -> [i16; PLACE
     r.add(log(me.tavern.iter().map(|x| x.1 + x.2).sum()));
     r.add(log(me.gusts.iter().map(|x| sum(*x)).sum()));
     r.add(me.fodder.iter().sum::<i32>() as f64 / 5.);
-    for n in me.counts {
-        r.add(log(n))
+    // A trained network keeps its inputs when new ones come last.
+    let (first, more) = me.counts.split_at(4);
+    let (more, last) = more.split_at(2);
+    for n in first {
+        r.add(log(*n))
     }
     r.add(me.later.len() as f64 / 3.);
     r.add(flag(me.pending == Pending::ToHand));
@@ -215,6 +218,16 @@ fn place([me, partner]: [&Player; 2], total: [f64; 2], t: &Table) -> [i16; PLACE
     }
     r.add(t.next.map_or(0., |n| f64::from(t.health[n].max(0)) / 40.));
     r.add(t.next.map_or(0., tiers));
+    for n in more {
+        r.add(log(*n))
+    }
+    r.add(flag(me.warp));
+    r.add(f64::from(me.chronum()) / 2.);
+    r.add(f64::from(me.saved) / 2.);
+    r.add(f64::from(me.second_used) / 2.);
+    for n in last {
+        r.add(log(*n))
+    }
     r.done()
 }
 /// The whole lobby as the training sees it, own team first.
@@ -257,9 +270,28 @@ fn aims(s: &Script) -> bool {
         "Consume",
         "BoostSpell",
         "HurtByTier",
+        "Clone",
+        "Devour",
+        "Feast",
+        "GiveStats",
+        "HalfBest",
+        "TurnEnd",
+        "Inherit",
+        "CastDrawn",
     ]
     .iter()
     .any(|w| text.contains(w))
+}
+
+/// Whether a card may be aimed at this minion. Both halves of a Choose One
+/// card have to agree on what is forbidden.
+fn takes(rules: &Rules, s: &Script, t: &Unit) -> bool {
+    let d = rules.get(t.id);
+    if s.choose.is_empty() {
+        s.aim.fits(d)
+    } else {
+        s.halves.iter().any(|a| a.fits(d))
+    }
 }
 
 /// A trained network and everything it needs to read this card table.
@@ -523,6 +555,9 @@ pub struct Learner<'a> {
     table: Table,
     acted: usize,
     stop: bool,
+    /// The turn from which each tier is left without asking the network. A
+    /// player that levels late never learns what the higher tiers are good for.
+    rise: Option<[i32; 8]>,
     tape: Option<&'a RefCell<Tape>>,
 }
 impl<'a> Learner<'a> {
@@ -543,18 +578,36 @@ impl<'a> Learner<'a> {
             table: Table::default(),
             acted: 0,
             stop: false,
+            rise: None,
             tape,
         }
     }
+    /// Levels at a pace of its own, one to four turns per tier.
+    fn rising(mut self) -> Self {
+        let (mut turn, mut from) = (1, [i32::MAX; 8]);
+        for t in &mut from[1..6] {
+            turn += self.rng.gen_range(1..=4);
+            *t = turn
+        }
+        self.rise = Some(from);
+        self
+    }
+    fn rises(&self, me: &Player) -> bool {
+        let due = |from: &[i32; 8]| me.turn >= from[me.tier.clamp(0, 7) as usize];
+        me.choices.is_empty()
+            && self.rise.as_ref().is_some_and(due)
+            && me.upgrade.is_some_and(|cost| cost <= me.gold)
+    }
     fn view(&mut self, rules: &Rules, me: &Player, partner: &Player) -> View {
         let mut cards = vec![];
+        let powers: Vec<Unit> = me.power.iter().chain(&me.second).cloned().collect();
         let zones: [&[Unit]; ZONES] = [
             &me.board,
             &me.hand,
             &me.shop,
             &me.choices,
             &partner.board,
-            me.power.as_slice(),
+            &powers,
         ];
         let total = [might(rules, me), might(rules, partner)];
         for (zone, row) in zones.into_iter().enumerate() {
@@ -604,6 +657,10 @@ impl<'a> Learner<'a> {
                 let own = me.power.as_ref().map_or(0, |u| u.uid);
                 from.push((7, Act::Power(uid), own, uid))
             }
+            for uid in power::second_targets(rules, me) {
+                let own = me.second.as_ref().map_or(0, |u| u.uid);
+                from.push((11, Act::Second(uid), own, uid))
+            }
             for u in &me.board {
                 let d = rules.get(u.id);
                 if d.script.activation().is_none() || u.used {
@@ -611,10 +668,14 @@ impl<'a> Learner<'a> {
                 }
                 let row = if d.script.discards {
                     &me.hand
+                } else if d.script.eats() {
+                    &me.shop
                 } else {
                     &me.board
                 };
-                let to = row.iter().map(|t| t.uid).filter(|t| *t != u.uid);
+                let fits = |t: &&Unit| d.script.discards || takes(rules, &d.script, t);
+                let to = row.iter().filter(fits).map(|t| t.uid);
+                let to = to.filter(|t| *t != u.uid);
                 let all: Vec<i32> = if d.script.discards || aims(&d.script) {
                     to.collect()
                 } else {
@@ -636,13 +697,13 @@ impl<'a> Learner<'a> {
                     |to: i32, at: usize| from.push((6, Act::Play(u.uid, to, at), u.uid, to));
                 play(0, end);
                 if aims(&d.script) {
-                    for t in &me.board {
+                    let shop = me
+                        .shop
+                        .iter()
+                        .filter(|_| !d.minion() && !d.script.aim.friendly);
+                    let all = me.board.iter().chain(shop);
+                    for t in all.filter(|t| takes(rules, &d.script, t)) {
                         play(t.uid, end)
-                    }
-                    if !d.minion() {
-                        for t in me.shop.iter().filter(|t| rules.get(t.id).minion()) {
-                            play(t.uid, end)
-                        }
                     }
                 }
                 if u.kw & MAGNETIC != 0 {
@@ -671,7 +732,7 @@ impl<'a> Learner<'a> {
             let mut r = Row::<CHANGE>::new();
             r.add(gain.signum() * gain.abs().ln_1p() / 2.);
             r.add(might(rules, &next).ln() - now.1);
-            r.add(f64::from(next.gold - me.gold) / 5.);
+            r.add(f64::from(next.wallet() - me.wallet()) / 5.);
             r.add((next.hand.len() as f64 - me.hand.len() as f64) / 3.);
             out.push(Choice {
                 act: Some(act),
@@ -712,6 +773,9 @@ impl Brain for Learner<'_> {
     fn act(&mut self, rules: &Rules, me: &Player, partner: &Player) -> Option<Act> {
         if self.stop || self.acted >= PATIENCE && me.choices.is_empty() {
             return None;
+        }
+        if self.rises(me) {
+            return Some(Act::Level);
         }
         self.acted += 1;
         let v = self.view(rules, me, partner);
@@ -755,6 +819,8 @@ pub struct Match<'a> {
     pub rival: Option<&'a Net>,
     /// How many of a hundred games have rivals in them.
     pub share: u64,
+    /// How many of a hundred learning teams level by themselves.
+    pub rise: u64,
 }
 /// Plays games at once and writes down what the learning teams did.
 pub fn record(rules: &Rules, cat: &Catalog, m: &Match, games: usize, seed: u64) -> Tape {
@@ -769,7 +835,12 @@ pub fn record(rules: &Rules, cat: &Catalog, m: &Match, games: usize, seed: u64) 
                 match (mixed && s >= SEATS / 2, m.rival) {
                     (true, None) => Box::new(Greedy::new(own)),
                     (true, rival) => Box::new(Learner::with(rival, true, own, None)),
-                    _ => Box::new(Learner::with(m.net, true, own, Some(&tapes[s]))),
+                    _ => {
+                        let one = Learner::with(m.net, true, own, Some(&tapes[s]));
+                        // Neighboring games give the turn to another team.
+                        let rises = (g * 37 + s as u64 / 2 * 25) % 100 < m.rise;
+                        Box::new(if rises { one.rising() } else { one })
+                    }
                 }
             })
             .collect();
@@ -794,8 +865,9 @@ pub fn record(rules: &Rules, cat: &Catalog, m: &Match, games: usize, seed: u64) 
         .reduce(Tape::default, Tape::join)
 }
 /// Plays games for `training/learn.py`, which asks for them line by line:
-/// the network, the rival, the rival's share, the number of games, the seed and
-/// the file to write. "greedy" stands for the simple player.
+/// the network, the rival, the rival's share, the share of teams that level by
+/// themselves, the number of games, the seed and the file to write. "greedy"
+/// stands for the simple player.
 pub fn serve(rules: &Rules, cat: &Catalog) -> Result<()> {
     let keys: Vec<&str> = rules.cards.iter().map(|d| d.key.as_str()).collect();
     let sizes = serde_json::json!({
@@ -811,18 +883,56 @@ pub fn serve(rules: &Rules, cat: &Catalog) -> Result<()> {
     for line in std::io::stdin().lines() {
         let line = line?;
         let words: Vec<&str> = line.split('\t').collect();
-        let [net, rival, share, games, seed, out] = words[..] else {
-            anyhow::bail!("Six words per line")
+        let [net, rival, share, rise, games, seed, out] = words[..] else {
+            anyhow::bail!("Seven words per line")
         };
         let (net, rival) = (load(net)?, load(rival)?);
         let m = Match {
             net: net.as_ref(),
             rival: rival.as_ref(),
             share: share.parse()?,
+            rise: rise.parse()?,
         };
         let tape = record(rules, cat, &m, games.parse()?, seed.parse()?);
         tape.save(Path::new(out))?;
         println!("{}", tape.decisions())
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rising_players_level_once_it_is_time_and_paid_for() {
+        for seed in 0..50 {
+            let one = Learner::with(None, true, seed, None);
+            let mut p = Player {
+                tier: 1,
+                gold: 5,
+                upgrade: Some(5),
+                turn: 20,
+                ..Default::default()
+            };
+            assert!(!one.rises(&p));
+            let one = one.rising();
+            let from = one.rise.unwrap();
+            assert!(
+                from[1..6]
+                    .windows(2)
+                    .all(|w| (1..=4).contains(&(w[1] - w[0])))
+            );
+            assert!(one.rises(&p));
+            p.turn = from[1] - 1;
+            assert!(!one.rises(&p));
+            p.turn = from[1];
+            assert!(one.rises(&p));
+            p.gold = 4;
+            assert!(!one.rises(&p));
+            // Nobody leaves the last tier.
+            (p.tier, p.gold, p.upgrade, p.turn) = (6, 10, None, 40);
+            assert!(!one.rises(&p))
+        }
+    }
 }

@@ -49,7 +49,8 @@ enum Source {
     /// A card from hand, for this place on the board.
     Play(i32, usize),
     Activate(i32),
-    Power,
+    /// The hero's own power, or the second one.
+    Power(usize),
 }
 struct Aiming {
     source: Source,
@@ -252,12 +253,14 @@ impl Table {
     fn begin(&mut self, source: Source, half: Option<usize>) {
         let Some(scene) = &self.scene else { return };
         let aims = match source {
-            Source::Power => {
-                let aims = scene.power.clone();
-                if aims == [0] {
-                    return self.act(Act::Power(0));
+            Source::Power(n) => {
+                let Some(power) = scene.powers.get(n) else {
+                    return;
+                };
+                if power.aims == [0] {
+                    return self.finish(source, half, 0);
                 }
-                aims
+                power.aims.clone()
             }
             Source::Play(id, _) | Source::Activate(id) => {
                 let Some(uses) = scene.uses.get(&id) else {
@@ -283,7 +286,8 @@ impl Table {
         let act = match source {
             Source::Play(id, at) => Act::Play(id, target, at),
             Source::Activate(id) => Act::Activate(id, target),
-            Source::Power => Act::Power(target),
+            Source::Power(0) => Act::Power(target),
+            Source::Power(_) => Act::Second(target),
         };
         self.order(Order::Act(act, half));
     }
@@ -527,7 +531,7 @@ impl Desk {
                 ui.add_space(6.);
             }
         });
-        ui.small("No trinkets, no Timewarped Tavern and only heroes whose power the engine fully knows. Cards it plays only in part carry a ≈ sign.");
+        ui.small("No trinkets, and only heroes and Timewarped cards the engine fully knows. Other cards it plays only in part carry a ≈ sign.");
         if let Some(hero) = chosen
             && !self.table.moving()
         {
@@ -773,7 +777,7 @@ impl Desk {
             .map(|d| d.0)
             .or_else(|| match self.table.aiming.as_ref()?.source {
                 Source::Play(id, _) | Source::Activate(id) => Some(id),
-                Source::Power => None,
+                Source::Power(_) => None,
             });
         let mut start = None;
         for (zone, r, cards) in rows {
@@ -834,10 +838,16 @@ impl Desk {
                     _ if hinted => (Some(AQUA), (w > 80.).then_some("BobAI")),
                     _ => (None, None),
                 };
-                if zone == Zone::Hand && !c.minion() {
-                    let mut paid = (*c).clone();
-                    paid.cost = -1;
-                    face(ui, &mut self.art, &paid, at, hot, ring, label);
+                let visit = s.alternate && zone == Zone::Tavern;
+                if visit || zone == Zone::Hand && !c.minion() {
+                    let mut shown = (*c).clone();
+                    if !c.minion() {
+                        shown.cost = -1
+                    }
+                    if let Some(name) = c.name.strip_prefix("Timewarped ").filter(|_| visit) {
+                        shown.name = name.into()
+                    }
+                    face(ui, &mut self.art, &shown, at, hot, ring, label);
                 } else {
                     face(ui, &mut self.art, c, at, hot, ring, label);
                 }
@@ -850,18 +860,22 @@ impl Desk {
                         HONEY,
                     );
                 }
-                let price = zone == Zone::Tavern && !offer;
+                let price = zone == Zone::Tavern && (visit || !offer);
                 // Nearly every minion costs the same, so only the others say so.
-                if price && c.minion() && c.cost != 3 {
+                if price && (visit || c.minion() && c.cost != 3) {
                     let coin = at.right_top() + vec2(-15., 13.);
                     let back = Rect::from_center_size(coin, vec2(24., 17.));
                     ui.painter().rect_filled(back, 6., INK);
                     ui.painter().text(
                         coin,
                         Align2::CENTER_CENTER,
-                        format!("{}g", c.cost),
+                        format!("{}{}", c.cost, if visit { "" } else { "g" }),
                         FontId::proportional(12.5),
-                        if c.cost <= s.gold { HONEY } else { MUTED },
+                        match (c.cost <= s.gold, visit) {
+                            (false, _) => MUTED,
+                            (_, true) => AQUA,
+                            _ => HONEY,
+                        },
                     );
                 }
                 if (price && c.cost > s.gold) || aimed == Some(false) {
@@ -1152,7 +1166,8 @@ impl Desk {
         }
         // The hero.
         let l = left(board);
-        let pic = (l.height() - 44.).min(l.width());
+        let powers = scene.powers.len() as f32;
+        let pic = (l.height() - 44. * powers).min(l.width());
         let face = Rect::from_center_size(pos2(l.center().x, l.top() + pic / 2.), vec2(pic, pic));
         let id = s.hero_card_id.as_deref().unwrap_or_default();
         self.art.portrait(ui, id, face);
@@ -1166,13 +1181,16 @@ impl Desk {
             display(14.),
             CREAM,
         );
-        if let Some(power) = &s.hero_power {
-            let r = Rect::from_min_max(pos2(l.left(), l.bottom() - 38.), l.max);
-            let on = !busy && !offer && !scene.power.is_empty();
-            let (clicked, res) = button(ui, r, &power.name, &scene.power_state, on, "POWER");
-            inspect(&res, &power.card_id);
+        for (n, power) in scene.powers.iter().enumerate() {
+            let up = l.bottom() - 44. * (powers - n as f32) + 6.;
+            let r = Rect::from_min_size(pos2(l.left(), up), vec2(l.width(), 38.));
+            let on = !busy && !offer && !power.aims.is_empty();
+            // The advisor only knows the hero's own power.
+            let kind = if n == 0 { "POWER" } else { "" };
+            let (clicked, res) = button(ui, r, &power.card.name, &power.state, on, kind);
+            inspect(&res, &power.card.card_id);
             if clicked {
-                *begin = Some(Source::Power);
+                *begin = Some(Source::Power(n));
             }
         }
         let r = right(board);
@@ -1187,19 +1205,33 @@ impl Desk {
         }
         // Gold as pips, because a glance has to be enough.
         let l = left(hand);
+        let (unit, color) = if s.alternate {
+            ("Chronum", AQUA)
+        } else {
+            ("gold", HONEY)
+        };
         ui.painter().text(
             pos2(l.center().x, l.top() + 14.),
             Align2::CENTER_CENTER,
-            format!("{} gold", s.gold),
+            format!("{} {unit}", s.gold),
             display(17.),
-            HONEY,
+            color,
         );
+        if s.alternate {
+            ui.painter().text(
+                pos2(l.center().x, l.top() + 58.),
+                Align2::CENTER_CENTER,
+                format!("then {} gold", scene.wallet),
+                FontId::proportional(13.),
+                HONEY,
+            );
+        }
         for i in 0..s.gold.clamp(0, 20) {
             let at = pos2(
                 l.center().x + ((i % 5) as f32 - 2.) * 15.,
                 l.top() + 36. + (i / 5) as f32 * 15.,
             );
-            ui.painter().circle_filled(at, 5., HONEY);
+            ui.painter().circle_filled(at, 5., color);
         }
         // The partner's board, and a place to drop a card for them.
         let r = right(hand);
@@ -1267,7 +1299,12 @@ impl Desk {
                 AQUA,
             );
         } else if !scene.state.choices.is_empty() && hint.is_none() {
-            styled(ui, "Pick one of the cards above.", 16., AQUA);
+            let text = if scene.state.alternate {
+                "The Timewarped Tavern is open. Chronum you do not spend is lost, then the normal Tavern opens."
+            } else {
+                "Pick one of the cards above."
+            };
+            styled(ui, text, 16., AQUA);
         } else if self.table.hints {
             match hint {
                 None => {
@@ -1526,6 +1563,10 @@ impl Desk {
                 t.send(Ask::Auto(6));
                 t.fighting = true;
                 t.send(Ask::Order(Order::End));
+            }
+            "visit" => {
+                t.send(Ask::Auto(6));
+                t.send(Ask::Order(Order::Rewind(6)));
             }
             _ => {
                 t.hints = want == "hint";

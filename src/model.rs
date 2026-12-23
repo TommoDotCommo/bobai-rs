@@ -275,7 +275,15 @@ pub struct State {
 impl State {
     pub fn sync_shredder(&mut self) {
         for c in self.board.iter_mut().filter(|c| {
-            c.shredder() || matches!(c.name.as_str(), "Choral Mrrrglr" | "Costume Enthusiast")
+            c.shredder()
+                || matches!(
+                    c.name.as_str(),
+                    "Choral Mrrrglr"
+                        | "Costume Enthusiast"
+                        | "Timewarped Mrrrglr"
+                        | "Timewarped Bassgill"
+                        | "Timewarped Scourfin"
+                )
         }) {
             c.shredder_hand = Some(self.hand.iter().filter(|v| v.minion()).cloned().collect());
         }
@@ -349,6 +357,14 @@ pub struct Def {
     pub is_pool_minion: bool,
     #[serde(alias = "isBattlegroundsPoolSpell")]
     pub is_pool_spell: bool,
+    /// Sold in the Timewarped Tavern.
+    #[serde(rename = "battlegroundsTimewarpCard", deserialize_with = "flag")]
+    pub is_warp: bool,
+}
+/// The card data writes some flags as numbers.
+fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_bool().unwrap_or(v.as_i64().is_some_and(|n| n != 0)))
 }
 impl Def {
     pub fn has(&self, m: &str) -> bool {

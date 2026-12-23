@@ -3,7 +3,7 @@
 //! Four teams of two share their Health and one pool of minions. Every turn all
 //! players recruit with the engine, then the fight simulator settles the round.
 //!
-//! Not modeled: trinkets, the Timewarped Tavern and the heroes whose power the
+//! Not modeled: trinkets, and the heroes and Timewarped cards whose text the
 //! engine cannot read. A few minions, such as Stalwart Kodo, fight without
 //! their effect.
 use super::{
@@ -239,6 +239,10 @@ pub fn seen(p: &Player, rules: &Rules, cat: &Catalog, deity: Option<i32>) -> See
         if c.name == "Patron Gatherer" && !u.done {
             c.script_stats = Some((1, 1))
         }
+        if c.name == "Timewarped Converter" {
+            let times = 1 + p.counts[Count::Discards as usize];
+            c.script_stats = c.script_stats.map(|(a, h)| (a * times, h * times))
+        }
         c.undead_bonus = Some(undead);
         c.combat.beast_aura = (beasts.0 == beasts.1).then_some(beasts.0);
         c.shredder_hand = Some(hand.clone());
@@ -262,7 +266,11 @@ pub fn seen(p: &Player, rules: &Rules, cat: &Catalog, deity: Option<i32>) -> See
 
 /// Hero Powers that change the board as the fight starts.
 fn arm(board: &mut [Card], p: &Player, rules: &Rules) {
-    let Some(u) = &p.power else { return };
+    for u in p.power.iter().chain(&p.second) {
+        arm_with(board, p, u, rules)
+    }
+}
+fn arm_with(board: &mut [Card], p: &Player, u: &Unit, rules: &Rules) {
     let ends = [0, board.len().saturating_sub(1)];
     match rules.get(u.id).script.power.arm {
         Some(Arm::Swatter) => {
@@ -537,7 +545,7 @@ impl<'a> Lobby<'a> {
         while let Some(id) = self.players[seat].choices.first().map(|u| u.uid) {
             if self.act(seat, Act::Pick(id)).is_err() {
                 self.pool.hold(&self.players[seat], 1);
-                self.players[seat].choices.clear();
+                self.players[seat].shut();
                 self.pool.hold(&self.players[seat], -1)
             }
         }

@@ -108,8 +108,16 @@ pub fn fresh(d: &Def, golden: bool) -> Card {
     d.enrich(&mut c);
     // A new copy has not improved yet, so its printed value is the real one.
     match c.name.as_str() {
-        "Hammer Hero" | "Fire-forged Evoker" | "Land Upheaver" | "U'cha the Mighty"
-        | "Tainted Tormentor" => c.script_stats = printed(&d.text).map(|(a, h)| (a * k, h * k)),
+        "Hammer Hero"
+        | "Fire-forged Evoker"
+        | "Land Upheaver"
+        | "U'cha the Mighty"
+        | "Tainted Tormentor"
+        | "Timewarped Promo-Drake"
+        | "Timewarped Phalanx"
+        | "Timewarped Jungle King"
+        | "Timewarped Sergeant"
+        | "Timewarped Converter" => c.script_stats = printed(&d.text).map(|(a, h)| (a * k, h * k)),
         "Auto Assembler" | "Ancestral Automaton" => c.automaton_count = Some(0),
         "Prototype Builder" => {
             c.automaton_count = Some(0);
@@ -123,16 +131,18 @@ pub fn fresh(d: &Def, golden: bool) -> Card {
 pub fn golden<'a>(d: &Def, cat: &'a Catalog) -> Option<&'a Def> {
     cat.cards.get(cat.by_db.get(&d.golden_db?)?)
 }
-/// The first "+2/+2", "2/2" or "+3 Attack" in a card's text.
+/// The first "+2/+2", "2/2", "+3 Attack" or "+3 Health" in a card's text.
 fn printed(text: &str) -> Option<(i32, i32)> {
     static VALUE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\+?(\d{1,3})(?:/\+?(\d{1,3})| Attack)").unwrap()
+        regex::Regex::new(r"\+?(\d{1,3})(?:/\+?(\d{1,3})| (Attack|Health))").unwrap()
     });
     let m = VALUE.captures(text)?;
-    Some((
-        m[1].parse().ok()?,
-        m.get(2).map_or(Some(0), |h| h.as_str().parse().ok())?,
-    ))
+    let n = m[1].parse().ok()?;
+    Some(match (m.get(2), m.get(3)) {
+        (Some(h), _) => (n, h.as_str().parse().ok()?),
+        (_, Some(w)) if w.as_str() == "Health" => (0, n),
+        _ => (n, 0),
+    })
 }
 
 #[derive(Serialize, Deserialize, Default)]

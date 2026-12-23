@@ -1,9 +1,11 @@
 //! Applies recruit actions to a player.
 use super::{
     power,
+    rare::{self, Per},
     rules::{CardDef, Kind, Rules},
     script::*,
     state::*,
+    timewarp::Extra,
 };
 use crate::combat::{Cue, Spoils};
 
@@ -21,6 +23,8 @@ pub enum Act {
     Move(i32, usize),
     Pass(i32),
     Pick(i32),
+    /// The second Hero Power.
+    Second(i32),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -28,6 +32,8 @@ pub enum Place {
     Shop,
     Choices,
     Board,
+    /// Cast right away, so nobody sees the card itself.
+    Nowhere,
 }
 /// Every random or open decision goes through here, so a recording can be
 /// replayed with the outcomes that really happened.
@@ -50,8 +56,16 @@ pub struct Engine<'a> {
     /// Stats of the last minion a Demon consumed.
     eaten: (i32, i32),
     sold: Option<Unit>,
+    /// The card that set off the current trigger.
+    pub(super) subject: Option<Unit>,
+    /// Tier of the card just played.
+    pub(super) played: i32,
+    /// What a minion just gained.
+    pub(super) gained: (i32, i32),
     rewound: bool,
     acting: Option<Id>,
+    /// Where in hand the last discarded card was.
+    pub(super) spot: usize,
 }
 type Done = Result<(), &'static str>;
 /// Opens after five turns.
@@ -79,6 +93,10 @@ impl<'a> Engine<'a> {
             depth: 0,
             eaten: (0, 0),
             sold: None,
+            subject: None,
+            spot: 0,
+            played: 0,
+            gained: (0, 0),
             rewound: false,
             acting: None,
         }
@@ -86,7 +104,7 @@ impl<'a> Engine<'a> {
     pub fn apply(&mut self, act: Act) -> Done {
         // The log can show three copies just before they combine.
         self.triples();
-        match act {
+        let done = match act {
             Act::Buy(id) => self.buy(id),
             Act::Play(id, target, at) => self.play(id, target, at),
             Act::Sell(id) => self.sell(id),
@@ -101,7 +119,10 @@ impl<'a> Engine<'a> {
             Act::Move(id, at) => self.shift(id, at),
             Act::Pass(id) => self.pass(id),
             Act::Pick(id) => self.choose(id),
-        }
+            Act::Second(target) => self.second(target),
+        };
+        self.reprice();
+        done
     }
     /// The change to the next turn when nothing is known about the fight.
     pub fn next_turn(&mut self) {
@@ -110,22 +131,13 @@ impl<'a> Engine<'a> {
     }
     /// End-of-turn effects. The board fights exactly as this leaves it.
     pub fn end_turn(&mut self) {
-        let times = self.passive(|p| p.turn_ends).max(1);
-        for uid in self.board_ids() {
-            for _ in 0..times {
-                self.trigger(uid, When::TurnEnd, None);
-                if let Some(u) = self.unit(uid) {
-                    u.a += u.growth.0;
-                    u.h += u.growth.1
-                }
-            }
-        }
+        self.turn_ends();
         self.hero(1, |w| match w {
             When::TurnEnd => Some(1),
             When::EveryEnd(n) => Some(n),
             _ => None,
         });
-        let freezes = self.limits().is_some_and(|l| l.freezes);
+        let freezes = self.limit(|l| l.freezes);
         let rules = self.rules;
         let p = &mut *self.p;
         p.frozen |= freezes;
@@ -156,13 +168,18 @@ impl<'a> Engine<'a> {
         p.kept = p.frozen;
         p.passes = 0;
         p.powered = 0;
+        p.second_used = 0;
+        p.spells_now = 0;
+        p.spent = 0;
+        p.next_buy.clear();
+        p.spells_bought = 0;
         p.bought = 0;
         p.health_refreshes = p
             .board
             .iter()
             .map(|u| rules.get(u.id).script.passive.health_refreshes)
             .sum();
-        if let Some(u) = &mut p.power {
+        for u in p.power.iter_mut().chain(&mut p.second) {
             let off = rules.get(u.id).script.passive.cheaper_power;
             u.cost = (u.cost - off).max(0)
         }
@@ -173,6 +190,8 @@ impl<'a> Engine<'a> {
             u.kw &= !u.temp;
             u.temp = 0;
             u.used = false;
+            u.hits = 0;
+            u.age += 1;
             let bonus = std::mem::take(&mut u.if_won);
             if p.fight == Fight::Win {
                 u.a += bonus.0;
@@ -180,7 +199,8 @@ impl<'a> Engine<'a> {
             }
         }
         self.unlock();
-        let later = std::mem::take(&mut self.p.later);
+        let mut later = std::mem::take(&mut self.p.later);
+        later.extend(self.p.each_turn.iter().cloned());
         self.run(&later, 0, None, 0, false);
         for uid in self.board_ids() {
             self.trigger(uid, When::TurnStart, None)
@@ -191,6 +211,9 @@ impl<'a> Engine<'a> {
             _ => None,
         });
         self.p.bank = self.p.gold;
+        if self.visit() {
+            return;
+        }
         if self.p.kept {
             self.top_up()
         } else {
@@ -232,7 +255,7 @@ impl<'a> Engine<'a> {
         self.triples()
     }
     /// A frozen shop keeps its cards and fills the empty slots.
-    fn top_up(&mut self) {
+    pub(super) fn top_up(&mut self) {
         let rules = self.rules;
         let have = self
             .p
@@ -347,7 +370,7 @@ impl<'a> Engine<'a> {
 
     // Lookups.
 
-    fn board_ids(&self) -> Vec<i32> {
+    pub(super) fn board_ids(&self) -> Vec<i32> {
         self.p.board.iter().map(|u| u.uid).collect()
     }
     pub(super) fn at(&self, uid: i32) -> Option<usize> {
@@ -364,12 +387,25 @@ impl<'a> Engine<'a> {
     fn tribes(&self, u: &Unit) -> u16 {
         self.rules.get(u.id).tribes
     }
+    /// The target, or none if the card may not be aimed at it.
+    fn aimed(&self, aim: &Aim, target: i32) -> i32 {
+        let row = self.p.board.iter().map(|u| (u, true));
+        let row = row.chain(self.p.shop.iter().map(|u| (u, false)));
+        match row.into_iter().find(|x| x.0.uid == target) {
+            Some((u, own))
+                if !aim.in_hand && (!own && aim.friendly || !aim.fits(self.rules.get(u.id))) =>
+            {
+                0
+            }
+            _ => target,
+        }
+    }
     fn fits(&self, u: &Unit, f: &Filter) -> bool {
         let d = self.rules.get(u.id);
         d.minion() && accepts(f, d.tribes, u.kw, d.tier)
     }
     /// The best value of a passive among friendly minions.
-    fn passive(&self, f: impl Fn(&Passive) -> i32) -> i32 {
+    pub(super) fn passive(&self, f: impl Fn(&Passive) -> i32) -> i32 {
         self.p
             .board
             .iter()
@@ -377,7 +413,7 @@ impl<'a> Engine<'a> {
             .max()
             .unwrap_or(0)
     }
-    fn note_gaps(&mut self, id: Id) {
+    pub(super) fn note_gaps(&mut self, id: Id) {
         let d = self.rules.get(id);
         self.gaps
             .extend(d.script.gaps.iter().map(|g| format!("{}: {g}", d.name)))
@@ -461,6 +497,7 @@ impl<'a> Engine<'a> {
         let tiers = |t: Tier| match t {
             Tier::Any => (1, self.p.tier),
             Tier::Is(n) => (n, n),
+            Tier::From(n) => (n, 6),
             Tier::Mine => (self.p.tier, self.p.tier),
             Tier::Card => (mine, mine),
         };
@@ -549,6 +586,33 @@ impl<'a> Engine<'a> {
                 let shown = self.p.power.as_ref().and_then(|u| u.n);
                 shown.map_or(vec![], |n| of(1 << n.0))
             }
+            Draw::StatSpell | Draw::DearSpell(_) => rules
+                .pool(false)
+                .filter(|(_, c)| c.tier <= self.p.tier)
+                .filter(|(_, c)| match draw {
+                    Draw::DearSpell(n) => c.cost >= n,
+                    _ => c.spell_stats().is_some(),
+                })
+                .map(|x| x.0)
+                .collect(),
+            Draw::Timewarped { tier, cost, minion } => {
+                let all = 0..rules.len() as Id;
+                let known = |id: &Id| !self.p.counting || rules.warps.contains(id);
+                all.filter(|id| {
+                    let c = rules.get(*id);
+                    (c.warp && !c.golden && c.tier == tier && c.cost == cost)
+                        && (c.minion() || !minion)
+                        && allowed(c.needs)
+                })
+                .filter(known)
+                .collect()
+            }
+            Draw::Whatever(tier) => {
+                let mut all = minions(Filter::default(), Tier::Is(tier));
+                let spells = rules.pool(false).filter(|(_, c)| c.tier == tier);
+                all.extend(spells.map(|x| x.0));
+                all
+            }
             Draw::Named(word) => rules
                 .cards
                 .iter()
@@ -574,6 +638,7 @@ impl<'a> Engine<'a> {
             return Err("Not enough Gold");
         }
         self.p.gold -= n;
+        self.p.spent += n;
         self.count_down(n, |w| match w {
             When::Spent(n) => Some(n),
             _ => None,
@@ -586,28 +651,49 @@ impl<'a> Engine<'a> {
     }
     /// Advances "whenever you spend 5 Gold" style counters.
     fn count_down(&mut self, by: i32, every: impl Fn(When) -> Option<i32>) {
-        let rules = self.rules;
+        // Something that happens every time needs no counter.
+        for _ in 0..by {
+            self.announce(None, |w| every(w) == Some(1))
+        }
         for uid in self.board_ids() {
-            let Some(i) = self.at(uid) else { continue };
-            let id = self.p.board[i].id;
-            for (w, e) in &rules.get(id).script.on {
-                let Some(every) = every(*w) else { continue };
-                let once = matches!(w, When::Bought(_));
-                let start = self.p.board[i].n.map_or(every, |x| x.0);
-                if once && start <= 0 {
-                    continue;
-                }
-                let mut left = start - by;
-                while left <= 0 {
-                    self.run(e, uid, None, 0, false);
-                    if once {
-                        break;
-                    }
-                    left += every
-                }
+            self.count_for(uid, by, &every)
+        }
+    }
+    /// The same for one minion, but only for counters above one.
+    fn count_for(&mut self, uid: i32, by: i32, every: &impl Fn(When) -> Option<i32>) {
+        let rules = self.rules;
+        let Some(i) = self.at(uid) else { return };
+        let id = self.p.board[i].id;
+        for (w, e) in &rules.get(id).script.on {
+            let Some(every) = every(*w).filter(|n| *n != 1) else {
+                continue;
+            };
+            let once = matches!(
+                w,
+                When::Bought(_) | When::Collected(_) | When::Keywords(_) | When::SpellsOnMe(_)
+            );
+            let Some(start) = self.unit(uid).map(|u| u.n.map_or(every, |x| x.0)) else {
+                return;
+            };
+            if once && start <= 0 {
+                continue;
+            }
+            let mut left = start - by;
+            if once && left <= 0 {
+                // The reward may count for the mission as well.
                 if let Some(u) = self.unit(uid) {
-                    u.n = Some((left, u.n.map_or(0, |x| x.1)))
+                    u.n = Some((0, u.n.map_or(0, |x| x.1)))
                 }
+            }
+            while left <= 0 {
+                self.run(e, uid, None, 0, false);
+                if once {
+                    break;
+                }
+                left += every
+            }
+            if let Some(u) = self.unit(uid) {
+                u.n = Some((left, u.n.map_or(0, |x| x.1)))
             }
         }
     }
@@ -654,10 +740,14 @@ impl<'a> Engine<'a> {
         for uid in self.board_ids() {
             self.trigger(uid, When::CardAdded, None)
         }
+        self.count_down(1, |w| match w {
+            When::Collected(n) => Some(n),
+            _ => None,
+        });
         self.triples()
     }
     pub(super) fn triples(&mut self) {
-        let need = 3 - usize::from(self.limits().is_some_and(|l| l.pairs));
+        let need = 3 - usize::from(self.limit(|l| l.pairs));
         loop {
             let ready = self.p.owned().find_map(|u| {
                 let d = self.rules.get(u.id);
@@ -744,6 +834,14 @@ impl<'a> Engine<'a> {
             return Ok(());
         }
         let (price, id, kw) = (u.cost, u.id, u.kw);
+        let mut u = u;
+        if d.minion() {
+            for (a, h, by) in std::mem::take(&mut self.p.next_buy) {
+                u.a = (u.a + a) * by;
+                u.h = (u.h + h) * by
+            }
+        }
+        self.subject = Some(u.clone());
         self.receive(u);
         self.purchased(id, kw);
         self.count_down(1, |w| match w {
@@ -751,6 +849,8 @@ impl<'a> Engine<'a> {
             _ => None,
         });
         self.announce(None, |w| matches!(w, When::BoughtCheap(n) if price <= n));
+        let tribes = d.tribes;
+        self.announce(None, |w| matches!(w, When::Buys(t) if t & tribes != 0));
         Ok(())
     }
     fn play(&mut self, uid: i32, target: i32, at: usize) -> Done {
@@ -770,6 +870,12 @@ impl<'a> Engine<'a> {
             self.p.hand.remove(n);
             self.cast(&u, target);
             self.announce(None, |w| matches!(w, When::PlayedLow(n) if d.tier <= n));
+            self.played = d.tier;
+            self.announce(None, |w| match w {
+                When::PlayedCard => true,
+                When::PlayedHigh(n) => d.tier >= n,
+                _ => false,
+            });
             return Ok(());
         }
         if u.kw & MAGNETIC != 0
@@ -799,7 +905,7 @@ impl<'a> Engine<'a> {
             self.offer_spell()
         }
         if u.golden && !d.script.passive.always_golden {
-            let coins = self.limits().is_some_and(|l| l.pairs);
+            let coins = self.limit(|l| l.pairs);
             let reward = if coins {
                 self.rules.named("Tavern Coin")
             } else {
@@ -812,17 +918,24 @@ impl<'a> Engine<'a> {
         if !d.script.choose.is_empty() {
             let c = self.half(d.script.choose.len());
             let e = d.script.choose[c].clone();
+            let target = self.aimed(&d.script.halves[c], target);
             self.run(&e, uid, Some(target), u.tier, false)
         }
+        let target = self.aimed(&d.script.aim, target);
         let times = self.passive(|p| p.battlecries).max(1);
         for _ in 0..times {
             self.trigger(uid, When::Play, Some(target))
         }
         if d.kw & BATTLECRY != 0 {
             for _ in 0..times {
-                self.announce(None, |w| w == When::AfterBattlecry)
+                self.cried()
             }
         }
+        if d.script.per == Some(Per::Count(Count::Orchestras)) {
+            self.tally(Count::Orchestras, 1, 0);
+            self.p.gifts.push(Effect::Tally(Count::Orchestras, 1))
+        }
+        self.tally(Count::Goldens, i32::from(u.golden), 0);
         let tribes = d.tribes;
         self.arrived(uid, tribes);
         self.count_down(1, |w| match w {
@@ -841,10 +954,16 @@ impl<'a> Engine<'a> {
             let Some(i) = self.at(other) else { continue };
             let id = self.p.board[i].id;
             let rules = self.rules;
+            self.played = d.tier;
             for (w, e) in &rules.get(id).script.on {
-                if let When::AfterPlay(t) | When::PlayOrMagnetize(t) = w
-                    && (*t == ANY || t & tribes != 0)
-                {
+                let hears = match w {
+                    When::AfterPlay(t) | When::PlayOrMagnetize(t) => *t == ANY || t & tribes != 0,
+                    When::PlayedPlain => tribes == 0,
+                    When::PlayedCard => true,
+                    When::PlayedHigh(n) => d.tier >= *n,
+                    _ => false,
+                };
+                if hears {
                     self.run(e, other, Some(uid), 0, false)
                 }
             }
@@ -870,7 +989,7 @@ impl<'a> Engine<'a> {
         }
     }
     /// Runs a trigger on every friendly minion that listens for it.
-    fn announce(&mut self, about: Option<i32>, when: impl Fn(When) -> bool) {
+    pub(super) fn announce(&mut self, about: Option<i32>, when: impl Fn(When) -> bool) {
         let rules = self.rules;
         for uid in self.board_ids() {
             let Some(n) = self.at(uid) else { continue };
@@ -883,6 +1002,11 @@ impl<'a> Engine<'a> {
             }
         }
     }
+    /// A Battlecry has just run.
+    fn cried(&mut self) {
+        self.tally(Count::Battlecries, 1, 0);
+        self.announce(None, |w| w == When::AfterBattlecry)
+    }
     /// A minion reached the board, played or summoned.
     pub(super) fn arrived(&mut self, uid: i32, tribes: u16) {
         if let Some(n) = self.at(uid)
@@ -891,7 +1015,10 @@ impl<'a> Engine<'a> {
         {
             self.tally(Count::Automata, 1, uid)
         }
-        self.announce(None, |w| matches!(w, When::Summoned(t) if t & tribes != 0))
+        self.announce(
+            Some(uid),
+            |w| matches!(w, When::Summoned(t) if t == ANY || t & tribes != 0),
+        )
     }
     /// Missions that wait for seven minions.
     pub(super) fn filled(&mut self) {
@@ -907,11 +1034,27 @@ impl<'a> Engine<'a> {
             }
         }
     }
-    fn attach(&mut self, u: &Unit, host: i32) {
+    pub(super) fn attach(&mut self, u: &Unit, host: i32) {
+        self.join(u, host);
+        for other in self.board_ids().into_iter().filter(|o| *o != host) {
+            let id = self.unit(other).map(|u| u.id);
+            let more = id.map_or(0, |id| self.rules.get(id).script.passive.also_magnetic);
+            for _ in 0..more {
+                self.join(u, other)
+            }
+        }
+    }
+    fn join(&mut self, u: &Unit, host: i32) {
         self.buff(host, u.a, u.h, u.kw & BONUS, false);
         if let Some(h) = self.unit(host) {
             h.parts.push(u.id);
             h.parts.extend(&u.parts)
+        }
+        let rules = self.rules;
+        for (w, e) in &rules.get(u.id).script.on {
+            if *w == When::Attached {
+                self.run(e, u.uid, Some(host), 0, false)
+            }
         }
         self.announce(None, |w| w == When::AfterMagnetize);
         let tribes = self.rules.get(u.id).tribes;
@@ -928,7 +1071,7 @@ impl<'a> Engine<'a> {
             }
         }
     }
-    fn sell(&mut self, uid: i32) -> Done {
+    pub(super) fn sell(&mut self, uid: i32) -> Done {
         let n = self.at(uid).ok_or("Not on the board")?;
         let u = self.p.board[n].clone();
         let d = self.rules.get(u.id);
@@ -940,6 +1083,9 @@ impl<'a> Engine<'a> {
         };
         let mut on: Vec<Effect> = d.script.effects(When::Sold).cloned().collect();
         self.own_numbers(&mut on, &u);
+        if d.script.ripens {
+            ripen(&mut on, &u)
+        }
         self.sold = Some(u.clone());
         self.acting = Some(u.id);
         self.p.board.remove(n);
@@ -948,6 +1094,11 @@ impl<'a> Engine<'a> {
         for other in self.board_ids() {
             self.trigger(other, When::AfterSell, None)
         }
+        self.count_down(1, |w| match w {
+            When::Sells(n, t) if t & d.tribes != 0 => Some(n),
+            When::SoldTier(n) if n == d.tier => Some(1),
+            _ => None,
+        });
         self.hero(1, |w| match w {
             When::AfterSell => Some(1),
             When::HeroSells(n) => Some(n),
@@ -967,6 +1118,11 @@ impl<'a> Engine<'a> {
         self.restock();
         self.serve();
         self.hero(1, |w| (w == When::Refreshed).then_some(1));
+        self.count_down(1, |w| match w {
+            When::Refreshed => Some(1),
+            When::Refreshes(n) => Some(n),
+            _ => None,
+        });
         Ok(())
     }
     pub(super) fn restock(&mut self) {
@@ -988,10 +1144,14 @@ impl<'a> Engine<'a> {
             self.offer_spell()
         }
         self.hero(1, |w| (w == When::Restocked).then_some(1));
+        self.announce(None, |w| w == When::Restocked);
         self.reprice()
     }
     /// Minions in a new shop.
     fn shop_size(&self) -> usize {
+        if self.p.full_shop {
+            return BOARD - (1 + self.extra_spells()).min(BOARD);
+        }
         let fewer = self.limits().map_or(0, |l| l.fewer_minions);
         SHOP_MINIONS[self.p.tier.clamp(0, 7) as usize] - fewer
     }
@@ -1023,7 +1183,10 @@ impl<'a> Engine<'a> {
             let n = self.p.fodder.remove(0);
             self.feed(n)
         }
-        self.blow()
+        self.blow();
+        for e in self.p.each_refresh.clone() {
+            self.run(&[e], 0, None, 0, false)
+        }
     }
     fn wait(&mut self, n: i32, turns: i32) {
         for i in 0..turns as usize {
@@ -1078,7 +1241,7 @@ impl<'a> Engine<'a> {
         self.hero(1, |w| (w == When::Levels).then_some(1));
         Ok(())
     }
-    fn power(&mut self, target: i32) -> Done {
+    pub(super) fn power(&mut self, target: i32) -> Done {
         let u = self.p.power.clone().ok_or("No Hero Power")?;
         let d = self.rules.get(u.id);
         // A recorded use was legal, whatever the recording leaves out.
@@ -1116,7 +1279,7 @@ impl<'a> Engine<'a> {
         if let Some(u) = self.unit(uid) {
             u.used = true
         }
-        let mut aim = Some(target);
+        let mut aim = Some(self.aimed(&script.aim, target));
         self.p.discarded = 0;
         if script.discards {
             self.discard(target)?;
@@ -1126,7 +1289,7 @@ impl<'a> Engine<'a> {
         self.triples();
         Ok(())
     }
-    fn discard(&mut self, uid: i32) -> Done {
+    pub(super) fn discard(&mut self, uid: i32) -> Done {
         let n = self
             .p
             .hand
@@ -1134,8 +1297,10 @@ impl<'a> Engine<'a> {
             .position(|u| u.uid == uid)
             .ok_or("Nothing to discard")?;
         let u = self.p.hand.remove(n);
+        self.spot = n;
         self.note_gaps(u.id);
         self.p.discarded += 1;
+        self.tally(Count::Discards, 1, 0);
         let mut own: Vec<Effect> = self
             .rules
             .get(u.id)
@@ -1146,6 +1311,7 @@ impl<'a> Engine<'a> {
         self.own_numbers(&mut own, &u);
         self.acting = Some(u.id);
         self.run(&own, u.uid, None, 0, false);
+        self.subject = Some(u);
         for other in self.board_ids() {
             self.trigger(other, When::AfterDiscard, None)
         }
@@ -1191,19 +1357,21 @@ impl<'a> Engine<'a> {
             .iter()
             .position(|u| u.uid == uid)
             .ok_or("Not offered")?;
-        let u = self.p.choices[n].clone();
+        let mut u = self.p.choices[n].clone();
         // Only the Timewarped Tavern sells its choices.
         if self.p.warp {
             return self.warp(n);
         }
-        self.p.choices.clear();
+        let others = std::mem::take(&mut self.p.choices);
         let d = self.rules.get(u.id);
         let tier = d.tier;
         if d.kind == Kind::Power {
-            self.p.power = Some(u);
+            self.swap_power(u);
             self.p.pending = Pending::None;
+            self.browse();
             return Ok(());
         }
+        u.kw |= std::mem::take(&mut self.p.with_kw);
         match std::mem::take(&mut self.p.pending) {
             Pending::ToHand | Pending::None => self.receive(u),
             Pending::Locked(turns) => {
@@ -1215,6 +1383,12 @@ impl<'a> Engine<'a> {
             Pending::Bill => {
                 self.receive(u);
                 self.hurt(tier)
+            }
+            Pending::Share => {
+                let rest = others.iter().filter(|o| o.uid != uid);
+                let gifts = rest.map(|o| Effect::Get(Draw::Card(o.id), 1));
+                self.p.gifts.extend(gifts);
+                self.receive(u)
             }
             Pending::Attach(host) => self.attach(&u, host),
             Pending::Promise => self.p.promised = Some(u.id),
@@ -1228,35 +1402,7 @@ impl<'a> Engine<'a> {
             }
         }
         self.announce(None, |w| w == When::AfterDiscover);
-        Ok(())
-    }
-
-    /// Buys from the Timewarped Tavern, which closes when nothing is affordable.
-    fn warp(&mut self, n: usize) -> Done {
-        let u = self.p.choices.remove(n);
-        if self.p.gold < u.cost {
-            return Err("Not enough Chronum");
-        }
-        self.p.gold -= u.cost;
-        let gold = self.p.gold;
-        self.p.choices.retain(|c| c.cost <= gold);
-        let d = self.rules.get(u.id);
-        if d.script.passive.cast_when_bought {
-            self.note_gaps(u.id);
-            self.cast(&u, 0)
-        } else {
-            self.receive(u)
-        }
-        if self.p.choices.is_empty() {
-            self.p.warp = false;
-            self.p.gold = self.p.bank;
-            self.p.upgrade = self.p.upgrade.map(|n| (n - 1).max(0));
-            if self.p.kept {
-                self.top_up()
-            } else {
-                self.restock()
-            }
-        }
+        self.browse();
         Ok(())
     }
 
@@ -1274,18 +1420,27 @@ impl<'a> Engine<'a> {
             }
         }
     }
-    fn cast(&mut self, u: &Unit, target: i32) {
+    pub(super) fn cast(&mut self, u: &Unit, target: i32) {
         let d = self.rules.get(u.id);
+        let mut e: Vec<Effect> = d.script.effects(When::Play).cloned().collect();
+        let mut aim = &d.script.aim;
+        if !d.script.choose.is_empty() {
+            let c = self.half(d.script.choose.len());
+            e = d.script.choose[c].clone();
+            aim = &d.script.halves[c]
+        }
+        let target = self.aimed(aim, target);
         let friendly = self.at(target).is_some();
-        let times = if friendly {
+        let mut times = if friendly {
             self.passive(|p| p.spells).max(1)
         } else {
             1
         };
-        let mut e: Vec<Effect> = d.script.effects(When::Play).cloned().collect();
-        if !d.script.choose.is_empty() {
-            let c = self.half(d.script.choose.len());
-            e = d.script.choose[c].clone()
+        if rare::bounty(&d.name) {
+            times *= self.passive(|p| p.bounties).max(1)
+        }
+        if d.script.ripens {
+            ripen(&mut e, u)
         }
         let extra = match d.kind {
             Kind::TavernSpell => {
@@ -1295,26 +1450,14 @@ impl<'a> Engine<'a> {
             _ if d.key.starts_with("BG20_GEM") => (self.p.gems.0 - 1, self.p.gems.1 - 1),
             _ => (0, 0),
         };
-        for x in &mut e {
-            match x {
-                Effect::Buff { a, h, .. }
-                | Effect::Tavern { a, h, .. }
-                | Effect::TavernSameType(a, h)
-                | Effect::ShareType(a, h)
-                | Effect::Growth(_, a, h)
-                | Effect::EachType(a, h)
-                | Effect::Aura(_, a, h)
-                    if (*a, *h) != (0, 0) =>
-                {
-                    *a += extra.0;
-                    *h += extra.1
-                }
-                _ => {}
-            }
-        }
+        strengthen(&mut e, extra);
         for _ in 0..times {
             if let Some(n) = self.at(target) {
                 self.trigger(target, When::SpellOnMe, None);
+                self.count_for(target, 1, &|w| match w {
+                    When::SpellsOnMe(n) => Some(n),
+                    _ => None,
+                });
                 let tribes = self.tribes(&self.p.board[n.min(self.p.board.len() - 1)]);
                 self.announce(None, |w| matches!(w, When::SpellOn(t) if t & tribes != 0))
             }
@@ -1327,20 +1470,39 @@ impl<'a> Engine<'a> {
             }
             if d.kind == Kind::TavernSpell {
                 self.p.last_spell = Some(u.id);
+                self.p.spells_now += 1;
                 for uid in self.board_ids() {
                     self.trigger(uid, When::AfterSpell, None)
                 }
+                self.count_down(1, |w| match w {
+                    When::Spells(n) => Some(n),
+                    _ => None,
+                })
             }
+            self.announce(None, |w| w == When::AfterAnySpell)
         }
         self.triples()
     }
-    fn trigger(&mut self, uid: i32, when: When, about: Option<i32>) {
+    pub(super) fn trigger(&mut self, uid: i32, when: When, about: Option<i32>) {
         let Some(n) = self.at(uid) else { return };
         let u = &self.p.board[n];
         let (id, tier, now) = (u.id, u.tier, u.n);
         let parts = u.parts.clone();
         let rules = self.rules;
         let script = &rules.get(id).script;
+        let old = u.clone();
+        if script.per_turn > 0 && !matches!(when, When::Play | When::Sold) {
+            let hears = script.on.iter().any(|x| x.0 == when);
+            if hears && old.hits >= script.per_turn {
+                return;
+            }
+            self.p.board[n].hits += i32::from(hears)
+        }
+        let more = script.per.map(|p| self.scale(p));
+        if more.is_some() && !self.p.counting {
+            self.gaps
+                .push(format!("{}: scaling stats", rules.get(id).name))
+        }
         let keywords = if script.per_keyword {
             self.warband_keywords()
         } else {
@@ -1351,8 +1513,15 @@ impl<'a> Engine<'a> {
                 continue;
             }
             let mut e = e.clone();
+            if script.ripens {
+                ripen(&mut e, &old)
+            }
             for x in &mut e {
                 match x {
+                    Effect::Buff { a, h, .. } if more.is_some() => {
+                        *a *= more.unwrap_or(1);
+                        *h *= more.unwrap_or(1)
+                    }
                     Effect::Buff { a, h, .. } | Effect::Aura(_, a, h) | Effect::EachType(a, h)
                         if script.improves =>
                     {
@@ -1392,7 +1561,7 @@ impl<'a> Engine<'a> {
         let all = self.p.board.iter().fold(0, |m, u| m | u.kw & BONUS);
         all.count_ones() as usize
     }
-    fn targets(&mut self, who: Who, me: i32, about: Option<i32>) -> Vec<i32> {
+    pub(super) fn targets(&mut self, who: Who, me: i32, about: Option<i32>) -> Vec<i32> {
         let list = |e: &Self, f: &Filter, skip: Option<i32>| -> Vec<i32> {
             e.p.board
                 .iter()
@@ -1427,6 +1596,10 @@ impl<'a> Engine<'a> {
                 out
             }
             Who::Leftmost(n, f) => list(self, &f, None).into_iter().take(n).collect(),
+            Who::Golden => {
+                let gold = self.p.board.iter().filter(|u| u.golden);
+                gold.map(|u| u.uid).collect()
+            }
             Who::Everywhere(f) => {
                 let hand = self.p.hand.iter().filter(|u| self.fits(u, &f));
                 let hand: Vec<i32> = hand.map(|u| u.uid).collect();
@@ -1645,9 +1818,12 @@ impl<'a> Engine<'a> {
             Effect::Summon(id, n) => {
                 for _ in 0..*n {
                     if self.p.board.len() >= BOARD {
-                        for uid in self.board_ids() {
-                            self.trigger(uid, When::Excess, None)
-                        }
+                        let tribes = rules.get(*id).tribes;
+                        self.announce(None, |w| match w {
+                            When::Excess => true,
+                            When::ExcessOf(t) => t & tribes != 0,
+                            _ => false,
+                        });
                         continue;
                     }
                     let u = self.make(*id, Place::Board);
@@ -1666,6 +1842,12 @@ impl<'a> Engine<'a> {
                         .map_or(0, |u| (u.kw & BONUS).count_ones() as usize),
                     By::WarbandKeywords => self.warband_keywords(),
                     By::Turns => self.p.turn.max(0) as usize,
+                    By::Golden => self.p.board.iter().filter(|u| u.golden).count(),
+                    By::Types => self.friendly_types(),
+                    By::Target(t) => {
+                        let id = about.and_then(|x| self.unit(x)).map(|u| u.id);
+                        usize::from(id.is_some_and(|id| rules.get(id).tribes & t != 0))
+                    }
                     By::Friendly(f) => self.p.board.iter().filter(|u| self.fits(u, f)).count(),
                 };
                 for _ in 0..n {
@@ -1688,7 +1870,7 @@ impl<'a> Engine<'a> {
                     let times = self.passive(|p| p.battlecries).max(1);
                     for _ in 0..times {
                         self.trigger(t, When::Play, None);
-                        self.announce(None, |w| w == When::AfterBattlecry)
+                        self.cried()
                     }
                 }
             }
@@ -1704,13 +1886,15 @@ impl<'a> Engine<'a> {
             }
             Effect::Tally(count, n) => self.tally(*count, *n, 0),
             Effect::Trick(t) => self.trick(t, about),
+            Effect::Extra(x) => self.extra(x, me, about, tier),
+            Effect::Rare(x) => self.rare(x, me, about, tier),
             Effect::Mate(inner) => self.p.gifts.extend(inner.iter().cloned()),
             Effect::CheaperUpgrade(n) => self.p.upgrade = self.p.upgrade.map(|x| (x - n).max(0)),
             Effect::Gust(a, h) => self.p.gusts.push((*a, *h)),
-            Effect::Lockbox => {
+            Effect::Lockbox(sooner) => {
                 let Some(id) = rules.id(LOCKBOX) else { return };
                 if let Some(u) = self.p.hand.iter_mut().find(|u| u.id == id) {
-                    u.wait = (u.wait - 1).max(1)
+                    u.wait = (u.wait - sooner).max(1)
                 } else if self.p.hand.len() < HAND {
                     let mut u = self.make(id, Place::Hand);
                     u.locked = true;
@@ -1776,11 +1960,11 @@ impl<'a> Engine<'a> {
                     self.p.removed_tier = rules.get(u.id).tier
                 }
             }
-            Effect::SellAbsorb => {
+            Effect::SellAbsorb(by) => {
                 if let Some(n) = about.and_then(|t| self.at(t)) {
                     let u = self.p.board[n].clone();
                     let _ = self.sell(u.uid);
-                    self.buff(me, u.a, u.h, u.kw & BONUS, false)
+                    self.buff(me, u.a * by, u.h * by, u.kw & BONUS, false)
                 }
             }
             Effect::DiscardAll => {
@@ -1869,7 +2053,7 @@ impl<'a> Engine<'a> {
                     self.p.pending = Pending::Into(t, *a, *h)
                 }
             }
-            Effect::SecondPower(id) => self.p.second_power = Some(*id),
+            Effect::SecondPower(id) => self.take_second(*id),
             Effect::DoubleStolenHealth => {
                 if let Some(u) = self.p.hand.last_mut() {
                     u.h *= 2
@@ -2002,8 +2186,9 @@ impl<'a> Engine<'a> {
                 let (a, h) = self.eaten;
                 self.buff(me, a, h, 0, false)
             }
-            Effect::Satellites(n) => {
-                if let (Some(sold), Some(id)) = (self.sold.clone(), rules.id("BG31_171t")) {
+            Effect::Satellites(n, golden) => {
+                let key = ["BG31_171t", "BG31_171_Gt"][usize::from(*golden)];
+                if let (Some(sold), Some(id)) = (self.sold.clone(), rules.id(key)) {
                     for _ in 0..*n {
                         let mut u = self.make(id, Place::Hand);
                         u.a = sold.a;
@@ -2103,7 +2288,7 @@ impl<'a> Engine<'a> {
         let food = self.p.shop.remove(shop);
         self.fed(uid, &food)
     }
-    fn fed(&mut self, uid: i32, food: &Unit) {
+    pub(super) fn fed(&mut self, uid: i32, food: &Unit) {
         self.buff(uid, food.a, food.h, food.kw & BONUS, false);
         self.eaten = (food.a, food.h);
         for other in self.board_ids() {
@@ -2129,19 +2314,65 @@ impl<'a> Engine<'a> {
         }
     }
     pub(super) fn buff(&mut self, uid: i32, a: i32, h: i32, kw: u16, until_next: bool) {
-        if let Some(u) = self.unit(uid) {
-            u.a += a;
-            u.h += h;
-            if until_next {
-                u.temp |= kw & !u.kw
+        let Some(u) = self.unit(uid) else { return };
+        u.a += a;
+        u.h += h;
+        if until_next {
+            u.temp |= kw & !u.kw
+        }
+        let gained = kw & BONUS & !u.kw != 0;
+        u.kw |= kw;
+        if self.at(uid).is_none() {
+            return;
+        }
+        if a > 0 || h > 0 {
+            self.grew(uid, a, h)
+        }
+        if gained {
+            for other in self.board_ids() {
+                self.trigger(other, When::GainKeyword, Some(uid))
             }
-            let gained = kw & BONUS & !u.kw != 0;
-            u.kw |= kw;
-            if gained && self.at(uid).is_some() {
-                for other in self.board_ids() {
-                    self.trigger(other, When::GainKeyword, Some(uid))
-                }
+            self.count_down(1, |w| match w {
+                When::Keywords(n) => Some(n),
+                _ => None,
+            })
+        }
+    }
+}
+/// Adds a player's bonus to every effect of a spell that gives stats.
+fn strengthen(effects: &mut [Effect], extra: (i32, i32)) {
+    for x in effects {
+        match x {
+            Effect::Buff { a, h, .. }
+            | Effect::Tavern { a, h, .. }
+            | Effect::TavernSameType(a, h)
+            | Effect::ShareType(a, h)
+            | Effect::Growth(_, a, h)
+            | Effect::EachType(a, h)
+            | Effect::Aura(_, a, h)
+                if (*a, *h) != (0, 0) =>
+            {
+                *a += extra.0;
+                *h += extra.1
             }
+            Effect::Repeat(_, inner) => strengthen(inner, extra),
+            _ => {}
+        }
+    }
+}
+/// The current numbers of a card that grows every turn.
+fn ripen(effects: &mut [Effect], u: &Unit) {
+    let times = 1 + u.age;
+    for e in effects {
+        match e {
+            Effect::Gold(n) => *n *= times,
+            Effect::Get(_, n) => *n *= times as usize,
+            Effect::Discover(Draw::Minion {
+                tier: Tier::Is(n), ..
+            }) => *n = (*n + u.age).min(6),
+            Effect::Mate(inner) | Effect::Extra(Extra::Queue(inner)) => ripen(inner, u),
+            Effect::Extra(x) => x.ripen(times, u.n),
+            _ => {}
         }
     }
 }
