@@ -7,6 +7,7 @@ use crate::{
     coach::{Step, Tape},
     model::Catalog,
 };
+use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::collections::BTreeMap;
 
 /// Upper bound on the outcomes tried for one action.
@@ -21,11 +22,16 @@ struct Script<'a> {
     used: Vec<bool>,
     /// A random card that the recording does not contain.
     missing: bool,
+    /// Rolls outcomes instead of following the path.
+    dice: Option<StdRng>,
 }
 impl Script<'_> {
     fn branch(&mut self, n: usize) -> usize {
         if n < 2 {
             return 0;
+        }
+        if let Some(dice) = &mut self.dice {
+            return dice.gen_range(0..n);
         }
         if self.at == self.path.len() {
             self.path.push((0, n))
@@ -345,6 +351,7 @@ fn search(
             used: vec![false; seen.len()],
             seen: &seen,
             missing: false,
+            dice: None,
         };
         let mut p = before.clone();
         let mut e = Engine::new(rules, &mut p, &mut chance);
@@ -409,18 +416,99 @@ pub struct TurnCheck {
     /// Minions whose stats and keywords were predicted, and all minions.
     pub minions: (usize, usize),
     pub notes: Vec<String>,
+    /// The same minions after the recorded fight was simulated many times.
+    pub fought: Vec<Fought>,
+}
+/// Attack plus Health of one minion as the next turn begins.
+#[derive(Clone, Debug, Default)]
+pub struct Fought {
+    pub name: String,
+    /// As it went into the fight.
+    pub before: i32,
+    pub mean: f64,
+    /// The least and the most that any simulated fight led to.
+    pub range: (i32, i32),
+    pub recorded: i32,
+}
+/// How often a recorded fight is simulated.
+const FIGHTS: u64 = 200;
+/// Sends a player into the fight that was recorded for this turn, the way
+/// `lobby` does, and compares what each minion brings home. `roll` plays the
+/// last action and the end of the turn with other luck than `ready` had.
+fn fought(
+    rules: &Rules,
+    cat: &Catalog,
+    ready: &Player,
+    roll: impl Fn(StdRng) -> Player,
+    tape: &Tape,
+    next: &Player,
+) -> Vec<Fought> {
+    let turn = ready.turn;
+    let (Some(boards), Some(wave)) = (
+        tape.teams.get(&turn),
+        tape.waves.iter().find(|w| w.left.turn == turn),
+    ) else {
+        return vec![];
+    };
+    // The team's boards are listed in fighting order.
+    let me = usize::from(!wave.ours);
+    let deity = boards[me].deity.as_ref().map(|d| d.dbid);
+    let mut ours = [&boards[0], &boards[1]].map(Clone::clone);
+    let mut ends = vec![];
+    for seed in 0..FIGHTS {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut p = roll(StdRng::seed_from_u64(seed));
+        ours[me] = super::lobby::seen(&p, rules, cat, deity);
+        let end = crate::combat::clash(
+            [[&ours[0], &ours[1]], [&boards[2], &boards[3]]],
+            cat,
+            &mut rng,
+        );
+        let result = match end.winner {
+            None => Fight::Tie,
+            Some(0) => Fight::Win,
+            _ => Fight::Loss,
+        };
+        p.fight = result;
+        let mut dice = super::play::Dice::new(seed);
+        let mut e = Engine::new(rules, &mut p, &mut dice);
+        e.bring_home(&end.spoils[0][me]);
+        e.begin_turn();
+        ends.push((result == ready.fight, p.board))
+    }
+    // Fights that ended like the recorded one say more, if there are enough.
+    if ends.iter().filter(|e| e.0).count() >= 20 {
+        ends.retain(|e| e.0)
+    }
+    let sum = |u: &Unit| u.a + u.h;
+    let row = ready.board.iter().zip(&next.board).enumerate();
+    row.filter(|(_, (a, b))| a.id == b.id)
+        .filter_map(|(n, (a, b))| {
+            let all = ends.iter().filter_map(|e| e.1.get(n));
+            let all: Vec<i32> = all.filter(|u| u.id == a.id).map(sum).collect();
+            Some(Fought {
+                name: rules.get(a.id).name.clone(),
+                before: sum(a),
+                mean: all.iter().map(|x| f64::from(*x)).sum::<f64>() / all.len() as f64,
+                range: (*all.iter().min()?, *all.iter().max()?),
+                recorded: sum(b),
+            })
+        })
+        .collect()
 }
 fn turn(
     rules: &Rules,
     before: &Player,
     act: Act,
     next: &crate::model::State,
+    cat: &Catalog,
+    tape: &Tape,
 ) -> (TurnCheck, Player) {
     let (raw, _) = observe(next, rules, None);
     let mut seen = arrivals(before, &raw);
     seen.sort_by_key(|x| x.0 != Place::Shop);
     let mut path = vec![];
-    let mut best: Option<(usize, Player)> = None;
+    let mut best: Option<(usize, Player, Player)> = None;
     for _ in 0..500 {
         let mut chance = Script {
             path: std::mem::take(&mut path),
@@ -428,6 +516,7 @@ fn turn(
             used: vec![false; seen.len()],
             seen: &seen,
             missing: false,
+            dice: None,
         };
         let mut p = before.clone();
         let _ = Engine::new(rules, &mut p, &mut chance).apply(act);
@@ -435,7 +524,9 @@ fn turn(
         for (used, x) in chance.used.iter_mut().zip(&seen) {
             *used &= x.0 != Place::Shop
         }
-        Engine::new(rules, &mut p, &mut chance).next_turn();
+        Engine::new(rules, &mut p, &mut chance).end_turn();
+        let ready = p.clone();
+        Engine::new(rules, &mut p, &mut chance).begin_turn();
         let right = p
             .board
             .iter()
@@ -443,7 +534,7 @@ fn turn(
             .filter(|(x, y)| row(x) == row(y))
             .count();
         if best.as_ref().is_none_or(|b| right > b.0) {
-            best = Some((right, p))
+            best = Some((right, p, ready))
         }
         path = std::mem::take(&mut chance.path);
         while path.last().is_some_and(|x| x.0 + 1 >= x.1) {
@@ -454,7 +545,22 @@ fn turn(
             None => break,
         }
     }
-    let (right, p) = best.unwrap();
+    let (right, p, ready) = best.unwrap();
+    let roll = |dice| {
+        let mut chance = Script {
+            path: vec![],
+            at: 0,
+            used: vec![false; seen.len()],
+            seen: &seen,
+            missing: false,
+            dice: Some(dice),
+        };
+        let mut p = before.clone();
+        let mut e = Engine::new(rules, &mut p, &mut chance);
+        let _ = e.apply(act);
+        e.end_turn();
+        p
+    };
     let notes = p
         .board
         .iter()
@@ -475,11 +581,13 @@ fn turn(
         shop_size: Some((p.shop.len(), raw.shop.len())),
         minions: (right, raw.board.len()),
         notes,
+        fought: fought(rules, cat, &ready, roll, tape, &raw),
     };
     (check, p)
 }
 fn game(
     rules: &Rules,
+    cat: &Catalog,
     index: usize,
     tape: &Tape,
     out: &mut Vec<Checked>,
@@ -526,7 +634,7 @@ fn game(
                 Some("Tie") => Fight::Tie,
                 _ => Fight::Unknown,
             };
-            let (seen, p) = turn(rules, &before, act, &b.state);
+            let (seen, p) = turn(rules, &before, act, &b.state, cat, tape);
             if unknown.is_empty() && b.state.turn == a.state.turn + 1 && b.state.phase == "recruit"
             {
                 turns.push(seen)
@@ -559,7 +667,7 @@ pub fn run(cat: &Catalog, tapes: &[(String, Tape)]) -> Report {
         r.cards.0 += usize::from(c.script.gaps.is_empty())
     }
     for (n, (_, tape)) in tapes.iter().enumerate() {
-        game(&rules, n, tape, &mut r.steps, &mut r.turns)
+        game(&rules, cat, n, tape, &mut r.steps, &mut r.turns)
     }
     for s in &r.steps {
         if let Verdict::Gap(g) = &s.verdict {

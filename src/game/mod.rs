@@ -19,3 +19,4 @@ pub mod rules;
 pub mod script;
 pub mod state;
 pub mod timewarp;
+pub mod versus;

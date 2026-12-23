@@ -202,6 +202,9 @@ impl Catalog {
                         .insert((mode.into(), txt(&item["heroCardId"]).into()), (avg, n));
                 }
             }
+            for (turn, stats) in crate::pace::averages(&v[mode]["heroStats"]) {
+                self.averages.insert((mode.into(), turn), stats);
+            }
         }
         let stats = &v["stats"];
         if !recent(&stats["meta"]["generated"]) {

@@ -12,6 +12,7 @@ use bobai::{
         replay,
         rules::Rules,
         state::*,
+        versus,
     },
     log::Seen,
     model::{Card, Catalog, Def, State},
@@ -732,6 +733,165 @@ fn growth_cards_and_gifts() {
     assert_eq!(big.count(), 1);
 }
 
+#[test]
+fn attached_effects_survive_a_triple_and_reach_the_fight() {
+    let mut cat = catalog();
+    let mut ghoul = def("BG_GHOUL", "Ghoul", "MINION", 2, 2, "");
+    ghoul.tribes = vec!["UNDEAD".into()];
+    let rite = def(
+        "BG_RITE",
+        "Rite",
+        "BATTLEGROUND_SPELL",
+        0,
+        0,
+        "Give an Undead \"<b>Deathrattle:</b> Summon one 1/1 Skeleton.\"",
+    );
+    for d in [ghoul, rite] {
+        cat.cards.insert(d.card_id.clone(), d);
+    }
+    let rules = Rules::new(&cat);
+    let mut p = player();
+    p.board = vec![unit(&rules, "BG_GHOUL", 1)];
+    p.hand = vec![unit(&rules, "BG_RITE", 2), unit(&rules, "BG_RITE", 3)];
+    act(&rules, &mut p, Act::Play(2, 1, 0)).unwrap();
+    act(&rules, &mut p, Act::Play(3, 1, 0)).unwrap();
+    assert_eq!(p.board[0].rituals, 2);
+    // The fight simulator gets them, and a recording gives them back.
+    let c = bobai::game::lobby::card(&p.board[0], 0, &rules, &cat).unwrap();
+    assert_eq!(c.rituals, Some(2));
+    let mut s = state(7);
+    s.board = vec![c];
+    assert_eq!(observe(&s, &rules, None).0.board[0].rituals, 2);
+
+    let mut p = player();
+    p.board = vec![unit(&rules, "BG_BLANK", 1), unit(&rules, "BG_BLANK", 2)];
+    p.board[0].growth = (2, 2);
+    p.board[1].growth = (3, 2);
+    p.board[1].rituals = 1;
+    p.shop = vec![unit(&rules, "BG_BLANK", 3)];
+    act(&rules, &mut p, Act::Buy(3)).unwrap();
+    assert_eq!((p.hand[0].growth, p.hand[0].rituals), ((5, 4), 1));
+    // The log knows a new Golden card only by its own number.
+    let mut s = state(4);
+    s.hand = vec![card(&cat, "BG_BLANK_G", 77)];
+    s.hand[0].golden = true;
+    let (seen, _) = observe(&s, &rules, Some(&p));
+    assert_eq!(seen.hand[0].growth, (5, 4));
+}
+#[test]
+fn wave_watcher_works_once_more_than_its_text_says() {
+    let mut cat = catalog();
+    let mut watcher = def(
+        "BG_WAVE",
+        "Wave Watcher",
+        "MINION",
+        4,
+        3,
+        "At the end of your turn, give your Elementals +4/+3. Repeat for each different <b>Bonus Keyword</b> in your warband.",
+    );
+    watcher.tribes = vec!["ELEMENTAL".into()];
+    cat.cards.insert(watcher.card_id.clone(), watcher);
+    let rules = Rules::new(&cat);
+    let mut p = player();
+    p.board = vec![unit(&rules, "BG_WAVE", 1), unit(&rules, "BG_BLANK", 2)];
+    p.board[1].kw |=
+        bobai::game::script::TAUNT | bobai::game::script::REBORN | bobai::game::script::WINDFURY;
+    Engine::new(&rules, &mut p, &mut play::Dice::new(1)).end_turn();
+    // Three keywords gave five rounds in the recorded games.
+    assert_eq!(stats(&p.board[0]), (4 + 5 * 4, 3 + 5 * 3));
+    assert_eq!(stats(&p.board[1]), (2, 3));
+}
+#[test]
+fn a_recorded_fight_is_simulated_to_check_what_minions_bring_home() {
+    let cat = catalog();
+    let mut one = state(0);
+    one.board = vec![card(&cat, "BG_RALLY", 1)];
+    let mut two = state(7);
+    two.turn = 6;
+    two.board = vec![card(&cat, "BG_RALLY", 9)];
+    (two.board[0].attack, two.board[0].health) = (4, 4);
+    let board = |key: &str| Seen {
+        turn: 5,
+        tier: 1,
+        board: vec![card(&cat, key, 1)],
+        ..Default::default()
+    };
+    let four = ["BG_RALLY", "BG_BLANK", "BG_GREET", "BG_MECH"].map(board);
+    let wave = bobai::log::Wave {
+        left: four[0].clone(),
+        right: four[2].clone(),
+        ours: true,
+    };
+    let mut tape = Tape {
+        steps: vec![step(one, "FREEZE", 0), step(two, "ROLL", 0)],
+        ..Default::default()
+    };
+    tape.teams.insert(5, four);
+    let run = |tape: &Tape| {
+        let r = replay::run(&cat, &[("made up".into(), tape.clone())]);
+        r.turns[0].fought.clone()
+    };
+    // Without the first wave nobody knows whose board is whose.
+    assert!(run(&tape).is_empty());
+    tape.waves = vec![wave];
+    let all = run(&tape);
+    assert_eq!(all.len(), 1);
+    let f = &all[0];
+    assert_eq!((f.before, f.range, f.recorded), (8, (8, 8), 8));
+}
+#[test]
+fn a_varied_game_only_changes_health_and_upgrade_prices() {
+    let cat = catalog();
+    let rules = Rules::new(&cat);
+    let plain = Lobby::new(&rules, &cat, 4);
+    let mut other = Lobby::new(&rules, &cat, 4);
+    other.twist(Twist {
+        health: 50,
+        rebate: 3,
+    });
+    for (a, b) in plain.teams.iter().zip(&other.teams) {
+        assert_eq!((b.hp, b.armor), (a.hp, a.armor + 50))
+    }
+    for (a, b) in plain.players.iter().zip(&other.players) {
+        assert_eq!(b.upgrade, a.upgrade.map(|n| n - 3));
+        assert_eq!((&a.shop, a.gold), (&b.shop, b.gold))
+    }
+    // Later upgrades are cheaper too, and never below zero.
+    let mut p = other.players[0].clone();
+    p.gold = 10;
+    act(&rules, &mut p, Act::Level).unwrap();
+    assert_eq!((p.tier, p.upgrade), (2, Some(UPGRADE[2] - 3)));
+    p.rebate = 99;
+    act(&rules, &mut p, Act::Level).unwrap();
+    assert_eq!(p.upgrade, Some(0));
+}
+#[test]
+fn recorded_boards_meet_simulated_ones_of_the_same_turn() {
+    let cat = catalog();
+    let rules = Rules::new(&cat);
+    let board = |a: i32, h: i32| {
+        let mut c = card(&cat, "BG_BLANK", 1);
+        (c.attack, c.health) = (a, h);
+        Seen {
+            turn: 3,
+            tier: 1,
+            board: vec![c],
+            ..Default::default()
+        }
+    };
+    let mut tape = Tape::default();
+    let four = [board(500, 500), board(500, 500), board(0, 1), board(0, 1)];
+    tape.teams.insert(3, four);
+    let make = |_, seed| -> Box<dyn Brain> { Box::new(Greedy::new(seed)) };
+    let rows = versus::run(&rules, &cat, &[("made up".into(), tape)], 3, make);
+    let at = |turn| rows.iter().find(|r| r.turn == turn).unwrap();
+    assert_eq!(at(3).teams, 12);
+    let [ours, theirs] = at(3).recorded;
+    assert_eq!((ours.teams, ours.stats, ours.won), (1, 2000., 1.));
+    assert_eq!((theirs.teams, theirs.stats, theirs.won), (1, 2., 0.));
+    assert_eq!(at(2).recorded, [versus::Side::default(); 2]);
+}
+
 /// The small card set plus one hero for each power text.
 fn heroes(powers: &[&str]) -> Catalog {
     let mut cat = catalog();
@@ -1153,6 +1313,7 @@ fn recorded_games_fill_every_column() {
             rival: None,
             share,
             rise: 25,
+            vary: 50,
         };
         let tape = learn::record(&rules, &cat, &m, 2, 3);
         tape.save(&path).unwrap();

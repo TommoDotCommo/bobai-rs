@@ -27,6 +27,7 @@ To update, close the tray tracker and the Control Centre between games, then rep
 - Speaks up right away, only when you pause, or only before the shop closes
 - Answers when you rest the pointer on a card, and names what you would leave undone at the end of a turn
 - Shows the next opponents with their last seen boards, and your own notes when their moment comes
+- Sets your board's stats beside the average for the turn
 - Simulates fights in 1v1 and four-board Duos when the boards are known
 - Picks purchases in the Timewarped Tavern so no Chronum is wasted
 - Tracks a pinned build, scouted opponents and the odds of finding key cards

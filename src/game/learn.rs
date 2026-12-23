@@ -6,7 +6,7 @@
 use super::{
     bots::{Brain, Greedy, might, points, worth},
     engine::*,
-    lobby::{self, Outcome, SEATS, TEAMS, Table},
+    lobby::{self, Outcome, SEATS, TEAMS, Table, Twist},
     power,
     rules::{CardDef, Kind, Rules},
     script::*,
@@ -148,7 +148,7 @@ fn token(
     } else {
         0.
     });
-    r.add(log(u.growth.0 + u.growth.1));
+    r.add(log(u.growth.0 + u.growth.1 + 2 * i32::from(u.rituals)));
     Token {
         row: normal(rules, u.id),
         zone: zone as u8,
@@ -763,7 +763,7 @@ fn same(a: &Unit, b: &Unit) -> bool {
             u.id, u.a, u.h, u.kw, u.golden, u.locked, u.n, u.bonus, u.tier,
         )
     };
-    key(a) == key(b) && a.parts == b.parts
+    key(a) == key(b) && (a.growth, a.rituals, &a.parts) == (b.growth, b.rituals, &b.parts)
 }
 impl Brain for Learner<'_> {
     fn table(&mut self, table: &Table) {
@@ -819,15 +819,32 @@ pub struct Match<'a> {
     pub rival: Option<&'a Net>,
     /// How many of a hundred games have rivals in them.
     pub share: u64,
-    /// How many of a hundred learning teams level by themselves.
+    /// How many of a hundred learning teams level by themselves. With `vary`,
+    /// only in the varied games.
     pub rise: u64,
+    /// How many of a hundred games start with extra Health and cheaper
+    /// upgrades. Normal games end before high tiers pay off for a player who
+    /// does not know how to use them, so nobody would learn it there.
+    pub vary: u64,
 }
+/// The most that a varied game changes.
+const TWIST: Twist = Twist {
+    health: 80,
+    rebate: 5,
+};
 /// Plays games at once and writes down what the learning teams did.
 pub fn record(rules: &Rules, cat: &Catalog, m: &Match, games: usize, seed: u64) -> Tape {
     use rayon::prelude::*;
     let game = |g: u64| -> Tape {
         let seed = seed.wrapping_add(g.wrapping_mul(1_000_003));
         let mixed = g % 100 < m.share;
+        let varied = (g * 61 + 7) % 100 < m.vary;
+        let mut twist = Twist::default();
+        if varied {
+            let mut rng = StdRng::seed_from_u64(seed ^ 0x7157);
+            twist.health = rng.gen_range(0..=TWIST.health);
+            twist.rebate = rng.gen_range(0..=TWIST.rebate)
+        }
         let tapes: Vec<RefCell<Tape>> = (0..SEATS).map(|_| RefCell::default()).collect();
         let mut brains: Vec<Box<dyn Brain + '_>> = (0..SEATS)
             .map(|s| -> Box<dyn Brain + '_> {
@@ -838,13 +855,14 @@ pub fn record(rules: &Rules, cat: &Catalog, m: &Match, games: usize, seed: u64) 
                     _ => {
                         let one = Learner::with(m.net, true, own, Some(&tapes[s]));
                         // Neighboring games give the turn to another team.
-                        let rises = (g * 37 + s as u64 / 2 * 25) % 100 < m.rise;
+                        let rises =
+                            (varied || m.vary == 0) && (g * 37 + s as u64 / 2 * 25) % 100 < m.rise;
                         Box::new(if rises { one.rising() } else { one })
                     }
                 }
             })
             .collect();
-        let out: Outcome = lobby::play(rules, cat, &mut brains, seed);
+        let out: Outcome = lobby::play(rules, cat, &mut brains, seed, twist);
         drop(brains);
         let mut all = Tape::default();
         for (s, t) in tapes.into_iter().enumerate() {
@@ -866,8 +884,8 @@ pub fn record(rules: &Rules, cat: &Catalog, m: &Match, games: usize, seed: u64) 
 }
 /// Plays games for `training/learn.py`, which asks for them line by line:
 /// the network, the rival, the rival's share, the share of teams that level by
-/// themselves, the number of games, the seed and the file to write. "greedy"
-/// stands for the simple player.
+/// themselves, the share of varied games, the number of games, the seed and the
+/// file to write. "greedy" stands for the simple player.
 pub fn serve(rules: &Rules, cat: &Catalog) -> Result<()> {
     let keys: Vec<&str> = rules.cards.iter().map(|d| d.key.as_str()).collect();
     let sizes = serde_json::json!({
@@ -883,8 +901,8 @@ pub fn serve(rules: &Rules, cat: &Catalog) -> Result<()> {
     for line in std::io::stdin().lines() {
         let line = line?;
         let words: Vec<&str> = line.split('\t').collect();
-        let [net, rival, share, rise, games, seed, out] = words[..] else {
-            anyhow::bail!("Seven words per line")
+        let [net, rival, share, rise, vary, games, seed, out] = words[..] else {
+            anyhow::bail!("Eight words per line")
         };
         let (net, rival) = (load(net)?, load(rival)?);
         let m = Match {
@@ -892,6 +910,7 @@ pub fn serve(rules: &Rules, cat: &Catalog) -> Result<()> {
             rival: rival.as_ref(),
             share: share.parse()?,
             rise: rise.parse()?,
+            vary: vary.parse()?,
         };
         let tape = record(rules, cat, &m, games.parse()?, seed.parse()?);
         tape.save(Path::new(out))?;

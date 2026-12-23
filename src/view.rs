@@ -302,6 +302,9 @@ pub struct View {
     /// The player's own notes for this moment.
     #[serde(skip)]
     pub reminders: Vec<String>,
+    /// The player's board beside the average one of this turn.
+    #[serde(skip)]
+    pub pace: Option<crate::pace::Pace>,
 }
 /// Who the next fight is against, and how fresh our picture of them is.
 #[derive(Clone, Debug, Default)]
@@ -1183,6 +1186,7 @@ fn build_view(
         }
     } else if s.phase == "recruit" {
         (v.strength, v.share) = board_meter(&s.board, seen.filter(|e| s.turn - e.turn <= 2));
+        v.pace = crate::pace::Pace::new(&s, cat);
         v.tabs[3].push(dashboard(&s, cat));
         let mut dash = planning(&s, cat, &partner);
         if let Some(tip) = hero_tip(&s) {

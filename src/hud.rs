@@ -3,6 +3,8 @@ use super::*;
 pub(super) const HEAD: i32 = 42;
 pub(super) const NAV: i32 = 40;
 pub(super) const TRACK_HEAD: i32 = 80;
+/// Height of the line about the average board, with the space above it.
+pub(super) const PACE: i32 = 49;
 pub(super) const HUD_LILAC: u32 = 0xffb0c8;
 pub(super) const HUD_SKY: u32 = 0xffc979;
 pub(super) const TILE: u32 = 0x37222a;
@@ -690,6 +692,41 @@ impl Surface {
         );
         self.bar(y + 25, fight.odds);
         y + 42
+    }
+    /// The whole board as one number beside the average. No verdict while there
+    /// is still Gold to spend: the average counts boards that go into a fight.
+    pub(super) unsafe fn pace(&self, y: i32, p: &bobai::pace::Pace, done: bool) -> i32 {
+        use bobai::pace::Standing;
+        let color = match p.standing() {
+            _ if !done => DIM,
+            Standing::Ahead => MINT,
+            Standing::Usual => LIGHT,
+            Standing::Behind => RED,
+        };
+        let own = format!("Board {}", short(p.stats.min(i64::from(i32::MAX)) as i32));
+        self.line(16, y, 150, 16, LIGHT, &own);
+        if done {
+            let x = 16 + self.width_of(&own, 16) + 10;
+            self.line(x, y + 1, 190 - x, 15, color, p.standing().name());
+        }
+        self.draw_text(
+            190,
+            y + 1,
+            172,
+            15,
+            DIM,
+            false,
+            &format!("Average on turn {}: {}", p.turn, short(p.average)),
+            DT_RIGHT | DT_SINGLELINE,
+        );
+        let y = y + 27;
+        self.round(16, y, 346, 6, 3, RAISED);
+        let w = 346 * p.fill() / 100;
+        if w >= 6 {
+            self.round(16, y, w, 6, 3, color);
+        }
+        self.fill(188, y - 3, 2, 12, LIGHT);
+        y + 16
     }
     pub(super) unsafe fn odds(&self, y: i32, note: &str, odds: [i32; 3]) -> i32 {
         let [w, t, l] = odds;

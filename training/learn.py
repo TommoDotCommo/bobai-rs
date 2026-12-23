@@ -218,10 +218,10 @@ class Games:
         self.z = json.loads(self.run.stdout.readline())
         self.folder, self.n = Path(folder), 0
 
-    def ask(self, net, rival, share, rise, games, seed):
+    def ask(self, net, rival, share, rise, vary, games, seed):
         self.n ^= 1
         path = self.folder / f"tape{self.n}"
-        self.run.stdin.write("\t".join(map(str, [net, rival, share, rise, games, seed, path])) + "\n")
+        self.run.stdin.write("\t".join(map(str, [net, rival, share, rise, vary, games, seed, path])) + "\n")
         self.run.stdin.flush()
         return path
 
@@ -241,7 +241,8 @@ def main():
     p.add_argument("--curious", type=float, default=0.01, help="bonus for trying things")
     p.add_argument("--keep", type=float, default=0.97, help="how far credit reaches back")
     p.add_argument("--share", type=int, default=20, help="percent of games with rivals")
-    p.add_argument("--rise", type=int, default=25, help="percent of teams that level by themselves")
+    p.add_argument("--rise", type=int, default=0, help="percent of teams that level by themselves")
+    p.add_argument("--vary", type=int, default=0, help="percent of games with more Health and cheaper upgrades")
     p.add_argument("--copy", type=int, default=6, help="batches of greedy games to copy")
     p.add_argument("--memory", type=float, default=0.65, help="share of the card's memory")
     a = p.parse_args()
@@ -271,7 +272,7 @@ def main():
         player.save(a.folder / "old" / "0.net")
     else:
         for n in range(a.copy):
-            path = games.ask("greedy", "greedy", 0, 0, 1500, seed)
+            path = games.ask("greedy", "greedy", 0, 0, 0, 1500, seed)
             games.wait()
             seed += 1500 * 1000003
             t = Tape(path, games.z, device)
@@ -305,7 +306,7 @@ def main():
         # Recent rivals are more useful, but old tricks must keep failing too.
         rival = random.choice(old[-10:] if random.random() < 0.7 else old)
         rival = "greedy" if random.random() < 0.1 else rival
-        path = games.ask(now, rival, a.share, a.rise, a.games, seed)
+        path = games.ask(now, rival, a.share, a.rise, a.vary, a.games, seed)
         games.wait()
         seed += a.games * 1000003
         t1 = time.time()

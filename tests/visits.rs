@@ -409,7 +409,7 @@ fn whole_games_with_visits_repeat_and_have_no_faults() {
         let mut brains: Vec<Box<dyn Brain>> = (0..lobby::SEATS as u64)
             .map(|s| Box::new(Greedy::new(s)) as Box<dyn Brain>)
             .collect();
-        lobby::play(&rules, &cat, &mut brains, 11)
+        lobby::play(&rules, &cat, &mut brains, 11, Default::default())
     };
     let (a, b) = (play(), play());
     assert_eq!(a.faults, Vec::<String>::new());

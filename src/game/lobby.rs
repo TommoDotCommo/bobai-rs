@@ -219,6 +219,8 @@ pub fn card(u: &Unit, place: usize, rules: &Rules, cat: &Catalog) -> Option<Card
     c.poisonous &= poison;
     c.resilient = (u.kw & RESILIENT != 0).then_some(true);
     c.script_stats = u.n.or(c.script_stats);
+    // The simulator reads a missing number as "not known".
+    c.rituals = (u.rituals > 0).then_some(u.rituals);
     Some(c)
 }
 /// A recruit board the way the fight simulator reads one.
@@ -396,6 +398,16 @@ impl<'a> Lobby<'a> {
         };
         lobby.deal(tribes, mine);
         lobby
+    }
+    /// Changes a game that has not started yet.
+    pub fn twist(&mut self, t: Twist) {
+        for team in &mut self.teams {
+            team.armor += t.health
+        }
+        for p in &mut self.players {
+            p.rebate = t.rebate;
+            p.upgrade = p.upgrade.map(|n| (n - t.rebate).max(0))
+        }
     }
     /// Gives everyone a different hero that the engine understands.
     fn deal(&mut self, tribes: u16, mine: Option<usize>) {
@@ -794,14 +806,25 @@ impl<'a> Lobby<'a> {
         &self.pool.left
     }
 }
+/// What sets a training game apart from a normal one, the same for every team.
+/// Players see both in their Health and in the price of the next upgrade.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Twist {
+    /// Extra Armor at the start.
+    pub health: i32,
+    /// Gold off every upgrade.
+    pub rebate: i32,
+}
 /// Plays one game to the end. Seats 1 and 2 are the first team, and so on.
 pub fn play(
     rules: &Rules,
     cat: &Catalog,
     brains: &mut [Box<dyn Brain + '_>],
     seed: u64,
+    twist: Twist,
 ) -> Outcome {
     let mut lobby = Lobby::new(rules, cat, seed);
+    lobby.twist(twist);
     while lobby.round(brains) {}
     lobby.out
 }
@@ -822,7 +845,7 @@ pub fn series<'b>(
             let mut brains: Vec<_> = (0..SEATS)
                 .map(|s| make(s, seed.wrapping_mul(31).wrapping_add(s as u64 + 1)))
                 .collect();
-            play(rules, cat, &mut brains, seed)
+            play(rules, cat, &mut brains, seed, Twist::default())
         })
         .collect()
 }

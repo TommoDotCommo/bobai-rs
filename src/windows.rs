@@ -658,6 +658,8 @@ struct Settings {
     folded: bool,
     enabled: bool,
     counters: bool,
+    /// The board beside the average one of the turn.
+    pace: bool,
     images: bool,
     previews: bool,
     show: bool,
@@ -703,6 +705,7 @@ impl Default for Settings {
             folded: true,
             enabled: true,
             counters: true,
+            pace: true,
             images: true,
             previews: true,
             show: true,
@@ -1188,6 +1191,25 @@ impl Ui {
             };
             py += a.text(14, py, 350, 16, MINT, true, &text) + 4;
         }
+        // The game counts down on the right edge of the table. Leave it visible:
+        // advice goes above it and the build guide below it.
+        let clock = {
+            let t = bobai::table::Table {
+                w: (screen.right - screen.left) as f64,
+                h: (screen.bottom - screen.top) as f64,
+                rows: &s.rows,
+            };
+            let spot = bobai::table::Spot::Clock;
+            let ((cx, cy), (rx, ry)) = (t.at(spot), t.reach(spot));
+            RECT {
+                left: r.left + design((cx - rx) as i32),
+                top: r.top + design((cy - ry) as i32),
+                right: r.left + design((cx + rx) as i32),
+                bottom: r.top + design((cy + ry) as i32),
+            }
+        };
+        let over = x < clock.right && x + ADVISOR_WIDTH > clock.left;
+        let above = |py: i32| over && y + HEAD + py + 5 <= clock.top - 6;
         if !s.compact && story.is_none() {
             if v.plan.is_empty()
                 && !quiet
@@ -1274,28 +1296,16 @@ impl Ui {
                 let note = if next_fight { "" } else { &v.matchup };
                 py = a.odds(py + 3, note, odds);
             }
+            // Nice to know, but not worth covering the clock for.
+            if let Some(pace) = v.pace.as_ref().filter(|_| s.pace && !quiet)
+                && (!above(py) || above(py + hud::PACE))
+            {
+                py = a.pace(py + 6, pace, v.ready());
+            }
         }
         let available = r.bottom - y - HEAD;
-        // The game counts down on the right edge of the table. Leave it visible:
-        // advice goes above it and the build guide below it.
-        let clock = {
-            let t = bobai::table::Table {
-                w: (screen.right - screen.left) as f64,
-                h: (screen.bottom - screen.top) as f64,
-                rows: &s.rows,
-            };
-            let spot = bobai::table::Spot::Clock;
-            let ((cx, cy), (rx, ry)) = (t.at(spot), t.reach(spot));
-            RECT {
-                left: r.left + design((cx - rx) as i32),
-                top: r.top + design((cy - ry) as i32),
-                right: r.left + design((cx + rx) as i32),
-                bottom: r.top + design((cy + ry) as i32),
-            }
-        };
-        let over = x < clock.right && x + ADVISOR_WIDTH > clock.left;
         let below = r.bottom - clock.bottom - 16;
-        let split = over && y + HEAD + py + 5 <= clock.top - 6 && below >= 150;
+        let split = above(py) && below >= 150;
         let guide = Surface::new(378, 400);
         let (height, targets) = if let Some(page) = self.pin_guide.as_ref().or(self.guide.as_ref())
             && available >= 180
@@ -1978,6 +1988,7 @@ impl Ui {
             ("Keep visible when unfocused", &mut s.keep_visible),
             ("Tracker", &mut s.enabled),
             ("Turn and resources", &mut s.counters),
+            ("Average board of the turn", &mut s.pace),
             ("Artwork", &mut s.images),
             ("Card previews", &mut s.previews),
             ("Card badges", &mut s.show),

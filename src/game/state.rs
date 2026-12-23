@@ -36,6 +36,8 @@ pub struct Unit {
     pub n: Option<(i32, i32)>,
     /// Stats gained at the end of every turn from an attached effect.
     pub growth: (i32, i32),
+    /// Attached "Deathrattle: Summon one 1/1 Skeleton."
+    pub rituals: u16,
     /// Scripts of minions magnetized to this one.
     pub parts: Vec<Id>,
     pub used: bool,
@@ -87,6 +89,8 @@ pub struct Player {
     pub armor: i32,
     pub tier: i32,
     pub upgrade: Option<i32>,
+    /// Gold off every upgrade, which only varied training games have.
+    pub rebate: i32,
     pub refresh_cost: i32,
     pub free: i32,
     pub board: Vec<Unit>,
@@ -258,6 +262,7 @@ fn unit(c: &Card, rules: &Rules) -> Option<Unit> {
         locked: c.restriction().is_some(),
         frozen: c.frozen,
         n: c.script_stats,
+        rituals: c.rituals.unwrap_or(0),
         // The printed bonus disappears once this mission is complete.
         done: c.script_stats.is_none() && rules.get(id).script.effects(When::BoardFull).count() > 0,
         ..Default::default()
@@ -307,11 +312,12 @@ pub fn observe(s: &State, rules: &Rules, before: Option<&Player>) -> (Player, Ve
         .map(|u| (u.uid, u))
         .collect();
     let tier = p.tier;
-    // A fight gives every minion a new identity but keeps their order.
+    // A fight gives every minion a new identity but keeps their order. The
+    // engine cannot know the identity of a card it just made either.
     let mut moved: Vec<&Unit> = before
         .into_iter()
-        .flat_map(|b| &b.board)
-        .filter(|u| !s.board.iter().any(|c| c.entity_id == u.uid))
+        .flat_map(|b| b.board.iter().chain(&b.hand))
+        .filter(|u| !s.board.iter().chain(&s.hand).any(|c| c.entity_id == u.uid))
         .collect();
     for u in p.board.iter_mut().chain(&mut p.hand).chain(&mut p.shop) {
         let same = old.get(&u.uid).copied().or_else(|| {
@@ -326,6 +332,7 @@ pub fn observe(s: &State, rules: &Rules, before: Option<&Player>) -> (Player, Ve
             u.used = o.used;
             u.done |= o.done;
             u.growth = o.growth;
+            u.rituals = u.rituals.max(o.rituals);
             u.wait = o.wait;
             u.mission = o.mission;
             u.parts = o.parts.clone();

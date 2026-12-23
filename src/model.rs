@@ -419,6 +419,8 @@ pub struct Catalog {
     pub builds: Vec<Build>,
     pub effects: HashMap<String, Vec<Effect>>,
     pub heroes: HashMap<(String, String), (f64, i32)>,
+    /// Attack plus Health of an average board as it goes into its fight, by mode and turn.
+    pub averages: HashMap<(String, i32), i32>,
     pub tribes: Vec<(String, f64, i32)>,
     pub guides: HashMap<String, (String, Vec<String>)>,
     pub warps: HashMap<String, f64>,

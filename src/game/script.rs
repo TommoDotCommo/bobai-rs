@@ -213,6 +213,8 @@ pub enum Effect {
     Repeat(By, Vec<Effect>),
     /// "Give your Dragons 'At the end of your turn, gain +2/+2.'"
     Growth(Who, i32, i32),
+    /// Attaches a Deathrattle that summons a 1/1 Skeleton to the target.
+    Ritual,
     Battlecry,
     Remove,
     /// Sells the target for a multiple of its stats.
@@ -1262,8 +1264,8 @@ fn special(t: &str, find: Lookup) -> Option<Vec<Effect>> {
             {
                 let (a, h) = stats(&c[2])?;
                 Effect::Growth(who(&c[1])?, a, h)
-            } else if re!(r"^Give an? \w+ .Deathrattle: Summon \w+ \d+/\d+ \w+\..$").is_match(t) {
-                Effect::Combat
+            } else if re!(r"^Give an? \w+ .Deathrattle: Summon one 1/1 Skeleton\..$").is_match(t) {
+                Effect::Ritual
             } else if let Some(c) = re!(r"^It gives an extra (\S+)$").captures(t) {
                 let (a, h) = stats(&c[1])?;
                 Effect::BoostSpell(a, h)

@@ -127,7 +127,7 @@ fn run_app() -> Result<()> {
     );
     if matches!(cmd, "--help" | "help" | "-h") {
         println!(
-            "bobai check | combat-check | combat-auto | engine-check [--details] | engine-play [GAMES] | engine-games [GAMES [PLAYER PLAYER]] | engine-learn | insights | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
+            "bobai check | combat-check | combat-auto | engine-check [--details] | engine-play [GAMES] | engine-games [GAMES [PLAYER PLAYER]] | engine-boards [GAMES [PLAYER]] | engine-learn | insights | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
         );
         return Ok(());
     }
@@ -209,6 +209,46 @@ fn run_app() -> Result<()> {
         "engine-learn" => {
             let rules = bobai::game::rules::Rules::new(&cat);
             bobai::game::learn::serve(&rules, &cat)?
+        }
+        "engine-boards" => {
+            use bobai::game::{
+                bots::{Brain, Greedy},
+                learn::{Learner, Net},
+                rules::Rules,
+                versus,
+            };
+            let rules = Rules::new(&cat);
+            let games = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(100);
+            let net = args.get(2).filter(|n| *n != "greedy");
+            let net = net.map(|n| Net::load(n.as_ref(), &rules)).transpose()?;
+            let make = |_, seed| -> Box<dyn Brain + '_> {
+                match &net {
+                    Some(net) => Box::new(Learner::new(net, seed)),
+                    None => Box::new(Greedy::new(seed)),
+                }
+            };
+            let tapes = bobai::history::History::open(&root)?.recordings()?;
+            println!(
+                "{} recorded games against {games} simulated ones",
+                tapes.len()
+            );
+            for r in versus::run(&rules, &cat, &tapes, games, make) {
+                print!(
+                    "turn {:>2} · {:>3} simulated teams · tier {:.1} · {:>5.0} stats",
+                    r.turn, r.teams, r.tier, r.stats
+                );
+                for (name, s) in ["own", "opposing"].iter().zip(&r.recorded) {
+                    if s.teams > 0 {
+                        print!(
+                            " | {} {name} teams · {:>5.0} stats · win {:>3.0}%",
+                            s.teams,
+                            s.stats,
+                            100. * s.won
+                        )
+                    }
+                }
+                println!()
+            }
         }
         "engine-games" => {
             use bobai::game::{
@@ -343,6 +383,28 @@ fn run_app() -> Result<()> {
                 same(|t| t.upgrade.is_some_and(|x| x.0 == x.1)),
                 same(|t| t.shop_size.is_some_and(|x| x.0 == x.1)),
             );
+            let all: Vec<_> = (r.turns.iter())
+                .flat_map(|t| t.fought.iter().map(move |f| (t.turn, f)))
+                .collect();
+            let fits =
+                |f: &bobai::game::replay::Fought| (f.range.0..=f.range.1).contains(&f.recorded);
+            println!(
+                "{}/{} minions left the recorded fight as some simulated fight had it · grew by {} in the recordings and {:.0} in the average simulation",
+                all.iter().filter(|x| fits(x.1)).count(),
+                all.len(),
+                all.iter().map(|x| x.1.recorded - x.1.before).sum::<i32>(),
+                all.iter()
+                    .map(|x| x.1.mean - f64::from(x.1.before))
+                    .sum::<f64>(),
+            );
+            if env::args().any(|a| a == "--details") {
+                for (turn, f) in all.iter().filter(|x| !fits(x.1)) {
+                    println!(
+                        "fight on turn {turn}: {} {} → {:.0} ({} to {}), recorded {}",
+                        f.name, f.before, f.mean, f.range.0, f.range.1, f.recorded
+                    )
+                }
+            }
             if env::args().any(|a| a == "--details") {
                 for t in &r.turns {
                     if t.gold.is_some_and(|x| x.0 != x.1)

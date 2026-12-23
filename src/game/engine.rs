@@ -778,7 +778,12 @@ impl<'a> Engine<'a> {
                         left -= 1;
                         gold.a += u.a - base.a - aura.0;
                         gold.h += u.h - base.h - aura.1;
-                        gold.kw |= u.kw
+                        gold.kw |= u.kw;
+                        // Everything attached to the three stays attached.
+                        add(&mut gold.growth, u.growth);
+                        add(&mut gold.if_won, u.if_won);
+                        gold.rituals = gold.rituals.saturating_add(u.rituals);
+                        gold.parts.extend(&u.parts)
                     }
                     !take
                 })
@@ -1236,7 +1241,10 @@ impl<'a> Engine<'a> {
         self.p.tier += 1;
         self.p.upgrade = match UPGRADE[self.p.tier.clamp(0, 7) as usize] {
             0 => None,
-            n => Some(n + self.limits().map_or(0, |l| l.upgrade_extra)),
+            n => {
+                let extra = self.limits().map_or(0, |l| l.upgrade_extra);
+                Some((n + extra - self.p.rebate).max(0))
+            }
         };
         self.hero(1, |w| (w == When::Levels).then_some(1));
         Ok(())
@@ -1840,7 +1848,13 @@ impl<'a> Engine<'a> {
                     By::OwnKeywords => self
                         .unit(me)
                         .map_or(0, |u| (u.kw & BONUS).count_ones() as usize),
-                    By::WarbandKeywords => self.warband_keywords(),
+                    By::WarbandKeywords => {
+                        // Four recorded turns with three or four keywords all
+                        // had one round more than the text says.
+                        let name = self.unit(me).map(|u| &rules.get(u.id).name);
+                        let more = name.is_some_and(|n| n == "Wave Watcher");
+                        self.warband_keywords() + usize::from(more)
+                    }
                     By::Turns => self.p.turn.max(0) as usize,
                     By::Golden => self.p.board.iter().filter(|u| u.golden).count(),
                     By::Types => self.friendly_types(),
@@ -1859,6 +1873,11 @@ impl<'a> Engine<'a> {
                     if let Some(u) = self.unit(uid) {
                         add(&mut u.growth, (*a, *h))
                     }
+                }
+            }
+            Effect::Ritual => {
+                if let Some(u) = about.and_then(|t| self.unit(t)) {
+                    u.rituals = u.rituals.saturating_add(1)
                 }
             }
             Effect::Battlecry => {

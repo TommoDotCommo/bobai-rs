@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.46 · Your board against the average
+
+- **Average board.** From turn 4 to 12, the advisor sets your board's total Attack and Health beside the average for the turn, for Duos and Solo. Once the turn is spent it says whether you are ahead, of usual size or behind. Turn it off under Overlay.
+- **Practice table.** A Golden minion keeps the end-of-turn gains, Skeleton Deathrattles and magnetized parts of its three copies. Unholy Ritual now attaches its Deathrattle, and Wave Watcher gives its extra round.
+
 ## 0.45.1 · Timewarped fights and visits
 
 - **Combat odds.** Many Timewarped minions with fight effects, such as Promo-Drake, Ragnaros and Hawkstrider, used to fight as plain minions without a warning. They now fight as their text says, or the odds name what is missing.

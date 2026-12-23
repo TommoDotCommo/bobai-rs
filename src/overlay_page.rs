@@ -94,6 +94,11 @@ impl Desk {
                         "Turn, tier, health and gold in the advisor",
                     ),
                     (
+                        &mut s.pace,
+                        "Average board",
+                        "Your board's stats beside the average for the turn",
+                    ),
+                    (
                         &mut s.compact,
                         "Compact advisor",
                         "Only the next move, without notes below it",
