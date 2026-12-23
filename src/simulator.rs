@@ -52,48 +52,120 @@ impl Simulator {
         self.edited = None;
         self.job = Some(rx);
     }
-    fn side(&mut self, ui: &mut Panel, art: &mut Art, enemy: bool) {
-        let seen = if enemy {
-            &self.wave.right
-        } else {
-            &self.wave.left
-        };
+    /// Both boards face each other on one table, with the odds between them.
+    fn battle(&mut self, ui: &mut Panel, art: &mut Art) {
+        let width = ui.available_width();
+        let w = ((width - 120.) / 7. - 6.).clamp(56., 104.).floor();
+        let size = replay::tile_size(w);
+        let middle = 64.;
+        let (r, _) = ui.allocate_exact_size(
+            vec2(width, 2. * size.y + middle + 34.),
+            egui::Sense::hover(),
+        );
+        mat(ui.painter(), r);
         let mut pick = None;
-        box_ui(ui, |ui| {
-            bar_wrapped(ui, |ui| {
-                heading(ui, if enemy { "Enemy" } else { "You" });
-                if !seen.hero.is_empty() && !matches!(seen.hero.as_str(), "You" | "Enemy") {
-                    ui.label(&seen.hero);
-                }
-                ui.small(format!("{}/7 minions", seen.board.len()));
-                if ui
-                    .selectable_label(self.enemy == enemy, "Add minions here")
-                    .clicked()
-                {
-                    pick = Some(seen.board.len().saturating_sub(1));
-                }
-            });
-            if seen.board.is_empty() {
-                ui.label("Empty board");
-                return;
+        for enemy in [true, false] {
+            let seen = if enemy {
+                &self.wave.right
+            } else {
+                &self.wave.left
+            };
+            let top = if enemy {
+                r.top() + 15.
+            } else {
+                r.bottom() - size.y - 13.
+            };
+            let row = egui::Rect::from_min_size(
+                egui::pos2(r.left() + 100., top),
+                vec2(width - 110., size.y),
+            );
+            // The name of a side chooses where new minions go.
+            let side = egui::Rect::from_min_size(
+                egui::pos2(r.left() + 14., top + size.y * 0.2),
+                vec2(82., 58.),
+            );
+            let res = ui
+                .interact(side, ui.id().with(("side", enemy)), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Add new minions to this side");
+            let on = self.enemy == enemy;
+            let p = ui.painter();
+            let at = side.left_top() + vec2(6., 18.);
+            p.text(
+                at,
+                egui::Align2::LEFT_CENTER,
+                if enemy { "Enemy" } else { "You" },
+                display(19.),
+                if on || res.hovered() { HONEY } else { CREAM },
+            );
+            p.text(
+                at + vec2(0., 22.),
+                egui::Align2::LEFT_CENTER,
+                format!("{} of 7", seen.board.len()),
+                egui::FontId::proportional(13.5),
+                MUTED,
+            );
+            if on {
+                p.rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(r.left() + 9., side.top() + 4.),
+                        vec2(3., 48.),
+                    ),
+                    1.5,
+                    HONEY,
+                );
             }
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.;
-                let w = ((ui.available_width() + 6.) / 7. - 6.)
-                    .clamp(66., 116.)
-                    .floor();
-                for (i, c) in seen.board.iter().enumerate() {
-                    let active = self.enemy == enemy && self.slot == i;
-                    if replay::tile(ui, art, c, w, active.then_some(AQUA), None)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        pick = Some(i);
-                    }
+            if res.clicked() {
+                pick = Some((enemy, seen.board.len().saturating_sub(1)));
+            }
+            if seen.board.is_empty() {
+                p.text(
+                    egui::pos2(r.center().x, row.center().y),
+                    egui::Align2::CENTER_CENTER,
+                    if on {
+                        "Search for a minion below to add it here"
+                    } else {
+                        "Empty board"
+                    },
+                    egui::FontId::proportional(16.),
+                    MUTED,
+                );
+            }
+            let slot = self.slot;
+            let look = |i: usize, _: &Card| (on && i == slot).then_some((HONEY, None));
+            if let Some(i) = art.line(ui, row, r.center().x, w, &seen.board, look) {
+                pick = Some((enemy, i));
+            }
+        }
+        let between = egui::Rect::from_center_size(
+            egui::pos2(r.center().x, r.top() + 15. + size.y + middle / 2. + 3.),
+            vec2((width - 80.).min(620.), 40.),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(between), |ui| {
+            let ready = !self.wave.left.board.is_empty() && !self.wave.right.board.is_empty();
+            match &self.result {
+                Some(Ok(odds)) => odds_bar(ui, *odds),
+                Some(Err(e)) => {
+                    styled(ui, e, 16., HONEY);
                 }
-            });
+                None => {
+                    ui.painter().text(
+                        between.center(),
+                        egui::Align2::CENTER_CENTER,
+                        if ready {
+                            "Simulating 2,000 fights…"
+                        } else {
+                            "The odds appear when both sides have a minion"
+                        },
+                        egui::FontId::proportional(15.),
+                        MUTED,
+                    );
+                }
+            }
         });
-        if let Some(i) = pick {
+        ui.advance_cursor_after_rect(r);
+        ui.add_space(12.);
+        if let Some((enemy, i)) = pick {
             self.enemy = enemy;
             self.slot = i;
         }
@@ -122,7 +194,7 @@ impl Simulator {
                     (&mut c.windfury, "Windfury"),
                     (&mut c.venomous, "Venomous"),
                 ] {
-                    changed |= ui.checkbox(v, label).changed();
+                    changed |= flag(ui, v, label);
                 }
             });
             ui.horizontal_wrapped(|ui| {
@@ -180,7 +252,7 @@ impl Simulator {
                         .hint_text("Minion name")
                         .desired_width(230.),
                 );
-                ui.checkbox(&mut self.golden, "Golden");
+                flag(ui, &mut self.golden, "Golden");
             });
             let query = self.search.trim().to_lowercase();
             if query.len() < 2 {
@@ -237,7 +309,10 @@ impl Desk {
             .iter()
             .filter(|w| !w.left.board.is_empty() && !w.right.board.is_empty())
             .min_by_key(|w| (w.left.turn < turn, (w.left.turn - turn).abs()))?;
-        Some((wave.clone(), format!("Turn {} · {name}", wave.left.turn)))
+        Some((
+            wave.clone(),
+            format!("{}, turn {}", match_title(name), wave.left.turn),
+        ))
     }
     pub(super) fn simulator_page(&mut self, ui: &mut Panel) {
         let sim = &self.simulator;
@@ -303,25 +378,7 @@ impl Desk {
         {
             sim.run(&self.cat);
         }
-        box_ui(ui, |ui| match &sim.result {
-            Some(Ok(odds)) => odds_bar(ui, *odds),
-            Some(Err(e)) => {
-                styled(ui, e, 16., HONEY);
-            }
-            None => {
-                ui.label(
-                    Text::new(if ready {
-                        "Simulating 2,000 fights…"
-                    } else {
-                        "Add at least one minion to each side to see the odds."
-                    })
-                    .color(MUTED),
-                );
-            }
-        });
-        for enemy in [true, false] {
-            sim.side(ui, &mut self.art, enemy);
-        }
+        sim.battle(ui, &mut self.art);
         sim.edit(ui);
         sim.add(ui, &self.cat);
         ui.small("One board against one board. Duos partners are left out, and some card effects are approximated. New minions start with printed values, as if nothing had improved them yet.");

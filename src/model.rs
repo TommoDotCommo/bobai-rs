@@ -421,6 +421,8 @@ pub struct Catalog {
     pub heroes: HashMap<(String, String), (f64, i32)>,
     /// Attack plus Health of an average board as it goes into its fight, by mode and turn.
     pub averages: HashMap<(String, i32), i32>,
+    /// Average Tavern Tier of the players who reach the top 4, by turn.
+    pub tiers: std::collections::BTreeMap<i32, f64>,
     pub tribes: Vec<(String, f64, i32)>,
     pub guides: HashMap<String, (String, Vec<String>)>,
     pub warps: HashMap<String, f64>,

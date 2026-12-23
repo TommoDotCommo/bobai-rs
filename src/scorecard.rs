@@ -17,12 +17,13 @@ impl Phase {
         (n > 0).then(|| 100. * self.wins as f64 / n as f64)
     }
     pub fn summary(&self) -> String {
-        let mut s = format!("{} · {}W / {}L", self.label, self.wins, self.losses);
-        if let Some(p) = self.rate() {
-            s += &format!(" · {p:.0}%");
-            if let Some(b) = self.baseline {
-                s += &format!(" vs {b:.0}% in {} earlier games", self.earlier);
-            }
+        let fights = self.wins + self.losses;
+        let mut s = format!("{}: won {} of {fights} fights", self.label, self.wins);
+        if let (Some(p), Some(b)) = (self.rate(), self.baseline) {
+            s += &format!(
+                ", {p:.0}%. In {} earlier games you won {b:.0}%.",
+                self.earlier
+            );
         }
         s
     }
@@ -39,7 +40,7 @@ pub struct Scorecard {
 impl Scorecard {
     pub fn heading(&self) -> String {
         format!(
-            "Combat grade {}   ·   {} wins   ·   {} losses   ·   {} unscored",
+            "Combat grade {}: {} wins, {} losses, {} not scored",
             self.grade, self.wins, self.losses, self.unknown
         )
     }
@@ -58,7 +59,11 @@ impl Tape {
         let mut phases = vec![];
         let mut focus = None;
         let mut gap = 0.;
-        for (lo, hi, label) in [(1, 4, "T1–4"), (5, 8, "T5–8"), (9, i32::MAX, "T9+")] {
+        for (lo, hi, label) in [
+            (1, 4, "Turns 1–4"),
+            (5, 8, "Turns 5–8"),
+            (9, i32::MAX, "Turn 9 and later"),
+        ] {
             let mut phase = Phase {
                 label,
                 ..Default::default()

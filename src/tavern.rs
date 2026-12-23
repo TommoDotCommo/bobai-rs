@@ -1,31 +1,55 @@
 //! Shared artwork, type and interactive match history for the desktop client.
 use super::*;
-use egui::{
-    Align2, FontFamily, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, pos2,
-};
-pub(super) const CREAM: Color = Color::from_rgb(246, 242, 252);
-pub(super) const EDGE_LINE: Color = Color::from_rgb(58, 52, 79);
-pub(super) const SIDE: Color = Color::from_rgb(25, 22, 42);
+use bobai::insights;
+use egui::{Align2, FontFamily, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, pos2};
+/// Titles and names. Body text stays a shade cooler.
+pub(super) const CREAM: Color = Color::from_rgb(249, 236, 214);
+pub(super) const EDGE_LINE: Color = Color::from_rgb(76, 56, 88);
+pub(super) const SIDE: Color = Color::from_rgb(29, 19, 41);
+/// Paper for things worth remembering, and the ink on it.
+pub(super) const PAPER: Color = Color::from_rgb(238, 220, 184);
+pub(super) const PEN: Color = Color::from_rgb(58, 34, 32);
+/// Titles, buttons and places. A narrow face, so it runs a little larger.
 pub(super) fn display(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("title".into()))
+    FontId::new(size * 1.14, FontFamily::Name("title".into()))
+}
+/// Numbers on the table.
+pub(super) fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("bold".into()))
 }
 pub(super) fn fonts(ctx: &egui::Context) {
     let mut defs = egui::FontDefinitions::default();
     let folder = PathBuf::from(env::var_os("WINDIR").unwrap_or_default()).join("Fonts");
     let body = FontFamily::Proportional;
     let title = FontFamily::Name("title".into());
-    defs.families
-        .insert(title.clone(), defs.families[&body].clone());
-    for (key, family) in [("segoeuib", title), ("segoeui", body)] {
+    let strong = FontFamily::Name("bold".into());
+    let fallback = defs.families[&body].clone();
+    for family in [&title, &strong] {
+        defs.families.insert(family.clone(), fallback.clone());
+    }
+    for (key, families) in [
+        ("segoeuib", vec![title.clone(), strong]),
+        ("segoeui", vec![body]),
+    ] {
         if let Ok(bytes) = fs::read(folder.join(format!("{key}.ttf"))) {
             defs.font_data
                 .insert(key.into(), Arc::new(egui::FontData::from_owned(bytes)));
-            defs.families
-                .get_mut(&family)
-                .unwrap()
-                .insert(0, key.into());
+            for family in families {
+                defs.families
+                    .get_mut(&family)
+                    .unwrap()
+                    .insert(0, key.into());
+            }
         }
     }
+    defs.font_data.insert(
+        "grenze".into(),
+        Arc::new(egui::FontData::from_static(TITLE_FONT)),
+    );
+    defs.families
+        .get_mut(&title)
+        .unwrap()
+        .insert(0, "grenze".into());
     ctx.set_fonts(defs);
 }
 pub(super) fn brand_icon(ui: &Panel, center: Pos2, size: f32) {
@@ -59,10 +83,10 @@ pub(super) fn brand(ui: &mut Panel) {
     let c = r.left_center() + vec2(24., -2.);
     brand_icon(ui, c, 48.);
     p.text(
-        c + vec2(32., -8.),
+        c + vec2(33., -9.),
         Align2::LEFT_CENTER,
         "BobAI",
-        display(25.),
+        display(27.),
         CREAM,
     );
     p.text(
@@ -74,11 +98,73 @@ pub(super) fn brand(ui: &mut Panel) {
     );
 }
 pub(super) fn primary(label: &str) -> egui::Button<'_> {
-    egui::Button::new(Text::new(label).size(16.).color(INK).strong())
-        .fill(AQUA)
-        .stroke(Stroke::NONE)
-        .corner_radius(8.)
-        .min_size(vec2(130., 34.))
+    egui::Button::new(Text::new(label).font(display(17.)).color(INK))
+        .fill(HONEY)
+        .stroke(Stroke::new(1.0_f32, Color::from_rgb(255, 226, 158)))
+        .corner_radius(7.)
+        .min_size(vec2(130., 36.))
+}
+/// "1st", "2nd", "3rd", "4th" and so on.
+pub(super) fn ordinal(n: i32) -> String {
+    let end = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{end}")
+}
+/// "2026-12-19 21:34:35" as "19 Dec, 21:34".
+pub(super) fn when(start: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let part = |a: usize, b: usize| start.get(a..b).and_then(|t| t.parse::<usize>().ok());
+    match (part(5, 7), part(8, 10), start.get(11..16)) {
+        (Some(m @ 1..=12), Some(d), Some(time)) => format!("{d} {}, {time}", MONTHS[m - 1]),
+        _ => start.to_owned(),
+    }
+}
+/// The name of a recorded match, as people would say it.
+pub(super) fn match_title(name: &str) -> String {
+    let Some((start, rest)) = name.split_once(" · #") else {
+        return name.to_owned();
+    };
+    match rest.split_once(' ') {
+        Some((place, hero)) => match place.parse() {
+            Ok(n) if n > 0 => format!("{hero}, {}, {}", ordinal(n), when(start)),
+            _ => format!("{hero}, {}", when(start)),
+        },
+        None => name.to_owned(),
+    }
+}
+/// A sheet of paper for something worth remembering.
+pub(super) fn paper(ui: &mut Panel, add: impl FnOnce(&mut Panel)) {
+    egui::Frame::new()
+        .fill(PAPER)
+        .stroke(Stroke::new(1.0_f32, Color::from_rgb(188, 150, 104)))
+        .corner_radius(4)
+        .inner_margin(egui::Margin::symmetric(20, 16))
+        .shadow(egui::Shadow {
+            offset: [0, 5],
+            blur: 14,
+            spread: 0,
+            color: Color::from_black_alpha(110),
+        })
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.visuals_mut().override_text_color = Some(PEN);
+            let w = &mut ui.visuals_mut().widgets;
+            w.inactive.weak_bg_fill = Color::from_rgb(222, 196, 150);
+            w.hovered.weak_bg_fill = Color::from_rgb(210, 178, 126);
+            w.active.weak_bg_fill = Color::from_rgb(196, 160, 106);
+            for v in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+                v.bg_stroke = Stroke::new(1.0_f32, Color::from_rgb(168, 128, 82));
+            }
+            add(ui);
+        });
+    ui.add_space(8.);
 }
 pub(super) fn fit(ui: &Panel, text: &str, font: FontId, width: f32) -> String {
     let mut t = text.to_owned();
@@ -105,13 +191,25 @@ pub(super) fn fit(ui: &Panel, text: &str, font: FontId, width: f32) -> String {
 }
 #[derive(Default)]
 pub(super) struct Landscape(Option<TextureHandle>);
+/// Where the bar counter stands on the first page.
+pub(super) fn horizon(screen: Rect) -> f32 {
+    (screen.width() * 0.345).clamp(336., 470.)
+}
 impl Landscape {
-    fn banner(&mut self, ui: &mut Panel, height: f32) -> Rect {
+    /// The painting behind the first page. It moves with the page.
+    pub(super) fn backdrop(&mut self, ctx: &egui::Context, up: f32) {
+        let screen = ctx.screen_rect();
+        let p = ctx.layer_painter(egui::LayerId::background());
+        p.rect_filled(screen, 0., INK);
+        let bar = horizon(screen) - up;
+        if bar < 0. {
+            return;
+        }
         let t = self.0.get_or_insert_with(|| {
             let im = image::load_from_memory(include_bytes!("../assets/tavern.png"))
                 .expect("embedded illustration")
                 .into_rgba8();
-            ui.ctx().load_texture(
+            ctx.load_texture(
                 "tavern",
                 egui::ColorImage::from_rgba_unmultiplied(
                     [im.width() as usize, im.height() as usize],
@@ -120,37 +218,86 @@ impl Landscape {
                 Default::default(),
             )
         });
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-        let aspect = r.aspect_ratio() / t.aspect_ratio();
-        let h = 1. / aspect.max(1.);
-        let y = (1. - h) * 0.5;
-        let w = aspect.min(1.);
-        let x = (1. - w) * 0.69;
-        egui::Image::new(&*t)
-            .uv(Rect::from_min_max(pos2(x, y), pos2(x + w, y + h)))
-            .corner_radius(12)
-            .paint_at(ui, r);
-        let p = ui.painter();
-        // Fade the artwork behind variable-length names at narrow widths.
-        let mut fade = egui::Mesh::default();
-        for (x, alpha) in [(0., 205), (0.40, 170), (0.80, 20)] {
-            for y in [r.top() + 1., r.bottom() - 1.] {
-                fade.colored_vertex(
-                    pos2(r.left() + x * r.width(), y),
-                    Color::from_rgba_unmultiplied(16, 14, 29, alpha),
-                );
-            }
-        }
-        for i in [0, 2] {
-            fade.add_triangle(i, i + 1, i + 2);
-            fade.add_triangle(i + 1, i + 2, i + 3);
-        }
-        p.add(egui::Shape::mesh(fade));
-        p.rect_stroke(r, 12., Stroke::new(1.0_f32, EDGE_LINE), StrokeKind::Inside);
-        r
+        let r = Rect::from_min_max(pos2(0., bar - horizon(screen)), pos2(screen.right(), bar));
+        let shape = r.aspect_ratio() / t.aspect_ratio();
+        let (w, h) = (shape.min(1.), 1. / shape.max(1.));
+        let (x, y) = ((1. - w) * 0.86, (1. - h) * 0.62);
+        p.image(
+            t.id(),
+            r,
+            Rect::from_min_max(pos2(x, y), pos2(x + w, y + h)),
+            Color::WHITE,
+        );
+        // Names of any length stay readable on the dark side.
+        let half = Rect::from_min_max(r.min, pos2(r.left() + r.width() * 0.66, r.bottom()));
+        sweep(
+            &p,
+            half,
+            Color::from_rgba_unmultiplied(20, 12, 34, 220),
+            Color::TRANSPARENT,
+        );
+        fade(
+            &p,
+            Rect::from_min_size(r.min, vec2(r.width(), 90.)),
+            Color::from_rgba_unmultiplied(20, 12, 34, 150),
+            Color::TRANSPARENT,
+        );
+        fade(
+            &p,
+            Rect::from_min_max(pos2(r.left(), r.bottom() - r.height() * 0.42), r.max),
+            Color::TRANSPARENT,
+            Color::from_rgba_unmultiplied(20, 12, 34, 205),
+        );
+        counter(&p, Rect::from_min_size(pos2(0., bar), vec2(r.width(), 22.)));
     }
 }
-/// Recent results for one mode: three figures and a placement line.
+/// Text on the painting, down to the bar. Returns the button that was pressed.
+pub(super) fn scene(
+    ui: &mut Panel,
+    scroll: f32,
+    title: &str,
+    text: &str,
+    buttons: &[&str],
+) -> Option<usize> {
+    let start = ui.next_widget_position();
+    let bar = horizon(ui.ctx().screen_rect()) - scroll;
+    let area = Rect::from_min_max(start, pos2(start.x + ui.available_width(), bar + 22.));
+    let font = display((area.width() / 20.).clamp(36., 52.));
+    let p = ui.painter();
+    let g = p.layout_no_wrap(title.into(), font, CREAM);
+    let text = p.layout(
+        text.into(),
+        FontId::proportional(17.),
+        CREAM,
+        (area.width() * 0.6).min(460.),
+    );
+    let high = g.size().y + text.size().y + if buttons.is_empty() { 0. } else { 60. };
+    let mut at = pos2(start.x, start.y.midpoint(bar) - high / 2.);
+    let below = g.size().y;
+    p.galley(at, g, CREAM);
+    at.y += below;
+    let below = text.size().y;
+    p.galley(at + vec2(1., 0.), text, CREAM);
+    at.y += below + 20.;
+    let mut picked = None;
+    for (i, name) in buttons.iter().enumerate() {
+        let r = Rect::from_min_size(at, vec2(170., 38.));
+        let button = if i == 0 {
+            primary(name)
+        } else {
+            egui::Button::new(Text::new(*name).font(display(17.)).color(CREAM))
+                .fill(Color::from_rgba_unmultiplied(44, 26, 54, 235))
+        };
+        if ui.put(r, button).clicked() {
+            picked = Some(i);
+        }
+        at.x += 180.;
+    }
+    ui.advance_cursor_after_rect(area);
+    ui.add_space(20.);
+    picked
+}
+/// Recent places in one mode, oldest on the left.
 fn trend(ui: &mut Panel, mode: &str, games: &[&Finish]) {
     let duos = mode == "duos";
     let wins = games.iter().filter(|g| g.place == 1).count();
@@ -160,78 +307,76 @@ fn trend(ui: &mut Panel, mode: &str, games: &[&Finish]) {
         .count();
     let n = games.len() as f32;
     let avg = games.iter().map(|g| g.place).sum::<i32>() as f32 / n;
-    box_ui(ui, |ui| {
-        ui.horizontal(|ui| {
-            heading(ui, if duos { "Duos" } else { "Solo" });
-            ui.label(
-                Text::new(match games.len() {
-                    1 => "Last game".into(),
-                    n => format!("Last {n} games"),
-                })
-                .size(14.5)
-                .color(MUTED),
-            );
-        });
-        metrics(
-            ui,
-            &[
-                ("Average place", format!("{avg:.2}")),
-                ("First places", wins.to_string()),
-                (
-                    if duos { "Top 2" } else { "Top 4" },
-                    format!("{:.0}%", top as f32 / n * 100.),
-                ),
-            ],
+    ui.horizontal(|ui| {
+        heading(ui, if duos { "Duos form" } else { "Solo form" });
+        ui.label(
+            Text::new(match games.len() {
+                1 => "Last game".into(),
+                n => format!("Last {n} games"),
+            })
+            .size(14.5)
+            .color(MUTED),
         );
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 104.), Sense::hover());
-        let p = ui.painter();
-        let worst = if duos { 4 } else { 8 };
-        let chart = Rect::from_min_max(r.min + vec2(30., 12.), r.max - vec2(8., 10.));
-        let y = |place: i32| {
-            chart.top() + chart.height() * ((place - 1) as f32 / (worst - 1) as f32).clamp(0., 1.)
-        };
-        for place in [1, if duos { 2 } else { 4 }, worst] {
-            p.line_segment(
-                [pos2(chart.left(), y(place)), pos2(chart.right(), y(place))],
-                Stroke::new(1.0_f32, EDGE_LINE),
-            );
-            p.text(
-                pos2(chart.left() - 10., y(place)),
-                Align2::RIGHT_CENTER,
-                format!("#{place}"),
-                FontId::proportional(12.5),
-                MUTED,
-            );
-        }
-        let gap = chart.width() / n;
-        let at = |i: usize, g: &Finish| pos2(chart.left() + (i as f32 + 0.5) * gap, y(g.place));
-        // Oldest on the left.
-        let line = games.iter().rev().enumerate().collect::<Vec<_>>();
-        for pair in line.windows(2) {
-            p.line_segment(
-                [at(pair[0].0, pair[0].1), at(pair[1].0, pair[1].1)],
-                Stroke::new(2.0_f32, MUTED),
-            );
-        }
-        for (i, g) in line {
-            let c = at(i, g);
-            let hit = ui.interact(
-                Rect::from_center_size(pos2(c.x, r.center().y), vec2(gap, r.height())),
-                ui.id().with((mode, i)),
-                Sense::hover(),
-            );
-            p.circle_filled(c, 7., SURFACE);
-            p.circle_filled(
-                c,
-                if hit.hovered() { 6.5 } else { 4.5 },
-                if g.place == 1 { AQUA } else { CREAM },
-            );
-            hit.on_hover_text(format!(
-                "#{}   {}\n{}   ·   Turn {}",
-                g.place, g.hero, g.start, g.turn
-            ));
-        }
     });
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 112.), Sense::hover());
+    let p = ui.painter();
+    let worst = if duos { 4 } else { 8 };
+    let chart = Rect::from_min_max(r.min + vec2(34., 12.), r.max - vec2(4., 12.));
+    let y = |place: i32| {
+        chart.top() + chart.height() * ((place - 1) as f32 / (worst - 1) as f32).clamp(0., 1.)
+    };
+    for place in [1, if duos { 2 } else { 4 }, worst] {
+        p.line_segment(
+            [pos2(chart.left(), y(place)), pos2(chart.right(), y(place))],
+            Stroke::new(1.0_f32, EDGE_LINE),
+        );
+        p.text(
+            pos2(chart.left() - 8., y(place)),
+            Align2::RIGHT_CENTER,
+            ordinal(place),
+            display(13.5),
+            MUTED,
+        );
+    }
+    let gap = chart.width() / n;
+    let at = |i: usize, g: &Finish| pos2(chart.left() + (i as f32 + 0.5) * gap, y(g.place));
+    let line = games.iter().rev().enumerate().collect::<Vec<_>>();
+    for pair in line.windows(2) {
+        p.line_segment(
+            [at(pair[0].0, pair[0].1), at(pair[1].0, pair[1].1)],
+            Stroke::new(2.0_f32, MUTED.gamma_multiply(0.6)),
+        );
+    }
+    for (i, g) in line {
+        let c = at(i, g);
+        let hit = ui.interact(
+            Rect::from_center_size(pos2(c.x, r.center().y), vec2(gap, r.height())),
+            ui.id().with((mode, i)),
+            Sense::hover(),
+        );
+        let grow = if hit.hovered() { 2. } else { 0. };
+        p.circle_filled(c, 8. + grow, INK);
+        p.circle_filled(c, 5.5 + grow, if g.place == 1 { AQUA } else { CREAM });
+        hit.on_hover_text(format!(
+            "{}   {}\n{}, turn {}",
+            ordinal(g.place),
+            g.hero,
+            when(&g.start),
+            g.turn
+        ));
+    }
+    metrics(
+        ui,
+        &[
+            ("Average place", format!("{avg:.2}")),
+            ("First places", wins.to_string()),
+            (
+                if duos { "Top 2" } else { "Top 4" },
+                format!("{:.0}%", top as f32 / n * 100.),
+            ),
+        ],
+    );
+    ui.add_space(14.);
 }
 /// What to do before the first game, with finished steps ticked.
 fn checklist(ui: &mut Panel, steps: &[(bool, &str, &str)]) {
@@ -242,7 +387,7 @@ fn checklist(ui: &mut Panel, steps: &[(bool, &str, &str)]) {
                 let (r, _) = ui.allocate_exact_size(vec2(30., 40.), Sense::hover());
                 let p = ui.painter();
                 let c = r.center();
-                p.circle_filled(c, 12., if *done { AQUA } else { LIFT });
+                p.circle_filled(c, 13., if *done { AQUA } else { LIFT });
                 if *done {
                     for (a, b) in [((-5., 0.), (-1.5, 4.)), ((-1.5, 4.), (5., -4.))] {
                         p.line_segment(
@@ -269,28 +414,30 @@ impl Desk {
             return;
         };
         let mut open = None;
-        let r = self.landscape.banner(ui, 154.);
-        let left = r.left() + 24.;
-        let room = r.width() * 0.62;
+        let latest = self
+            .records
+            .iter()
+            .position(|(name, _)| *name == progress::record_name(&g));
+        let start = ui.next_widget_position();
+        let bar = horizon(ui.ctx().screen_rect()) - self.scroll;
+        let area = Rect::from_min_max(start, pos2(start.x + ui.available_width(), bar + 22.));
         let p = ui.painter();
-        p.text(
-            pos2(left, r.top() + 27.),
-            Align2::LEFT_CENTER,
-            format!(
-                "Latest match  ·  {}  ·  #{}",
-                if g.mode == "duos" { "Duos" } else { "Solo" },
-                g.place
-            ),
-            FontId::proportional(14.5),
-            MUTED,
+        let big = display((area.width() / 20.).clamp(36., 54.));
+        let title = p.text(
+            start + vec2(0., 2.),
+            Align2::LEFT_TOP,
+            format!("You finished {}", ordinal(g.place)),
+            big,
+            CREAM,
         );
-        let font = display((r.width() / 28.).clamp(23., 32.));
-        let area = p.text(
-            pos2(left, r.top() + 55.),
-            Align2::LEFT_CENTER,
+        let room = area.width() * 0.66;
+        let font = display(25.);
+        let hero = p.text(
+            title.left_bottom() + vec2(1., -14.),
+            Align2::LEFT_TOP,
             fit(ui, &g.hero, font.clone(), room),
             font,
-            CREAM,
+            HONEY,
         );
         if let Some(d) = self
             .cat
@@ -299,169 +446,187 @@ impl Desk {
             .find(|d| d.name == g.hero && d.card_type == "HERO")
         {
             inspect(
-                &ui.interact(area, ui.id().with("latest hero"), Sense::hover()),
+                &ui.interact(hero, ui.id().with("latest hero"), Sense::hover()),
                 &d.card_id,
             );
         }
-        let line = if g.build.is_empty() {
-            format!("Turn {}", g.turn)
-        } else {
-            format!("Turn {}  ·  {}", g.turn, g.build)
-        };
-        p.text(
-            pos2(left, r.top() + 83.),
-            Align2::LEFT_CENTER,
-            fit(ui, &line, FontId::proportional(16.), room),
-            FontId::proportional(16.),
+        let mut line = format!(
+            "{}, {} turns",
+            if g.mode == "duos" { "Duos" } else { "Solo" },
+            g.turn
+        );
+        if !g.build.is_empty() {
+            line += &format!(", {}", g.build);
+        }
+        let font = FontId::proportional(16.5);
+        let facts = p.text(
+            hero.left_bottom() + vec2(0., 1.),
+            Align2::LEFT_TOP,
+            fit(ui, &line, font.clone(), room),
+            font,
             CREAM,
         );
-        let latest = self
-            .records
-            .iter()
-            .position(|(name, _)| *name == progress::record_name(&g));
-        let button = Rect::from_min_size(pos2(left, r.top() + 104.), vec2(138., 34.));
+        let button = Rect::from_min_size(facts.left_bottom() + vec2(0., 12.), vec2(168., 38.));
         if let Some(i) = latest
-            && ui.put(button, primary("Review match")).clicked()
+            && ui.put(button, primary("Review this match")).clicked()
         {
             open = Some(i);
         }
-        ui.advance_cursor_after_rect(r);
-        ui.add_space(4.);
-        let wide = ui.available_width() > 760.;
-        ui.columns(if wide { 2 } else { 1 }, |cols| {
-            let last = cols.len() - 1;
-            self.lesson(&mut cols[0]);
+        // The board that finished the game stands on the counter.
+        if let Some(board) = latest.and_then(|i| insights::final_board(&self.records[i].1)) {
+            let high = (bar - button.bottom() - 14.).clamp(60., 146.);
+            let w = (high * 0.80).min((area.width() - 6.) / 7.);
+            for (i, c) in board.iter().take(7).enumerate() {
+                let r = Rect::from_min_max(
+                    pos2(area.left() + i as f32 * w, bar - high + 5.),
+                    pos2(area.left() + (i + 1) as f32 * w, bar + 5.),
+                );
+                let res = ui.interact(r, ui.id().with(("final", i)), Sense::hover());
+                let look = Look {
+                    hot: res.hovered(),
+                    ..Default::default()
+                };
+                self.art.stand(ui, c, r.shrink2(vec2(3., 0.)), look);
+                inspect(&res, &c.card_id);
+            }
+        }
+        ui.advance_cursor_after_rect(area);
+        ui.add_space(20.);
+        let total = ui.available_width();
+        let gap = 40.;
+        let wide = total > 760.;
+        let first = if wide { (total - gap) * 0.60 } else { total };
+        let second = if wide { total - gap - first } else { total };
+        let mut left = |desk: &mut Self, ui: &mut Panel| {
+            desk.lesson(ui);
+            if desk.records.is_empty() {
+                return;
+            }
+            ui.add_space(10.);
+            heading(ui, "Recent matches");
+            ui.spacing_mut().item_spacing.y = 0.;
+            for i in 0..desk.records.len().min(if wide { 12 } else { 6 }) {
+                if desk.match_row(ui, i) {
+                    open = Some(i);
+                }
+            }
+        };
+        let right = |desk: &mut Self, ui: &mut Panel| {
             for mode in ["duos", "solo"] {
-                let games = self
+                let games = desk
                     .games
                     .iter()
                     .filter(|g| g.mode == mode)
                     .collect::<Vec<_>>();
                 if !games.is_empty() {
-                    trend(&mut cols[0], mode, &games);
+                    trend(ui, mode, &games);
                 }
             }
-            self.session(&mut cols[last]);
-        });
-        if !self.records.is_empty() {
-            ui.add_space(8.);
-            bar(ui, |ui| {
-                heading(ui, "Recent matches");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Open replays").clicked() {
-                        self.page = REPLAY;
-                    }
-                });
+            desk.session(ui);
+        };
+        if wide {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (width, column) in [first, second].into_iter().zip([0, 1]) {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.;
+                        ui.set_width(width);
+                        if column == 0 {
+                            left(self, ui);
+                        } else {
+                            right(self, ui);
+                        }
+                    });
+                }
             });
-            let cols = ((ui.available_width() + 10.) / 282.).floor().clamp(2., 4.) as usize;
-            let width = ((ui.available_width() + 10.) / cols as f32 - 10.).floor();
-            let total = self.records.len().min(12);
-            for start in (0..total).step_by(cols) {
-                ui.horizontal_top(|ui| {
-                    for i in start..(start + cols).min(total) {
-                        let (name, tape) = &self.records[i];
-                        let (r, res) = ui.allocate_exact_size(vec2(width, 146.), Sense::click());
-                        let p = ui.painter();
-                        let hover = ui.ctx().animate_bool(res.id, res.hovered());
-                        p.rect_filled(r, 12., SURFACE.lerp_to_gamma(LIFT, hover));
-                        p.rect_stroke(
-                            r,
-                            12.,
-                            Stroke::new(1.0_f32, EDGE_LINE.lerp_to_gamma(MUTED, hover)),
-                            StrokeKind::Inside,
-                        );
-                        let (date, summary) = name.split_once(" · ").unwrap_or(("", name));
-                        let (place, hero) = summary.split_once(' ').unwrap_or(("", summary));
-                        let c = r.min + vec2(14., 18.);
-                        let col = if place == "#1" { AQUA } else { CREAM };
-                        p.text(c, Align2::LEFT_CENTER, place, display(18.), col);
-                        p.text(
-                            r.right_top() + vec2(-13., 18.),
-                            Align2::RIGHT_CENTER,
-                            date,
-                            FontId::proportional(13.),
-                            MUTED,
-                        );
-                        let id = tape.steps.iter().rev().find_map(|s| {
-                            s.state.hero_card_id.as_deref().filter(|id| !id.is_empty())
-                        });
-                        let picture = id.is_some_and(|id| {
-                            self.art.portrait(
-                                ui,
-                                id,
-                                Rect::from_min_size(c + vec2(0., 20.), vec2(45., 52.)),
-                            )
-                        });
-                        let at = c + vec2(if picture { 55. } else { 0. }, 35.);
-                        let font = FontId::proportional(17.);
-                        let hero_rect = p.text(
-                            at,
-                            Align2::LEFT_CENTER,
-                            fit(
-                                ui,
-                                hero,
-                                font.clone(),
-                                width - if picture { 84. } else { 28. },
-                            ),
-                            font,
-                            CREAM,
-                        );
-                        if let Some(id) = id {
-                            inspect(
-                                &ui.interact(hero_rect, res.id.with("hero"), Sense::hover()),
-                                id,
-                            );
-                        }
-                        p.text(
-                            at + vec2(0., 22.),
-                            Align2::LEFT_CENTER,
-                            format!(
-                                "{} fights   ·   {} decisions",
-                                tape.fights.len(),
-                                tape.steps.len()
-                            ),
-                            FontId::proportional(13.),
-                            MUTED,
-                        );
-                        if let Some(s) = tape.steps.iter().rev().find(|s| !s.state.board.is_empty())
-                        {
-                            let size = ((width - 28. - 6. * 4.) / 7.).min(35.);
-                            self.art
-                                .strip(ui, &s.state.board, c + vec2(0., 83.), size, res.id);
-                        }
-                        if res
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            open = Some(i);
-                        }
-                    }
-                });
-            }
+        } else {
+            left(self, ui);
+            ui.add_space(16.);
+            right(self, ui);
         }
         if let Some(i) = open {
             self.open_step(i, 0);
         }
     }
-    fn welcome(&mut self, ui: &mut Panel) {
-        let r = self.landscape.banner(ui, 154.);
-        let left = r.left() + 24.;
+    /// One finished match on one line: place, hero, last board and date.
+    fn match_row(&mut self, ui: &mut Panel, i: usize) -> bool {
+        let (name, tape) = &self.records[i];
+        let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 66.), Sense::click());
         let p = ui.painter();
+        let hover = ui.ctx().animate_bool(res.id, res.hovered());
+        p.rect_filled(r, 8., SURFACE.gamma_multiply(hover));
+        p.line_segment(
+            [r.left_bottom(), r.right_bottom()],
+            Stroke::new(1.0_f32, EDGE_LINE.gamma_multiply(0.7)),
+        );
+        let game = (self.games.iter()).find(|g| progress::record_name(g) == *name);
+        let (date, summary) = name.split_once(" · ").unwrap_or(("", name));
+        let (place, hero) = summary.split_once(' ').unwrap_or(("", summary));
+        let place = place.trim_start_matches('#').parse().unwrap_or(0);
         p.text(
-            pos2(left, r.center().y - 14.),
+            pos2(r.left() + 6., r.center().y),
             Align2::LEFT_CENTER,
+            ordinal(place),
+            display(27.),
+            if place == 1 { AQUA } else { CREAM },
+        );
+        let id = tape
+            .steps
+            .iter()
+            .rev()
+            .find_map(|s| s.state.hero_card_id.as_deref().filter(|id| !id.is_empty()));
+        if let Some(id) = id {
+            let c = pos2(r.left() + 84., r.center().y);
+            self.art.medal(ui, id, c, vec2(23., 26.), false);
+        }
+        let size = (r.width() * 0.062).clamp(30., 46.);
+        let boards = 7. * size + 4.;
+        let text = r.left() + 118.;
+        let room = r.right() - boards - 14. - text;
+        let font = FontId::proportional(17.);
+        let p = ui.painter();
+        let hero_rect = p.text(
+            pos2(text, r.center().y - 11.),
+            Align2::LEFT_CENTER,
+            fit(ui, hero, font.clone(), room),
+            font,
+            CREAM,
+        );
+        if let Some(id) = id {
+            inspect(
+                &ui.interact(hero_rect, res.id.with("hero"), Sense::hover()),
+                id,
+            );
+        }
+        let day = when(date);
+        let day = day.split(',').next().unwrap_or_default();
+        let facts = match game {
+            Some(g) if !g.build.is_empty() => format!("{}, {day}", g.build),
+            _ => day.to_owned(),
+        };
+        let font = FontId::proportional(14.);
+        p.text(
+            pos2(text, r.center().y + 12.),
+            Align2::LEFT_CENTER,
+            fit(ui, &facts, font.clone(), room),
+            font,
+            MUTED,
+        );
+        if let Some(b) = insights::final_board(tape) {
+            let at = pos2(r.right() - boards, r.center().y - size * 0.54 - 1.);
+            self.art.lineup(ui, b, at, size, res.id);
+        }
+        res.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    }
+    fn welcome(&mut self, ui: &mut Panel) {
+        scene(
+            ui,
+            self.scroll,
             "Welcome to BobAI",
-            display(30.),
-            CREAM,
-        );
-        p.text(
-            pos2(left, r.center().y + 18.),
-            Align2::LEFT_CENTER,
             "Advice beside the game, and a replay of every decision after it.",
-            FontId::proportional(16.),
-            CREAM,
+            &[],
         );
-        ui.add_space(4.);
         checklist(
             ui,
             &[
@@ -494,6 +659,7 @@ impl Desk {
 }
 
 impl Art {
+    /// Printed cards side by side. The chosen one glows.
     pub(super) fn gallery(
         &mut self,
         ui: &mut Panel,
@@ -501,67 +667,24 @@ impl Art {
         selected: &mut usize,
         filter: impl std::hash::Hash,
     ) {
-        let cols = (ui.available_width() / 118.).floor().clamp(2., 7.) as usize;
-        let gap = 8.;
-        let w = ((ui.available_width() - 12. + gap) / cols as f32 - gap).floor();
-        let h = 198.;
+        let gap = 12.;
+        let room = ui.available_width() - 14.;
+        let cols = ((room + gap) / 138.).floor().clamp(2., 8.) as usize;
+        let w = ((room + gap) / cols as f32 - gap).floor();
+        let h = (w * PRINTED).round();
         egui::ScrollArea::vertical()
             .id_salt(filter)
             .auto_shrink([false, false])
-            .show_rows(ui, h, cards.len().div_ceil(cols), |ui, range| {
+            .show_rows(ui, h + gap, cards.len().div_ceil(cols), |ui, range| {
+                ui.spacing_mut().item_spacing = vec2(gap, 0.);
                 for row in range {
                     ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
                         for (i, d) in cards.iter().enumerate().skip(row * cols).take(cols) {
-                            let (r, res) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-                            let p = ui.painter_at(r);
+                            let (r, res) = ui.allocate_exact_size(vec2(w, h + gap), Sense::click());
+                            let r = Rect::from_min_size(r.min + vec2(0., 5.), vec2(w, h));
                             let active = i == *selected;
-                            let accent = if active {
-                                AQUA
-                            } else if res.hovered() {
-                                MUTED
-                            } else {
-                                EDGE_LINE
-                            };
-                            p.rect_filled(r, 10., if active { LIFT } else { SURFACE });
-                            p.rect_stroke(
-                                r,
-                                10.,
-                                Stroke::new(if active { 2.0_f32 } else { 1.0_f32 }, accent),
-                                StrokeKind::Inside,
-                            );
-                            let art_rect =
-                                Rect::from_min_size(r.min + vec2(5., 5.), vec2(w - 10., 139.));
-                            if !self.thumbnail(ui, &d.card_id, art_rect) {
-                                let info = if d.card_type == "MINION" {
-                                    format!("Tier {}\n{} / {}", d.tier, d.attack, d.health)
-                                } else if d.is_pool_spell {
-                                    format!("Tier {}\n{} gold", d.tier, d.cost)
-                                } else {
-                                    "Hero".to_owned()
-                                };
-                                p.text(
-                                    art_rect.center(),
-                                    Align2::CENTER_CENTER,
-                                    info,
-                                    FontId::proportional(16.),
-                                    MUTED,
-                                );
-                            }
-                            let mut job = egui::text::LayoutJob::simple(
-                                d.name.clone(),
-                                FontId::proportional(15.),
-                                CREAM,
-                                w - 12.,
-                            );
-                            job.wrap.max_rows = 2;
-                            let text = ui.fonts(|f| f.layout_job(job));
-                            p.galley(
-                                r.center_bottom()
-                                    - vec2(text.size().x * 0.5, 25. + text.size().y * 0.5),
-                                text,
-                                CREAM,
-                            );
+                            let hover = ui.ctx().animate_bool(res.id, res.hovered());
+                            self.exhibit(ui, d, r, active, hover);
                             inspect(&res, &d.card_id);
                             if res
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -573,5 +696,58 @@ impl Art {
                     });
                 }
             });
+    }
+    fn exhibit(&mut self, ui: &Panel, d: &bobai::model::Def, r: Rect, active: bool, hover: f32) {
+        let p = ui.painter();
+        if active || hover > 0. {
+            let light = Color::from_rgba_unmultiplied(243, 168, 84, 150);
+            let how = if active { 1. } else { hover * 0.5 };
+            glow(p, r.center(), r.size() * 0.64, light.gamma_multiply(how));
+        }
+        let r = r.expand(2.5 * hover);
+        let hero = d.card_type == "HERO";
+        if hero {
+            let w = r.width() * 0.84;
+            let window = Rect::from_center_size(
+                r.center() - vec2(0., 16.),
+                vec2(w, (w * 1.22).min(r.height() - 50.)),
+            );
+            let look = Look {
+                hot: active,
+                ..Default::default()
+            };
+            self.frame(ui, &d.card_id, window, true, look);
+        } else if self.printed(ui, &d.card_id, r) {
+            return;
+        } else {
+            p.rect_filled(r.shrink(4.), 9., SURFACE);
+            let info = if d.card_type == "MINION" {
+                format!("Tier {}\n{} / {}", d.tier, d.attack, d.health)
+            } else {
+                format!("Tier {}\n{} gold", d.tier, d.cost)
+            };
+            p.text(
+                r.center() - vec2(0., 14.),
+                Align2::CENTER_CENTER,
+                info,
+                FontId::proportional(15.),
+                MUTED,
+            );
+        }
+        // Heroes and cards without a picture need their name.
+        let mut job = egui::text::LayoutJob::simple(
+            d.name.clone(),
+            FontId::proportional(14.5),
+            CREAM,
+            r.width() - 8.,
+        );
+        job.wrap.max_rows = 2;
+        job.halign = egui::Align::Center;
+        let text = ui.fonts(|f| f.layout_job(job));
+        p.galley(
+            pos2(r.center().x, r.bottom() - 21. - text.size().y / 2.),
+            text,
+            CREAM,
+        );
     }
 }

@@ -1,6 +1,6 @@
 //! Overlay settings. Every change applies to the running overlay at once.
 use super::*;
-use egui::{Align2, FontId, Rect, Sense, Stroke, StrokeKind, pos2};
+use egui::{Align2, Rect, Sense, Stroke, StrokeKind, pos2};
 
 /// Card rows that can be aligned, by overlay zone.
 const ROWS: [(usize, &str); 5] = [
@@ -97,6 +97,11 @@ impl Desk {
                         &mut s.pace,
                         "Average board",
                         "Your board's stats beside the average for the turn",
+                    ),
+                    (
+                        &mut s.second,
+                        "Second opinion",
+                        "Plays two turns ahead and names a stronger move. Duos only",
                     ),
                     (
                         &mut s.compact,
@@ -278,7 +283,29 @@ impl Desk {
             let r = Rect::from_center_size(area.center(), vec2(width, area.height()));
             let scale = r.width() / w;
             let p = ui.painter().with_clip_rect(r);
-            p.rect_filled(r, 8., INK);
+            mat(&p, r);
+            // Cards from the last game stand in for the ones to come.
+            let sample = |shop: bool| -> Vec<Card> {
+                let steps = self.records.first().map(|(_, t)| &t.steps);
+                let cards = |s: &State| {
+                    if shop {
+                        s.shop.clone()
+                    } else {
+                        s.board.clone()
+                    }
+                };
+                steps
+                    .into_iter()
+                    .flatten()
+                    .rev()
+                    .map(|s| cards(&s.state))
+                    .find(|c| c.iter().filter(|c| c.minion()).count() >= 5)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(Card::minion)
+                    .collect()
+            };
+            let samples = [sample(true), sample(false)];
             let zone = self.layout_zone;
             let s = &mut self.settings;
             for &(i, label) in &ROWS {
@@ -311,18 +338,37 @@ impl Desk {
                         .clamp(40., 960.) as i32;
                 }
                 let live = res.hovered() || res.dragged();
-                for j in 0..n {
-                    let x = center.x + gap * (j as f32 - (n - 1) as f32 / 2.);
-                    let c = Rect::from_center_size(pos2(x, center.y), card);
-                    p.rect_filled(c, 4., SURFACE);
+                if live {
+                    p.rect_filled(rect.expand(5.), 8., HONEY.gamma_multiply(0.16));
                     p.rect_stroke(
-                        c,
-                        4.,
-                        Stroke::new(1.0_f32, if live { AQUA } else { EDGE_LINE }),
+                        rect.expand(5.),
+                        8.,
+                        Stroke::new(1.5_f32, HONEY),
                         StrokeKind::Inside,
                     );
                 }
-                p.text(center, Align2::CENTER_CENTER, label, display(14.), CREAM);
+                for j in 0..n {
+                    let x = center.x + gap * (j as f32 - (n - 1) as f32 / 2.);
+                    let c = pos2(x, center.y);
+                    let unit = samples.get(i).and_then(|cards| cards.get(j));
+                    if i < 2 {
+                        let r = vec2(card.x * 0.44, card.y * 0.46);
+                        let id = unit.map_or("", |u| u.card_id.as_str());
+                        let golden = unit.is_some_and(|u| u.golden);
+                        self.art.medal(ui, id, c, r, golden);
+                    } else {
+                        let slot = Rect::from_center_size(c, card);
+                        let look = Look::default();
+                        self.art.frame(ui, "", slot, i == 4, look);
+                    }
+                }
+                p.text(
+                    pos2(center.x, rect.top() - 11.),
+                    Align2::CENTER_CENTER,
+                    label,
+                    display(13.5),
+                    CREAM,
+                );
             }
             // Place the panels the way the overlay will after a size change.
             let next = unit_for(bounds.bottom - bounds.top, s.size);
@@ -355,28 +401,54 @@ impl Desk {
                     moved = true;
                 }
                 let live = res.hovered() || res.dragged();
-                p.rect_filled(rect, 6., LIFT.gamma_multiply(s.opacity as f32 / 100.));
+                p.rect_filled(rect, 5., SIDE.gamma_multiply(s.opacity as f32 / 100.));
                 p.rect_stroke(
                     rect,
-                    6.,
-                    Stroke::new(1.0_f32, if live { AQUA } else { MUTED }),
+                    5.,
+                    if live {
+                        Stroke::new(2_f32, HONEY)
+                    } else {
+                        Stroke::new(1_f32, Color::from_rgb(150, 104, 58))
+                    },
                     StrokeKind::Inside,
                 );
                 p.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
+                    rect.left_top() + vec2(9., 14.),
+                    Align2::LEFT_CENTER,
                     label,
-                    FontId::proportional(14.),
+                    display(13.5),
                     CREAM,
                 );
+                // The advisor's move and the tracker's rows, too small to read.
+                let line = |x: f32, y: f32, part: f32, color: Color| {
+                    let at = rect.left_top() + vec2(x, y);
+                    let size = vec2((rect.width() - x - 9.) * part, 3.5);
+                    let color = color.gamma_multiply(0.75);
+                    p.rect_filled(Rect::from_min_size(at, size), 2., color);
+                };
+                let cards: Vec<_> = samples.iter().flatten().collect();
+                let face = |n: usize| cards.get(n).map_or("", |c| c.card_id.as_str());
+                if label == "Advisor" {
+                    let at = rect.left_top() + vec2(20., 41.);
+                    self.art.medal(ui, face(0), at, vec2(10., 12.2), false);
+                    line(38., 33., 0.45, AQUA);
+                    line(38., 42., 0.9, MUTED);
+                    line(9., 62., 0.7, MUTED);
+                    line(9., 71., 0.85, MUTED);
+                } else {
+                    for n in 0..3 {
+                        let y = 34. + n as f32 * 17.;
+                        let at = rect.left_top() + vec2(16., y);
+                        self.art.medal(ui, face(n + 1), at, vec2(6., 7.3), false);
+                        line(29., y - 2., [0.8, 0.6, 0.7][n], MUTED);
+                    }
+                }
             }
             if moved {
                 s.tracker = shown.tracker;
                 s.advisor = shown.advisor;
                 s.unit = shown.unit;
             }
-            ui.painter()
-                .rect_stroke(r, 8., Stroke::new(1.0_f32, EDGE_LINE), StrokeKind::Inside);
         });
     }
 }

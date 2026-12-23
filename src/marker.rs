@@ -205,19 +205,19 @@ impl Surface {
                 line_heights.iter().sum::<i32>() + 7
             };
 
-        self.round(0, 0, w - 1, h - 1, 9, 0x140a0c);
+        self.round(0, 0, w - 1, h - 1, 9, 0x16080d);
         let (edge, shade) = match role {
-            Some(BuildRole::Key) => (0x476480, 0x253347),
-            Some(BuildRole::Support) => (0x986442, 0x492f1b),
-            None if color == MINT => (0x716736, 0x353920),
-            _ => (0x5a3f48, 0x3a262d),
+            Some(BuildRole::Key) => (0x3f76a4, 0x283044),
+            Some(BuildRole::Support) => (0x986442, 0x4a2c22),
+            None if color == MINT => (0x7a7a34, 0x3b3a20),
+            _ => (0x58384c, 0x3c2131),
         };
         self.round(1, 1, w - 3, h - 3, 8, edge);
         let d = |v: i32| ((v * SCALE) as f64 * unit()).round() as i32;
         let region = CreateRoundRectRgn(d(2), d(2), d(w - 2) + 1, d(h - 2) + 1, d(14), d(14));
         SelectClipRgn(self.dc, region);
         DeleteObject(region);
-        self.wash(0, h, 0x2a171a, shade);
+        self.wash(0, h, 0x2f1722, shade);
         SelectClipRgn(self.dc, null_mut());
         if role.is_some() && action_w > 0 && inline > 0 && !split {
             self.fill(x + slot_w + action_w + grade_w - 1, 8, 1, 14, 0x57473f);

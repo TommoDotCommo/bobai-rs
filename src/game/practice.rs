@@ -350,8 +350,15 @@ impl<'a> Practice<'a> {
         for u in &p.board {
             let script = &self.rules.get(u.id).script;
             if let Some(cost) = script.activation().filter(|n| *n <= p.gold && !u.used) {
-                s.uses
-                    .insert(outside(u.uid), self.uses(p, u, When::Activate(cost)));
+                let uses = self.uses(p, u, When::Activate(cost));
+                // The log marks these as well, and the advisor looks for it.
+                let id = outside(u.uid);
+                if let Some(c) = s.state.board.iter_mut().find(|c| c.entity_id == id) {
+                    c.active = true;
+                    c.cost = cost;
+                    c.targets = uses.first().map_or_else(Vec::new, |u| u.aims.clone())
+                }
+                s.uses.insert(id, uses);
             }
         }
         for u in p.owned().chain(&p.shop).chain(&p.choices) {

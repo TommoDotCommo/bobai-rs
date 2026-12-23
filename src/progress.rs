@@ -127,8 +127,7 @@ pub(super) fn odds_chart(
     let height = if known || waiting { 128. } else { 46. };
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(r, 10., SURFACE);
-    let chart = Rect::from_min_max(r.min + vec2(54., 16.), r.max - vec2(12., 44.));
+    let chart = Rect::from_min_max(r.min + vec2(44., 12.), r.max - vec2(0., 44.));
     let y = |v: f32| chart.bottom() - chart.height() * v / 100.;
     let gap = chart.width() / curve.len() as f32;
     let x = |i: usize| chart.left() + (i as f32 + 0.5) * gap;
@@ -143,15 +142,7 @@ pub(super) fn odds_chart(
             .interact(cell, ui.id().with(("fight", i)), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if f.turn == current || hit.hovered() {
-            p.rect_filled(
-                cell,
-                7.,
-                if f.turn == current {
-                    LIFT
-                } else {
-                    SURFACE.lerp_to_gamma(LIFT, 0.55)
-                },
-            );
+            p.rect_filled(cell, 7., if f.turn == current { LIFT } else { SURFACE });
         }
         hits.push(hit);
     }
@@ -195,7 +186,7 @@ pub(super) fn odds_chart(
         };
         if let Some([w, ..]) = f.odds {
             let at = pos2(x(i), y(w as f32));
-            p.circle_filled(at, 7., if f.turn == current { LIFT } else { SURFACE });
+            p.circle_filled(at, 7.5, if f.turn == current { LIFT } else { INK });
             // Shape carries the result as well as color.
             match f.result.as_str() {
                 "Win" => {
@@ -213,7 +204,7 @@ pub(super) fn odds_chart(
             pos2(x(i), r.bottom() - 30.),
             Align2::CENTER_CENTER,
             f.turn,
-            FontId::proportional(14.5),
+            display(15.),
             CREAM,
         );
         let font = FontId::proportional(12.5);
@@ -252,74 +243,13 @@ pub(super) fn odds_chart(
         }
     }
     p.text(
-        pos2(r.left() + 12., r.bottom() - 30.),
+        pos2(r.left(), r.bottom() - 30.),
         Align2::LEFT_CENTER,
         "Turn",
         FontId::proportional(12.5),
         MUTED,
     );
     picked
-}
-impl Art {
-    /// Crop the round illustration out of a full card render.
-    pub(super) fn portrait(&mut self, ui: &Panel, id: &str, r: Rect) -> bool {
-        let Some(t) = self.texture(ui.ctx(), id) else {
-            return false;
-        };
-        let shape = r.height() / r.width().max(1.);
-        let uv = if t.size()[0] == t.size()[1] {
-            // A hero is a square painting without a frame.
-            let wide = 0.74 + 0.12 * (1. - shape).clamp(0., 1.);
-            let left = 0.47 - wide / 2.;
-            let tall = (wide * shape).min(0.96);
-            let top = (0.96 - tall) * 0.16;
-            Rect::from_min_max(pos2(left, top), pos2(left + wide, top + tall))
-        } else {
-            let tall = (0.254 * shape).min(0.254);
-            let top = 0.172 + (0.254 - tall) * 0.4;
-            Rect::from_min_max(pos2(0.315, top), pos2(0.7, top + tall))
-        };
-        egui::Image::new(t).uv(uv).corner_radius(6).paint_at(ui, r);
-        true
-    }
-    /// One row of board portraits with golden borders and card previews.
-    pub(super) fn strip(
-        &mut self,
-        ui: &Panel,
-        cards: &[Card],
-        at: egui::Pos2,
-        size: f32,
-        id: egui::Id,
-    ) {
-        for (slot, unit) in cards.iter().take(7).enumerate() {
-            let tile =
-                Rect::from_min_size(at + vec2(slot as f32 * (size + 4.), 0.), vec2(size, size));
-            if !self.portrait(ui, &unit.card_id, tile) {
-                ui.painter().rect_filled(tile, 6., INK);
-                ui.painter().text(
-                    tile.center(),
-                    Align2::CENTER_CENTER,
-                    unit.name
-                        .split_whitespace()
-                        .take(2)
-                        .filter_map(|part| part.chars().next())
-                        .collect::<String>(),
-                    FontId::proportional(13.),
-                    MUTED,
-                );
-            }
-            inspect(
-                &ui.interact(tile, id.with(slot), Sense::hover()),
-                &unit.card_id,
-            );
-            ui.painter().rect_stroke(
-                tile,
-                6.,
-                Stroke::new(1.5_f32, if unit.golden { HONEY } else { EDGE_LINE }),
-                egui::StrokeKind::Inside,
-            );
-        }
-    }
 }
 /// A collapsed section that offline previews can open.
 pub(super) fn section(ui: &mut Panel, title: &str, add: impl FnOnce(&mut Panel)) {
@@ -375,7 +305,7 @@ impl Desk {
         }
         let games = self.progress.session.games(&self.games).to_vec();
         let mut save = false;
-        box_ui(ui, |ui| {
+        ui.scope(|ui| {
             bar(ui, |ui| {
                 heading(ui, "This session");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -462,16 +392,16 @@ impl Desk {
                             .find(|(name, _)| *name == record_name(g))
                             .and_then(|(_, t)| insights::final_board(t));
                         let (r, _) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::hover());
-                        let size = ((r.width() * 0.62) / 7. - 4.).min(44.).floor();
-                        let boards = 7. * (size + 4.);
+                            ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::hover());
+                        let size = ((r.width() * 0.62) / 7.).min(46.).floor();
+                        let boards = 7. * size;
                         let font = FontId::proportional(15.);
                         ui.painter().text(
                             r.left_center(),
                             Align2::LEFT_CENTER,
                             fit(
                                 ui,
-                                &format!("#{}  {}", g.place, g.hero),
+                                &format!("{}  {}", ordinal(g.place), g.hero),
                                 font.clone(),
                                 r.width() - boards - 10.,
                             ),
@@ -479,8 +409,8 @@ impl Desk {
                             CREAM,
                         );
                         if let Some(b) = board {
-                            let at = pos2(r.right() - boards, r.center().y - size / 2.);
-                            self.art.strip(ui, b, at, size, ui.id().with(&g.start));
+                            let at = pos2(r.right() - boards, r.center().y - size * 0.54);
+                            self.art.lineup(ui, b, at, size, ui.id().with(&g.start));
                         }
                     }
                 });
@@ -495,10 +425,10 @@ impl Desk {
             return;
         };
         let mut open = false;
-        box_ui(ui, |ui| {
-            tag(ui, "One thing from your last game");
-            heading(ui, &l.title);
-            rich(ui, &l.detail);
+        paper(ui, |ui| {
+            ui.label("One thing from your last game");
+            ui.label(Text::new(&l.title).font(display(25.)));
+            ui.label(&l.detail);
             bar_wrapped(ui, |ui| {
                 open = l.step.is_some() && ui.button("Show me").clicked();
                 ui.small("The overlay repeats this when your next game starts.");
@@ -517,7 +447,7 @@ impl Desk {
         if let Some(r) = &self.progress.report {
             rich(ui, r.summary());
             for g in r.groups.iter().filter(|g| g.turns > 0).take(10) {
-                box_ui(ui, |ui| {
+                group(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         styled(ui, g.title(), 17., CREAM);
                         styled(
@@ -552,11 +482,129 @@ impl Desk {
         }
     }
     pub(super) fn duos_link(&mut self, ui: &mut Panel) {
-        use link::Mode;
-        ui.label("See your partner's hand, gold and plan while you both shop. BobAI uses them for pass advice.");
         let saved = link::Config::load(&self.root);
+        self.pair(ui, saved.mode);
+        let total = ui.available_width();
+        let gap = 40.;
+        let wide = total > 760.;
+        let width = if wide { (total - gap) / 2. } else { total };
+        let layout = if wide {
+            egui::Layout::left_to_right(egui::Align::Min)
+        } else {
+            egui::Layout::top_down(egui::Align::Min)
+        };
+        ui.with_layout(layout, |ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.;
+                ui.set_width(width);
+                self.connection(ui, saved);
+            });
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.;
+                ui.set_width(width);
+                heading(ui, "What your partner receives");
+                ui.label("Your turn, hero, board, hand, gold, tier, build and BobAI's next suggestion. Only during recruitment in Duos.");
+                ui.label("No account name, match history or log text. Data goes directly between your two computers and is encrypted with the code. BobAI has no server.");
+                ui.small("Anyone with the code who can reach your computer can connect. Make a new code when you change partners. Both of you need BobAI v0.43 or later.");
+            });
+        });
+    }
+    /// You and your partner, and whether the chain between you holds.
+    fn pair(&mut self, ui: &mut Panel, mode: link::Mode) {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 212.), Sense::hover());
+        mat(ui.painter(), r);
+        let hero = |name: &str| {
+            let d = self.cat.cards.values();
+            d.filter(|d| d.is_hero && d.name == name)
+                .map(|d| d.card_id.clone())
+                .min()
+        };
+        let last = self.records.iter().find_map(|(_, t)| {
+            let me = t.steps.iter().rev().find(|s| s.state.mode == "duos")?;
+            let mut ally = t.teams.values().rev().map(|b| b[1].hero.as_str());
+            Some((me.state.hero_card_id.clone(), ally.find_map(hero)))
+        });
+        let (me, ally) = last.unwrap_or_default();
+        let joined = self.progress.link_status.as_deref() == Some("Connected");
+        let middle = r.center() - vec2(0., 24.);
+        let apart = (r.width() * 0.25).clamp(130., 250.);
+        let p = ui.painter();
+        // Links lie flat and on edge in turn. Off, the middle ones are missing.
+        let color = match (mode, joined) {
+            (link::Mode::Off, _) => IRON[1],
+            (_, true) => AQUA,
+            _ => HONEY,
+        };
+        if joined {
+            glow(p, middle, vec2(apart * 1.2, 60.), AQUA.gamma_multiply(0.3));
+        }
+        let step = 19.;
+        let n = ((apart - 50.) / step) as i32;
+        for i in -n..=n {
+            if mode == link::Mode::Off && i.abs() <= 1 {
+                continue;
+            }
+            let c = middle + vec2(i as f32 * step, 0.);
+            let size = if i % 2 == 0 {
+                vec2(28., 16.)
+            } else {
+                vec2(20., 6.)
+            };
+            let link = Rect::from_center_size(c, size);
+            let round = size.y / 2.;
+            for (down, wide, tone) in [
+                (2., 5.5_f32, Color::from_black_alpha(120)),
+                (0., 4., color.lerp_to_gamma(INK, 0.35)),
+                (-0.8, 1.6, color),
+            ] {
+                p.rect_stroke(
+                    link.translate(vec2(0., down)),
+                    round,
+                    Stroke::new(wide, tone),
+                    egui::StrokeKind::Middle,
+                );
+            }
+        }
+        for (side, id, name) in [(-1., me, "You"), (1., ally, "Your partner")] {
+            let c = middle + vec2(side * apart, 0.);
+            let id = id.unwrap_or_default();
+            if !self.art.medal(ui, &id, c, vec2(47., 57.), joined) {
+                let p = ui.painter();
+                p.text(c, Align2::CENTER_CENTER, "?", display(38.), MUTED);
+            }
+            ui.painter().text(
+                c + vec2(0., 74.),
+                Align2::CENTER_CENTER,
+                name,
+                display(17.),
+                CREAM,
+            );
+        }
+        let state = match (mode, joined) {
+            (link::Mode::Off, _) => "Not linked",
+            (_, true) => "Linked",
+            _ => "Waiting for your partner",
+        };
+        ui.painter().text(
+            middle + vec2(0., 74.),
+            Align2::CENTER_CENTER,
+            state,
+            display(17.),
+            if mode == link::Mode::Off {
+                MUTED
+            } else {
+                color
+            },
+        );
+        ui.add_space(12.);
+        ui.label("See your partner's hand, gold and plan while you both shop. BobAI uses them for pass advice.");
+        ui.add_space(12.);
+    }
+    fn connection(&mut self, ui: &mut Panel, saved: link::Config) {
+        use link::Mode;
         let cfg = &mut self.progress.link;
-        box_ui(ui, |ui| {
+        ui.scope(|ui| {
             heading(ui, "Connection");
             ui.horizontal_wrapped(|ui| {
                 for (mode, name) in [
@@ -641,12 +689,6 @@ impl Desk {
                     );
                 }
             });
-        });
-        box_ui(ui, |ui| {
-            heading(ui, "What your partner receives");
-            ui.label("Your turn, hero, board, hand, gold, tier, build and BobAI's next suggestion. Only during recruitment in Duos.");
-            ui.label("No account name, match history or log text. Data goes directly between your two computers and is encrypted with the code. BobAI has no server.");
-            ui.small("Anyone with the code who can reach your computer can connect. Make a new code when you change partners. Both of you need BobAI v0.43 or later.");
         });
     }
 }

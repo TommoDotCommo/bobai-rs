@@ -200,9 +200,6 @@ fn outcome(won: Option<bool>) -> (&'static str, Color) {
         None => ("Tied", MUTED),
     }
 }
-fn ordinal(n: usize) -> &'static str {
-    ["", "1st", "2nd", "3rd", "4th"].get(n).unwrap_or(&"")
-}
 impl Table {
     /// Something is still on its way. Previews wait for it.
     pub(super) fn busy(&self) -> bool {
@@ -480,57 +477,75 @@ impl Desk {
                 self.table.deal(seed());
             }
         });
+        ui.add_space(4.);
         let mut chosen = None;
-        let narrow = ui.available_width() < 700.;
-        ui.columns(if narrow { 2 } else { 4 }, |cols| {
-            let n = cols.len();
-            for (i, h) in heroes.iter().enumerate() {
-                let ui = &mut cols[i % n];
-                let w = ui.available_width();
-                let text =
-                    ui.painter()
-                        .layout(h.text.clone(), FontId::proportional(14.5), MUTED, w - 24.);
-                let pic = (w * 0.62).min(170.);
-                let (r, res) = ui.allocate_exact_size(vec2(w, pic + 74. + 86.), Sense::click());
-                let hot = res.hovered();
-                ui.painter()
-                    .rect_filled(r, 10., if hot { LIFT } else { SURFACE });
-                let picture = Rect::from_min_size(r.min + vec2(4., 4.), vec2(w - 8., pic));
-                if !self.art.portrait(ui, &h.id, picture) {
-                    ui.painter().rect_filled(picture, 6., INK);
-                }
-                let p = ui.painter().with_clip_rect(r);
-                p.text(
-                    pos2(r.left() + 12., picture.bottom() + 17.),
-                    Align2::LEFT_CENTER,
-                    fit(ui, &h.name, display(17.), w - 24.),
-                    display(17.),
-                    CREAM,
-                );
-                let line = format!("{} · {} armor", h.power, h.armor);
-                p.text(
-                    pos2(r.left() + 12., picture.bottom() + 39.),
-                    Align2::LEFT_CENTER,
-                    fit(ui, &line, FontId::proportional(14.), w - 24.),
-                    FontId::proportional(14.),
-                    HONEY,
-                );
-                p.galley(pos2(r.left() + 12., picture.bottom() + 54.), text, MUTED);
-                ui.painter().rect_stroke(
-                    r,
-                    10.,
-                    Stroke::new(1.5_f32, if hot { AQUA } else { EDGE_LINE }),
-                    StrokeKind::Inside,
-                );
-                if res
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    chosen = Some(h.index);
-                }
-                ui.add_space(6.);
+        let width = ui.available_width();
+        let cols = if width < 700. { 2 } else { 4 };
+        let each = (width - 24.) / cols as f32;
+        let w = (each * 0.6).min(156.);
+        let high = w * 1.22 + 148.;
+        let lines = heroes.len().div_ceil(cols);
+        let (table, _) =
+            ui.allocate_exact_size(vec2(width, high * lines as f32 + 20.), Sense::hover());
+        mat(ui.painter(), table);
+        for (i, h) in heroes.iter().enumerate() {
+            let r = Rect::from_min_size(
+                table.min
+                    + vec2(
+                        12. + (i % cols) as f32 * each,
+                        10. + (i / cols) as f32 * high,
+                    ),
+                vec2(each, high),
+            );
+            let res = ui
+                .interact(r.shrink(4.), ui.id().with(("hero", i)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let hot = res.hovered();
+            let window = Rect::from_center_size(
+                pos2(
+                    r.center().x,
+                    r.top() + 10. + w * 0.61 - if hot { 3. } else { 0. },
+                ),
+                vec2(w, w * 1.22),
+            );
+            let look = Look {
+                ring: hot.then_some(HONEY),
+                ..Default::default()
+            };
+            self.art.frame(ui, &h.id, window, true, look);
+            let p = ui.painter().with_clip_rect(r);
+            let mid = r.center().x;
+            let top = r.top() + 10. + w * 1.22;
+            p.text(
+                pos2(mid, top + 22.),
+                Align2::CENTER_CENTER,
+                fit(ui, &h.name, display(18.5), each - 16.),
+                display(18.5),
+                if hot { HONEY } else { CREAM },
+            );
+            let line = format!("{}, {} armor", h.power, h.armor);
+            p.text(
+                pos2(mid, top + 44.),
+                Align2::CENTER_CENTER,
+                fit(ui, &line, FontId::proportional(14.), each - 16.),
+                FontId::proportional(14.),
+                HONEY,
+            );
+            let mut job = egui::text::LayoutJob::simple(
+                h.text.clone(),
+                FontId::proportional(14.),
+                Color::from_rgb(220, 204, 214),
+                each - 26.,
+            );
+            job.halign = egui::Align::Center;
+            job.wrap.max_rows = 4;
+            let text = ui.fonts(|f| f.layout_job(job));
+            p.galley(pos2(mid, top + 56.), text, MUTED);
+            if res.clicked() {
+                chosen = Some(h.index);
             }
-        });
+        }
+        ui.add_space(6.);
         ui.small("No trinkets, and only heroes and Timewarped cards the engine fully knows. Other cards it plays only in part carry a ≈ sign.");
         if let Some(hero) = chosen
             && !self.table.moving()
@@ -541,66 +556,64 @@ impl Desk {
     }
     /// The four teams, with the next opponent marked.
     fn table_rivals(&mut self, ui: &mut Panel, scene: &Scene) {
-        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::hover());
-        let gap = 8.;
-        let w = (line.width() - 3. * gap) / 4.;
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.), Sense::hover());
+        let w = line.width() / 4.;
         let left = scene.rivals.iter().filter(|t| t.place == 0).count();
         for (i, t) in scene.rivals.iter().enumerate() {
-            let r = Rect::from_min_size(
-                pos2(line.left() + i as f32 * (w + gap), line.top()),
-                vec2(w, 48.),
-            );
+            let r = Rect::from_min_size(pos2(line.left() + i as f32 * w, line.top()), vec2(w, 58.));
             let out = t.place > 0;
-            let p = ui.painter().with_clip_rect(r);
-            p.rect_filled(r, 9., if t.mine { LIFT } else { SURFACE });
+            if t.next && !out {
+                // Lamplight falls on the next opponent.
+                glow(
+                    ui.painter(),
+                    pos2(r.left() + 46., r.center().y),
+                    vec2(86., 44.),
+                    Color::from_rgba_unmultiplied(243, 168, 84, 120),
+                );
+            }
             for (n, id) in t.faces.iter().enumerate() {
-                let at = Rect::from_min_size(r.min + vec2(6. + n as f32 * 42., 5.), vec2(38., 38.));
-                if !self.art.portrait(ui, id, at) {
-                    p.rect_filled(at, 6., INK);
-                }
+                let c = pos2(r.left() + 25. + n as f32 * 38., r.center().y - 1.);
+                self.art.medal(ui, id, c, vec2(21., 25.), t.mine);
                 if out {
-                    p.rect_filled(at, 6., INK.gamma_multiply(0.7));
+                    ui.painter().add(egui::epaint::EllipseShape::filled(
+                        c,
+                        vec2(22., 26.),
+                        INK.gamma_multiply(0.72),
+                    ));
                 }
             }
+            let p = ui.painter().with_clip_rect(r);
             let edge = r.left() + 96.;
             let (label, color) = if out {
                 ("", MUTED)
             } else if left == 1 {
                 ("1st", HONEY)
             } else if t.mine {
-                ("You", AQUA)
+                ("You", CREAM)
             } else if t.next {
                 ("Next", HONEY)
             } else {
                 ("", MUTED)
             };
-            let hp = if out {
-                String::new()
-            } else {
-                format!("♥ {}", (t.hp + t.armor).max(0))
-            };
-            p.text(
-                pos2(edge, r.center().y - if label.is_empty() { 0. } else { 9. }),
-                Align2::LEFT_CENTER,
-                if out { ordinal(t.place) } else { &hp },
-                display(16.),
-                if out { MUTED } else { CREAM },
-            );
-            if !out && !label.is_empty() {
+            if out {
                 p.text(
-                    pos2(edge, r.center().y + 11.),
+                    pos2(edge, r.center().y),
+                    Align2::LEFT_CENTER,
+                    ordinal(t.place as i32),
+                    display(17.),
+                    MUTED,
+                );
+            } else {
+                let hp = (t.hp + t.armor).max(0);
+                gem(&p, pos2(r.left() + 45., r.bottom() - 11.), 10., hp, HEALTH);
+                p.text(
+                    pos2(edge, r.center().y - 1.),
                     Align2::LEFT_CENTER,
                     label,
-                    FontId::proportional(13.),
+                    display(17.),
                     color,
                 );
             }
-            let edge = if t.next && !out {
-                Stroke::new(1.5_f32, HONEY)
-            } else {
-                Stroke::new(1.0_f32, EDGE_LINE)
-            };
-            p.rect_stroke(r, 9., edge, StrokeKind::Inside);
             let met = scene
                 .record
                 .iter()
@@ -701,12 +714,22 @@ impl Desk {
             .floor();
         let size = tile_size(w);
         let high = size.y + 20.;
-        let zone = |ui: &mut Panel| {
-            let (r, _) = ui.allocate_exact_size(vec2(width, high), Sense::hover());
-            r
+        let (table, _) = ui.allocate_exact_size(vec2(width, 3. * high + 14.), Sense::hover());
+        mat(ui.painter(), table);
+        let zone = |i: usize| {
+            Rect::from_min_size(
+                table.min + vec2(7., 7. + i as f32 * high),
+                vec2(width - 14., high),
+            )
         };
         ui.spacing_mut().item_spacing.y = 6.;
-        let (tavern, board, hand) = (zone(ui), zone(ui), zone(ui));
+        let (tavern, board, hand) = (zone(0), zone(1), zone(2));
+        for r in [board, hand] {
+            ui.painter().line_segment(
+                [r.left_top() + vec2(14., 0.), r.right_top() - vec2(14., 0.)],
+                Stroke::new(1.0_f32, Color::from_rgba_unmultiplied(214, 160, 100, 60)),
+            );
+        }
         let middle = |r: Rect| {
             Rect::from_min_max(
                 pos2(r.left() + side + 8., r.top()),
@@ -743,17 +766,20 @@ impl Desk {
             (board, from(Zone::Hand) && aims.is_none(), AQUA),
             (hand, from(Zone::Tavern), AQUA),
         ] {
-            let over = on && r.contains(pointer);
+            if !on {
+                continue;
+            }
+            let over = r.contains(pointer);
             let p = ui.painter();
-            p.rect_filled(r, 12., Color::from_rgb(22, 19, 37));
-            let stroke = if over {
-                Stroke::new(2.0_f32, color)
-            } else if on {
-                Stroke::new(1.0_f32, color.gamma_multiply(0.6))
-            } else {
-                Stroke::new(1.0_f32, EDGE_LINE)
-            };
-            p.rect_stroke(r, 12., stroke, StrokeKind::Inside);
+            let r = r.shrink(4.);
+            p.rect_filled(r, 9., color.gamma_multiply(if over { 0.16 } else { 0.06 }));
+            let wide = if over { 2.5 } else { 1.2_f32 };
+            p.rect_stroke(
+                r,
+                9.,
+                Stroke::new(wide, color.gamma_multiply(if over { 1. } else { 0.6 })),
+                StrokeKind::Inside,
+            );
         }
         let hint = self.table.hint.clone().filter(|_| self.table.hints);
         let bob = hint.as_ref().and_then(|p| p.first()).cloned();
@@ -833,12 +859,19 @@ impl Desk {
                 });
                 let hot = res.hovered() && drag.is_none() && aimed != Some(false);
                 let (ring, label) = match aimed {
-                    Some(true) => (Some(if at.contains(pointer) { CREAM } else { AQUA }), None),
+                    Some(true) => (Some(if at.contains(pointer) { CREAM } else { HONEY }), None),
                     None if source && aims.is_some() => (Some(CREAM), None),
                     _ if hinted => (Some(AQUA), (w > 80.).then_some("BobAI")),
                     _ => (None, None),
                 };
                 let visit = s.alternate && zone == Zone::Tavern;
+                let price = zone == Zone::Tavern && (visit || !offer);
+                let look = Look {
+                    hot,
+                    ring,
+                    label,
+                    dim: (price && c.cost > s.gold) || aimed == Some(false),
+                };
                 if visit || zone == Zone::Hand && !c.minion() {
                     let mut shown = (*c).clone();
                     if !c.minion() {
@@ -847,9 +880,9 @@ impl Desk {
                     if let Some(name) = c.name.strip_prefix("Timewarped ").filter(|_| visit) {
                         shown.name = name.into()
                     }
-                    face(ui, &mut self.art, &shown, at, hot, ring, label);
+                    self.art.figure(ui, &shown, at, look);
                 } else {
-                    face(ui, &mut self.art, c, at, hot, ring, label);
+                    self.art.figure(ui, c, at, look);
                 }
                 if scene.gaps.contains_key(&c.entity_id) {
                     ui.painter().text(
@@ -860,36 +893,25 @@ impl Desk {
                         HONEY,
                     );
                 }
-                let price = zone == Zone::Tavern && (visit || !offer);
                 // Nearly every minion costs the same, so only the others say so.
                 if price && (visit || c.minion() && c.cost != 3) {
-                    let coin = at.right_top() + vec2(-15., 13.);
-                    let back = Rect::from_center_size(coin, vec2(24., 17.));
-                    ui.painter().rect_filled(back, 6., INK);
-                    ui.painter().text(
-                        coin,
-                        Align2::CENTER_CENTER,
-                        format!("{}{}", c.cost, if visit { "" } else { "g" }),
-                        FontId::proportional(12.5),
-                        match (c.cost <= s.gold, visit) {
-                            (false, _) => MUTED,
-                            (_, true) => AQUA,
-                            _ => HONEY,
-                        },
+                    coin(
+                        ui.painter(),
+                        at.right_top() + vec2(-w * 0.16, 15.),
+                        11.,
+                        c.cost,
                     );
-                }
-                if (price && c.cost > s.gold) || aimed == Some(false) {
-                    ui.painter().rect_filled(at, 8., INK.gamma_multiply(0.55));
                 }
                 let ready = zone == Zone::Board && scene.uses.contains_key(&c.entity_id);
                 if ready {
-                    ui.painter().text(
-                        at.center_top() + vec2(0., 12.),
-                        Align2::CENTER_CENTER,
-                        "Activate",
-                        display(12.),
-                        AQUA,
+                    let p = ui.painter();
+                    let g = p.layout_no_wrap("Activate".into(), display(13.), INK);
+                    let pill = Rect::from_center_size(
+                        pos2(at.center().x, at.top() + 5.),
+                        g.size() + vec2(14., 2.),
                     );
+                    p.rect_filled(pill, 8., HONEY);
+                    p.galley(pill.center() - g.size() / 2., g, INK);
                 }
                 // Reading a card is for a pointer at rest, not for one at work.
                 if drag.is_none() && self.table.aiming.is_none() && res.hovered() {
@@ -1007,7 +1029,7 @@ impl Desk {
                         egui::Order::Tooltip,
                         Id::new("table arrow"),
                     ));
-                    arrow(&p, start.unwrap_or(hand.center()), pointer, AQUA);
+                    arrow(&p, start.unwrap_or(hand.center()), pointer, HONEY);
                 } else {
                     egui::Area::new(Id::new("table drag"))
                         .order(egui::Order::Tooltip)
@@ -1015,11 +1037,6 @@ impl Desk {
                         .interactable(false)
                         .show(ui.ctx(), |ui| {
                             let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-                            ui.painter().rect_filled(
-                                r.translate(vec2(0., 6.)).expand(2.),
-                                10.,
-                                Color::from_black_alpha(110),
-                            );
                             face(ui, art, c, r, true, Some(CREAM), None);
                         });
                 }
@@ -1033,7 +1050,7 @@ impl Desk {
                 egui::Order::Tooltip,
                 Id::new("table arrow"),
             ));
-            arrow(&p, start, pointer, AQUA);
+            arrow(&p, start, pointer, HONEY);
             ui.ctx().request_repaint();
             if ui.input(|i| i.pointer.secondary_clicked()) {
                 self.table.aiming = None;
@@ -1084,44 +1101,28 @@ impl Desk {
             Rect::from_min_size(pos2(r.right() - side, r.top()), vec2(side, r.height())).shrink(8.)
         };
         let hinted = |kind: &str| bob.is_some_and(|a| a.kind == kind);
-        let button = |ui: &mut Panel, r: Rect, name: &str, note: &str, on: bool, kind: &str| {
-            let res = ui.interact(r, Id::new(("table button", name)), Sense::click());
+        // Round buttons with their price on a coin, and the name below.
+        let round = |ui: &Panel,
+                     c: Pos2,
+                     r: f32,
+                     (sign, name, price): (Sign, &str, Option<i32>),
+                     on: bool,
+                     kind: &str| {
+            let area = Rect::from_center_size(c + vec2(0., 8.), vec2(r * 2.2, r * 2. + 24.));
+            let res = ui.interact(area, Id::new(("table button", name)), Sense::click());
             let hot = on && res.hovered();
-            let p = ui.painter();
-            let main = kind == "END_TURN" && on;
-            let fill = match (main, hot) {
-                (true, true) => Color::from_rgb(44, 82, 84),
-                (true, _) => Color::from_rgb(33, 58, 62),
-                (_, true) => Color::from_rgb(64, 57, 90),
-                _ => LIFT,
-            };
-            p.rect_filled(r, 9., fill);
-            let edge = if hinted(kind) {
-                Stroke::new(2.5_f32, AQUA)
-            } else if main {
-                Stroke::new(1.0_f32, AQUA)
-            } else {
-                Stroke::new(1.0_f32, EDGE_LINE)
-            };
-            p.rect_stroke(r, 9., edge, StrokeKind::Inside);
-            let ink = if on { CREAM } else { MUTED.gamma_multiply(0.6) };
-            let two = !note.is_empty();
-            p.text(
-                r.center() - vec2(0., if two { 9. } else { 0. }),
-                Align2::CENTER_CENTER,
-                fit(ui, name, display(15.), r.width() - 8.),
-                display(15.),
-                ink,
-            );
-            if two {
-                p.text(
-                    r.center() + vec2(0., 10.),
+            knob(ui.painter(), c, r, sign, price, [on, hot, hinted(kind)]);
+            // Two names side by side need room. The signs do without.
+            if side >= 90. {
+                ui.painter().text(
+                    pos2(c.x, c.y + r + 13.),
                     Align2::CENTER_CENTER,
-                    note,
+                    name,
                     FontId::proportional(13.),
-                    if on { HONEY } else { ink },
+                    if on { CREAM } else { MUTED },
                 );
             }
+            let res = res.on_hover_text(name);
             let res = if on {
                 res.on_hover_cursor(egui::CursorIcon::PointingHand)
             } else {
@@ -1133,93 +1134,170 @@ impl Desk {
         let l = left(tavern);
         if let Some(cost) = s.tavern_upgrade_cost {
             let on = !busy && !offer && cost <= s.gold;
-            let note = format!("Tier {} · {cost}g", s.tavern_tier + 1);
-            if button(ui, l, "Upgrade", &note, on, "LEVEL").0 {
+            let c = l.center() - vec2(0., 14.);
+            let sign = (Sign::Upgrade, "Upgrade", Some(cost));
+            if round(ui, c, (l.width() * 0.31).min(33.), sign, on, "LEVEL").0 {
                 *act = Some(Act::Level);
             }
-        } else {
             ui.painter().text(
-                l.center(),
+                pos2(c.x, c.y + (l.width() * 0.31).min(33.) + 30.),
                 Align2::CENTER_CENTER,
-                format!("Tier {}", s.tavern_tier),
-                display(17.),
+                format!("to tier {}", s.tavern_tier + 1),
+                FontId::proportional(13.),
+                MUTED,
+            );
+        } else {
+            tier(ui.painter(), l.center() - vec2(0., 10.), 20., s.tavern_tier);
+            ui.painter().text(
+                l.center() + vec2(0., 28.),
+                Align2::CENTER_CENTER,
+                "Top tier",
+                FontId::proportional(13.),
                 MUTED,
             );
         }
         let r = right(tavern);
-        let half = (r.height() - 6.) / 2.;
-        let top = Rect::from_min_size(r.min, vec2(r.width(), half));
-        let low = Rect::from_min_size(pos2(r.left(), r.bottom() - half), vec2(r.width(), half));
         let price = planner::refresh_price(s);
-        let note = if price == 0 {
-            "Free".to_owned()
-        } else {
-            format!("{price}g")
-        };
         let on = !busy && !offer;
-        if button(ui, top, "Refresh", &note, on && price <= s.gold, "ROLL").0 {
+        let size = (r.width() * 0.21).clamp(17., 24.);
+        let spread = r.width() * 0.26;
+        let c = r.center() - vec2(0., 8.);
+        let sign = (Sign::Refresh, "Refresh", Some(price));
+        if round(
+            ui,
+            c - vec2(spread, 0.),
+            size,
+            sign,
+            on && price <= s.gold,
+            "ROLL",
+        )
+        .0
+        {
             *act = Some(Act::Roll);
         }
         let name = if scene.frozen { "Unfreeze" } else { "Freeze" };
-        if button(ui, low, name, "", on, "FREEZE").0 {
+        let sign = (Sign::Freeze, name, None);
+        if round(ui, c + vec2(spread, 0.), size, sign, on, "FREEZE").0 {
             *act = Some(Act::Freeze);
         }
-        // The hero.
+        // The hero, with a button for each power beside the portrait.
         let l = left(board);
-        let powers = scene.powers.len() as f32;
-        let pic = (l.height() - 44. * powers).min(l.width());
-        let face = Rect::from_center_size(pos2(l.center().x, l.top() + pic / 2.), vec2(pic, pic));
+        let powers = scene.powers.len().max(1) as f32;
+        let tall = (l.height() * 0.40).min(l.width() * 0.44);
+        let at = pos2(l.left() + tall * 0.80 + 2., l.center().y);
         let id = s.hero_card_id.as_deref().unwrap_or_default();
-        self.art.portrait(ui, id, face);
-        let strip = Rect::from_min_max(pos2(face.left(), face.bottom() - 20.), face.max);
-        ui.painter()
-            .rect_filled(strip, 5., Color::from_black_alpha(185));
-        ui.painter().text(
-            face.center_bottom() - vec2(0., 10.),
-            Align2::CENTER_CENTER,
-            format!("♥ {}", s.hp()),
-            display(14.),
-            CREAM,
+        self.art.medal(ui, id, at, vec2(tall * 0.8, tall), true);
+        gem(
+            ui.painter(),
+            at + vec2(0., tall * 0.94),
+            (tall * 0.27).max(10.),
+            s.hp(),
+            HEALTH,
         );
         for (n, power) in scene.powers.iter().enumerate() {
-            let up = l.bottom() - 44. * (powers - n as f32) + 6.;
-            let r = Rect::from_min_size(pos2(l.left(), up), vec2(l.width(), 38.));
+            let step = (l.height() / powers).min(66.);
+            let size = (l.right() - at.x - tall * 0.8)
+                .min(step * 0.6)
+                .clamp(26., 40.)
+                / 2.;
+            let c = pos2(
+                l.right() - size - 1.,
+                l.center().y + (n as f32 - (powers - 1.) / 2.) * step - 5.,
+            );
             let on = !busy && !offer && !power.aims.is_empty();
             // The advisor only knows the hero's own power.
-            let kind = if n == 0 { "POWER" } else { "" };
-            let (clicked, res) = button(ui, r, &power.card.name, &power.state, on, kind);
+            let hint = n == 0 && hinted("POWER");
+            let area = Rect::from_center_size(c, vec2(size * 2.2, size * 2.2 + 14.));
+            let res = ui.interact(area, Id::new(("table power", n)), Sense::click());
+            let hot = on && res.hovered();
+            knob(ui.painter(), c, size, Sign::Power, None, [on, hot, hint]);
+            ui.painter().text(
+                pos2(c.x, c.y + size + 9.),
+                Align2::CENTER_CENTER,
+                &power.state,
+                FontId::proportional(12.),
+                if on { HONEY } else { MUTED },
+            );
+            let res = res.on_hover_text(&power.card.name);
             inspect(&res, &power.card.card_id);
-            if clicked {
+            if on
+                && res
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+            {
                 *begin = Some(Source::Power(n));
             }
         }
+        // The end of the turn is the one large button.
         let r = right(board);
-        let (name, note) = if self.table.fighting {
-            ("Fighting…", "")
-        } else {
-            ("End turn", "Enter")
+        let r = Rect::from_center_size(r.center(), vec2(r.width(), 58.));
+        let res = ui.interact(r, Id::new("table end"), Sense::click());
+        let p = ui.painter();
+        let fighting = self.table.fighting;
+        let fill = match (busy, res.hovered()) {
+            (true, _) => LIFT,
+            (_, true) => Color::from_rgb(255, 212, 130),
+            _ => HONEY,
         };
-        if button(ui, r, name, note, !busy, "END_TURN").0 {
+        p.rect_filled(r.translate(vec2(0., 4.)), 12., Color::from_black_alpha(130));
+        p.rect_filled(r, 12., fill);
+        p.rect_stroke(
+            r,
+            12.,
+            Stroke::new(1.5_f32, Color::from_rgb(255, 232, 170)),
+            StrokeKind::Inside,
+        );
+        if hinted("END_TURN") {
+            p.rect_stroke(
+                r.expand(2.),
+                13.,
+                Stroke::new(3.0_f32, AQUA),
+                StrokeKind::Outside,
+            );
+        }
+        let ink = if busy { MUTED } else { INK };
+        p.text(
+            r.center() - vec2(0., if fighting { 0. } else { 8. }),
+            Align2::CENTER_CENTER,
+            if fighting { "Fighting…" } else { "End turn" },
+            display(17.5),
+            ink,
+        );
+        if !fighting {
+            p.text(
+                r.center() + vec2(0., 13.),
+                Align2::CENTER_CENTER,
+                "Enter",
+                FontId::proportional(12.5),
+                ink,
+            );
+        }
+        if !busy
+            && res
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+        {
             self.table.scene = Some(Box::new(scene.clone()));
             self.table.order(Order::End);
         }
-        // Gold as pips, because a glance has to be enough.
+        // Gold as coins, because a glance has to be enough.
         let l = left(hand);
         let (unit, color) = if s.alternate {
             ("Chronum", AQUA)
         } else {
             ("gold", HONEY)
         };
-        ui.painter().text(
-            pos2(l.center().x, l.top() + 14.),
+        let p = ui.painter();
+        p.text(
+            pos2(l.center().x, l.top() + 16.),
             Align2::CENTER_CENTER,
             format!("{} {unit}", s.gold),
-            display(17.),
+            display(19.),
             color,
         );
         if s.alternate {
-            ui.painter().text(
-                pos2(l.center().x, l.top() + 58.),
+            p.text(
+                pos2(l.center().x, l.top() + 66.),
                 Align2::CENTER_CENTER,
                 format!("then {} gold", scene.wallet),
                 FontId::proportional(13.),
@@ -1228,47 +1306,48 @@ impl Desk {
         }
         for i in 0..s.gold.clamp(0, 20) {
             let at = pos2(
-                l.center().x + ((i % 5) as f32 - 2.) * 15.,
-                l.top() + 36. + (i / 5) as f32 * 15.,
+                l.center().x + ((i % 5) as f32 - 2.) * 16.,
+                l.top() + 42. + (i / 5) as f32 * 17.,
             );
-            ui.painter().circle_filled(at, 5., color);
+            let [edge, face, shine] = if s.alternate {
+                [(20, 62, 52), (92, 200, 166), (190, 255, 232)]
+            } else {
+                [(62, 34, 12), (226, 160, 46), (255, 224, 138)]
+            }
+            .map(|(r, g, b)| Color::from_rgb(r, g, b));
+            p.circle_filled(at + vec2(0., 1.2), 7.4, edge);
+            p.circle_filled(at, 6.4, face);
+            p.circle_stroke(at, 4.6, Stroke::new(1.1_f32, shine));
         }
         // The partner's board, and a place to drop a card for them.
         let r = right(hand);
         let passing = self.table.drag.is_some_and(|d| d.1 == Zone::Hand);
         let p = ui.painter();
-        p.rect_filled(r, 9., if passing { LIFT } else { SURFACE });
-        p.rect_stroke(
-            r,
-            9.,
-            Stroke::new(1.0_f32, if passing { AQUA } else { EDGE_LINE }),
-            StrokeKind::Inside,
-        );
+        if passing {
+            p.rect_filled(r, 9., AQUA.gamma_multiply(0.12));
+            p.rect_stroke(r, 9., Stroke::new(1.6_f32, AQUA), StrokeKind::Inside);
+        }
         p.text(
-            pos2(r.center().x, r.top() + 13.),
+            pos2(r.center().x, r.top() + 16.),
             Align2::CENTER_CENTER,
             if !passing {
                 "Partner"
             } else if scene.passes_free {
-                "Pass · free"
+                "Pass, free"
             } else {
-                "Pass · 1g"
+                "Pass for 1g"
             },
-            display(14.),
-            if passing { AQUA } else { MUTED },
+            display(15.5),
+            if passing { AQUA } else { CREAM },
         );
-        let cell = ((r.width() - 12.) / 4.).min((r.height() - 28.) / 2.);
+        let cell = ((r.width() - 4.) / 4.).min((r.height() - 34.) / 2.4);
         for (i, c) in scene.partner.iter().enumerate() {
-            let at = Rect::from_min_size(
-                pos2(
-                    r.left() + 6. + (i % 4) as f32 * cell,
-                    r.top() + 25. + (i / 4) as f32 * cell,
-                ),
-                vec2(cell - 3., cell - 3.),
+            let at = pos2(
+                r.center().x + ((i % 4) as f32 - 1.5) * cell,
+                r.top() + 32. + cell * 0.6 + (i / 4) as f32 * cell * 1.22,
             );
-            if !self.art.portrait(ui, &c.card_id, at) {
-                ui.painter().rect_filled(at, 4., INK);
-            }
+            self.art
+                .medal(ui, &c.card_id, at, vec2(cell * 0.43, cell * 0.54), c.golden);
         }
         let art = &mut self.art;
         let res = ui.interact(r, Id::new("table partner"), Sense::hover());
@@ -1331,6 +1410,12 @@ impl Desk {
                         });
                         rich(ui, &a.detail);
                     }
+                    if self.settings.second
+                        && let Some(second) =
+                            self.second(ui.ctx(), &scene.state, &scene.partner, plan)
+                    {
+                        second_ui(ui, &second);
+                    }
                 }
             }
         } else {
@@ -1362,9 +1447,9 @@ impl Desk {
             .find(|f| Some(f.enemy) == next && !f.ghost);
         if let Some(f) = met {
             for (i, b) in f.theirs.iter().enumerate() {
-                let note = ["first", "second"][i];
+                let note = ["1st", "2nd"][i];
                 self.art
-                    .row(ui, "Next", &format!("T{} · {note}", f.turn), b, |_| None);
+                    .row(ui, "Next", &format!("{note}, turn {}", f.turn), b, |_| None);
             }
         } else {
             self.art.row(ui, "Partner", "", &scene.partner, |_| None);
@@ -1418,8 +1503,8 @@ impl Desk {
                 let (word, color) = outcome(f.won);
                 ui.horizontal(|ui| {
                     ui.label(
-                        Text::new(format!("Turn {} · {word}", f.turn))
-                            .font(display(24.))
+                        Text::new(format!("You {} turn {}", word.to_lowercase(), f.turn))
+                            .font(display(30.))
                             .color(color),
                     );
                     let hurt = match f.won {
@@ -1449,19 +1534,22 @@ impl Desk {
                 ui.add_space(8.);
                 egui::ScrollArea::vertical()
                     .max_height((screen.height() - 290.).max(160.))
+                    .min_scrolled_height((screen.height() - 290.).clamp(160., 540.))
                     .show(ui, |ui| {
                         let enemy = if f.ghost { "Ghost" } else { "Enemy" };
-                        for (i, b) in f.theirs.iter().enumerate() {
-                            let note = ["first", "second"][i];
-                            self.art.row(ui, enemy, note, b, |_| None);
-                        }
-                        ui.separator();
                         let order = if f.first { [0, 1] } else { [1, 0] };
-                        for (n, i) in order.into_iter().enumerate() {
-                            let name = ["You", "Partner"][i];
-                            self.art
-                                .row(ui, name, ["first", "second"][n], &f.mine[i], |_| None);
-                        }
+                        let [a, b] = order.map(|i| (["You", "Partner"][i], &f.mine[i]));
+                        self.art.rows(
+                            ui,
+                            &[
+                                (enemy, "first", &f.theirs[0]),
+                                (enemy, "second", &f.theirs[1]),
+                                (a.0, "first", a.1),
+                                (b.0, "second", b.1),
+                            ],
+                            98.,
+                            |_| None,
+                        );
                     });
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
@@ -1488,13 +1576,13 @@ impl Desk {
         let place = scene.place.unwrap_or(0);
         let mut again = false;
         self.table_rivals(ui, scene);
-        box_ui(ui, |ui| {
+        ui.scope(|ui| {
             ui.add_space(8.);
             ui.vertical_centered(|ui| {
                 ui.label(
-                    Text::new(format!("{} place", ordinal(place)))
+                    Text::new(format!("You finished {}", ordinal(place as i32)))
                         .font(display(38.))
-                        .color(if place == 1 { HONEY } else { CREAM }),
+                        .color(if place == 1 { AQUA } else { CREAM }),
                 );
                 let won = scene.record.iter().filter(|f| f.won == Some(true)).count();
                 ui.label(
@@ -1531,8 +1619,8 @@ impl Desk {
         {
             ui.add_space(8.);
             heading(ui, "Final boards");
-            self.art.row(ui, "You", "", &f.mine[0], |_| None);
-            self.art.row(ui, "Partner", "", &f.mine[1], |_| None);
+            let boards = [("You", "", &f.mine[0][..]), ("Partner", "", &f.mine[1][..])];
+            self.art.rows(ui, &boards, 98., |_| None);
         }
         if again {
             self.table.deal(seed());

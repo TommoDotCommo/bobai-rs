@@ -2,11 +2,12 @@
 
 A Hearthstone Battlegrounds advisor for Duos and Solo. It reads the game's Power log and shows suggestions over the game. It never sends input to Hearthstone.
 
-![Game table with the next buy ringed in mint, the step after it numbered, and a short answer above the card under the pointer](docs/images/table.png)
+![Game table with an arrow from a card in hand to its target, the next two buys numbered in the shop, and a short answer above the card under the pointer](docs/images/table.png)
 
 <p>
-  <img src="docs/images/focus.png" alt="Overlay recommending a buy, with the next two steps" width="378">
-  <img src="docs/images/builds.png" alt="Overlay build guide listing key and support cards" width="280">
+  <img src="docs/images/focus.png" alt="Advisor naming the next move, with two more steps below" width="270">
+  <img src="docs/images/fight.png" alt="Both opponents of the next Duos fight with their boards and your odds" width="270">
+  <img src="docs/images/story.png" alt="A finished game with the chance to win each fight and one lesson" width="270">
 </p>
 
 ## Install
@@ -15,7 +16,7 @@ A Hearthstone Battlegrounds advisor for Duos and Solo. It reads the game's Power
 2. Extract both executables to the same folder and read START-HERE.md.
 3. Run `bobai-overlay.exe`, then start Hearthstone in windowed or borderless mode.
 
-BobAI downloads its card data on first launch. If Hearthstone's Power logging is off, Overview offers to turn it on. Restart Hearthstone afterwards.
+BobAI downloads its card data on first launch. If Hearthstone's Power logging is off, Home offers to turn it on. Restart Hearthstone afterwards.
 
 To update, close the tray tracker and the Control Centre between games, then replace both files.
 
@@ -25,6 +26,7 @@ To update, close the tray tracker and the Control Centre between games, then rep
 
 - Ranks buy, play, sell, pass, refresh and level sequences, and draws the next move on the table itself
 - Speaks up right away, only when you pause, or only before the shop closes
+- Can add a second opinion that plays your position two turns ahead (Duos, off by default)
 - Answers when you rest the pointer on a card, and names what you would leave undone at the end of a turn
 - Shows the next opponents with their last seen boards, and your own notes when their moment comes
 - Sets your board's stats beside the average for the turn
@@ -37,16 +39,16 @@ To update, close the tray tracker and the Control Centre between games, then rep
 
 - **Drills** ask about decisions from your own games and bring back the ones you missed
 - **Practice table** is a full Duos game against computer players, with moves you can take back and turns you can play again
-- **Overview** recaps your session, picks one lesson from your last game and checks who was right when you ignored the advice
+- **Home** recaps your session, picks one lesson from your last game and checks who was right when you ignored the advice
 - **Replay** puts your move beside BobAI's for every decision, charts fight odds and jumps to disagreements and mistakes
 - **Simulator** tests any two boards and shares them as a text code
 - **Cards**, **Builds** and **Notes** hold the card library, build guides and your own reminders
 
-![Practice table on turn seven, with BobAI pointing at a card in the shop](docs/images/practice.png)
+![Practice table on turn seven, with BobAI pointing at a card in hand](docs/images/practice.png)
 
 ![Replay page comparing a played card with the advised one](docs/images/replay.png)
 
-![Simulator page with two Mech boards](docs/images/simulator.png)
+![Simulator page with two full boards and their odds](docs/images/simulator.png)
 
 The [guide](docs/GUIDE.md) explains each part and its limits. The [changelog](CHANGELOG.md) lists what changed in each version.
 
@@ -93,6 +95,10 @@ Duos Link is the one feature that shares game data. It sends your turn, hero, bo
 ## Limits
 
 BobAI only knows what the log reveals. Fight odds come from a simulator that approximates some effects and skips boards it cannot model. Scouted boards have usually changed since you saw them, so odds before a fight are estimates. Comparisons of your own games describe patterns and cannot prove which choice was better.
+
+## Typeface
+
+Titles use [Grenze](https://github.com/Omnibus-Type/Grenze) by Omnibus-Type under the SIL Open Font License 1.1. The license is in [assets/fonts/OFL.txt](assets/fonts/OFL.txt).
 
 ## Build from source
 

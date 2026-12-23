@@ -11,8 +11,13 @@ use super::{
     script::*,
     state::*,
 };
-use crate::{combat, model::Catalog};
+use crate::{combat, model::Catalog, pace};
 use rand::{Rng, SeedableRng, rngs::StdRng};
+use rayon::prelude::*;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
 
 pub trait Brain {
     /// The next action, or nothing to end the turn.
@@ -276,6 +281,12 @@ pub struct Planner<'a> {
     plan: Plan,
     greedy: Greedy,
     seed: u64,
+    /// Points for an upgrade when a whole Tier behind the usual pace.
+    ///
+    /// The mirror it fights never upgrades either, so it sees too little in one.
+    nudge: f64,
+    until: Option<Instant>,
+    stop: Option<&'a AtomicBool>,
 }
 impl<'a> Planner<'a> {
     pub fn new(cat: &'a Catalog, plan: Plan, seed: u64) -> Self {
@@ -284,7 +295,31 @@ impl<'a> Planner<'a> {
             plan,
             greedy: Greedy::new(seed),
             seed,
+            nudge: 0.,
+            until: None,
+            stop: None,
         }
+    }
+    pub fn nudge(self, nudge: f64) -> Self {
+        Self { nudge, ..self }
+    }
+    /// Settle for the best move so far at this time.
+    pub fn until(self, time: Instant) -> Self {
+        Self {
+            until: Some(time),
+            ..self
+        }
+    }
+    /// Nobody waits for the answer anymore once this is set.
+    pub fn stop(self, stop: &'a AtomicBool) -> Self {
+        Self {
+            stop: Some(stop),
+            ..self
+        }
+    }
+    fn late(&self) -> bool {
+        self.until.is_some_and(|t| Instant::now() >= t)
+            || self.stop.is_some_and(|s| s.load(Ordering::Relaxed))
     }
     /// How good the coming fights look after this action.
     fn outlook(&self, rules: &Rules, me: &Player, act: Option<Act>, seed: u64) -> Option<f64> {
@@ -328,18 +363,33 @@ impl<'a> Planner<'a> {
         }
         Some(total)
     }
+    /// What every action leads to with the same luck, which makes them comparable.
+    fn try_all(&mut self, rules: &Rules, me: &Player, from: &[Option<Act>]) -> Vec<f64> {
+        self.seed = self.seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let behind = pace::behind(me.turn, me.tier, me.hp + me.armor, self.cat);
+        let this = &*self;
+        from.par_iter()
+            .map(|act| {
+                let level = if *act == Some(Act::Level) {
+                    this.nudge * behind.min(1.)
+                } else {
+                    0.
+                };
+                this.outlook(rules, me, *act, this.seed)
+                    .map_or(f64::NEG_INFINITY, |v| v + level)
+            })
+            .collect()
+    }
     fn choose(&mut self, rules: &Rules, me: &Player, mut from: Vec<Option<Act>>) -> Option<Act> {
         let mut sums = vec![0.; from.len()];
         let mut done = 0;
-        while from.len() > 1 && done < 4 * self.plan.tries {
-            for _ in 0..self.plan.tries {
-                self.seed = self.seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
-                // Everyone meets the same luck, which makes them comparable.
-                for (act, sum) in from.iter().zip(&mut sums) {
-                    *sum += self
-                        .outlook(rules, me, *act, self.seed)
-                        .unwrap_or(f64::NEG_INFINITY)
+        'think: while from.len() > 1 && done < 4 * self.plan.tries {
+            for n in 0..self.plan.tries {
+                if done + n > 0 && self.late() {
+                    break 'think;
                 }
+                let seen = self.try_all(rules, me, &from);
+                sums.iter_mut().zip(seen).for_each(|(sum, v)| *sum += v)
             }
             done += self.plan.tries;
             let mut order: Vec<usize> = (0..from.len()).collect();
@@ -350,7 +400,42 @@ impl<'a> Planner<'a> {
             }
             (from, sums) = order.iter().map(|n| (from[*n], sums[*n])).unzip()
         }
-        from[0]
+        let mut best = 0;
+        for n in 1..from.len() {
+            if sums[n] > sums[best] {
+                best = n
+            }
+        }
+        from[best]
+    }
+    /// How much stronger the coming boards get with the first action than with
+    /// the second: a share, and its standard error. Empty when either is refused.
+    pub fn lead(
+        &mut self,
+        rules: &Rules,
+        me: &Player,
+        two: [Option<Act>; 2],
+        tries: usize,
+    ) -> Option<(f64, f64)> {
+        let mut gaps = vec![];
+        for _ in 0..tries {
+            if gaps.len() > 2 && self.late() {
+                break;
+            }
+            let v = self.try_all(rules, me, &two);
+            let gap = (v[0] - v[1]) / (self.plan.ahead + 1) as f64;
+            if !gap.is_finite() {
+                return None;
+            }
+            gaps.push(gap)
+        }
+        let n = gaps.len() as f64;
+        if n < 2. {
+            return None;
+        }
+        let mean = gaps.iter().sum::<f64>() / n;
+        let spread = gaps.iter().map(|g| (g - mean).powi(2)).sum::<f64>() / (n - 1.);
+        Some((mean, (spread / n).sqrt()))
     }
 }
 impl Brain for Planner<'_> {

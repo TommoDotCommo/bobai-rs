@@ -18,7 +18,7 @@ pub struct Action {
     pub text: String,
     pub detail: String,
 }
-fn action(kind: &'static str, c: &Card, cost: i32) -> Action {
+pub(crate) fn action(kind: &'static str, c: &Card, cost: i32) -> Action {
     let zone = match kind {
         "BUY" | "FREEZE" => "Shop",
         "PLAY" | "PASS" => "Hand",
@@ -44,7 +44,7 @@ fn action(kind: &'static str, c: &Card, cost: i32) -> Action {
         ..Default::default()
     }
 }
-fn target(a: &mut Action, c: &Card) {
+pub(crate) fn target(a: &mut Action, c: &Card) {
     a.effect_target_entity_id = c.entity_id;
     a.text += &format!(" → {}", c.name);
     a.detail += &format!(" → board {}", c.zone_position)
@@ -1137,6 +1137,14 @@ pub fn sale_guard(s: &State, c: &Card, build: Option<&Build>) -> Option<&'static
         None
     }
 }
+/// Points for an upgrade when a whole Tier behind the usual pace.
+///
+/// The Gold alone makes an upgrade look worse than nearly any minion, because the
+/// score sees this turn and not the shops that follow. In 300 simulated games this
+/// beat the planner without it (average place 2.41, even is 2.50). Anything from
+/// 6 to 14 comes about equally close to the upgrades in recorded games.
+const CATCH_UP: f64 = 10.;
+
 fn expand(
     line: &Line,
     cat: &Catalog,
@@ -1272,6 +1280,17 @@ fn expand(
             }
         }
         x.bonus += strategy.level_bonus(x.state.gold);
+        // Turn two has a bonus of its own.
+        let behind = crate::pace::tiers_behind(s, cat);
+        if s.turn > 2 && behind > 0. {
+            x.bonus += CATCH_UP * behind.min(1.);
+            if behind >= 0.5
+                && let Some(usual) = crate::pace::usual_tier(s.turn, cat)
+            {
+                x.actions.last_mut().unwrap().detail +=
+                    &format!(" · usual pace on turn {}: Tier {usual:.1}", s.turn)
+            }
+        }
         x.state.tavern_tier += 1;
         x.state.tavern_upgrade_cost = None;
         out.push(x)

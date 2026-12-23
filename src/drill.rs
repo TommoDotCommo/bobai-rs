@@ -130,6 +130,8 @@ pub enum Verdict {
     Match,
     /// Another move that BobAI rates about the same.
     Close,
+    /// An upgrade BobAI would not make, at a time when good players often do.
+    Normal,
     Other,
 }
 impl Verdict {
@@ -137,7 +139,13 @@ impl Verdict {
         self != Self::Other
     }
 }
-pub fn judge(s: &State, answer: Move, plan: &[Action], others: &[Action]) -> Verdict {
+pub fn judge(
+    s: &State,
+    answer: Move,
+    plan: &[Action],
+    others: &[Action],
+    cat: &Catalog,
+) -> Verdict {
     // Buying, selling and playing can swap places. A refresh or an upgrade
     // changes what comes after it, so the order counts from there on.
     let mut free = true;
@@ -159,6 +167,11 @@ pub fn judge(s: &State, answer: Move, plan: &[Action], others: &[Action]) -> Ver
             .any(|m| m.like(answer, s))
     {
         return Verdict::Close;
+    }
+    // BobAI stays on low Tiers longer than people do, so its word alone is not
+    // enough to call an upgrade a miss.
+    if answer.kind == "LEVEL" && crate::pace::upgrade_is_normal(s, cat) {
+        return Verdict::Normal;
     }
     Verdict::Other
 }
@@ -464,7 +477,7 @@ mod tests {
     }
     #[test]
     fn order_counts_only_after_a_refresh() {
-        let s = state(3);
+        let (s, cat) = (state(3), Catalog::default());
         let m = |k, id| Move::new(k, id).unwrap();
         let plan = [
             act("SELL", 1),
@@ -472,20 +485,20 @@ mod tests {
             act("ROLL", 0),
             act("BUY", 13),
         ];
-        assert_eq!(judge(&s, m("SELL", 1), &plan, &[]), Verdict::Match);
-        assert_eq!(judge(&s, m("BUY", 33), &plan, &[]), Verdict::Match);
+        assert_eq!(judge(&s, m("SELL", 1), &plan, &[], &cat), Verdict::Match);
+        assert_eq!(judge(&s, m("BUY", 33), &plan, &[], &cat), Verdict::Match);
         // The other copy of the same card.
-        assert_eq!(judge(&s, m("BUY", 53), &plan, &[]), Verdict::Match);
-        assert_eq!(judge(&s, m("ROLL", 0), &plan, &[]), Verdict::Other);
-        assert_eq!(judge(&s, m("BUY", 13), &plan, &[]), Verdict::Other);
+        assert_eq!(judge(&s, m("BUY", 53), &plan, &[], &cat), Verdict::Match);
+        assert_eq!(judge(&s, m("ROLL", 0), &plan, &[], &cat), Verdict::Other);
+        assert_eq!(judge(&s, m("BUY", 13), &plan, &[], &cat), Verdict::Other);
     }
     #[test]
     fn close_calls_accept_the_runner_up() {
-        let s = state(3);
+        let (s, cat) = (state(3), Catalog::default());
         let mut plan = [act("BUY", 13)];
         let others = [act("LEVEL", 0)];
         let level = Move::new("LEVEL", 0).unwrap();
-        assert_eq!(judge(&s, level, &plan, &others), Verdict::Other);
+        assert_eq!(judge(&s, level, &plan, &others, &cat), Verdict::Other);
         plan[0].comparison.confidence = "Close call".into();
         plan[0].comparison.choices = vec![
             crate::decision::OptionScore {
@@ -498,9 +511,23 @@ mod tests {
                 ..Default::default()
             },
         ];
-        assert_eq!(judge(&s, level, &plan, &others), Verdict::Close);
+        assert_eq!(judge(&s, level, &plan, &others, &cat), Verdict::Close);
         assert_eq!(behind(&s, level, &plan), Some(0.5));
         assert_eq!(behind(&s, Move::new("ROLL", 0).unwrap(), &plan), None);
+    }
+    #[test]
+    fn an_upgrade_at_a_normal_time_is_no_miss() {
+        let (mut s, mut cat) = (state(4), Catalog::default());
+        s.health = 30;
+        let plan = [act("BUY", 13)];
+        let m = |k| Move::new(k, 0).unwrap();
+        assert_eq!(judge(&s, m("LEVEL"), &plan, &[], &cat), Verdict::Other);
+        cat.tiers.insert(4, f64::from(s.tavern_tier) + 0.48);
+        assert_eq!(judge(&s, m("LEVEL"), &plan, &[], &cat), Verdict::Normal);
+        assert!(Verdict::Normal.good());
+        assert_eq!(judge(&s, m("ROLL"), &plan, &[], &cat), Verdict::Other);
+        s.tavern_tier += 1;
+        assert_eq!(judge(&s, m("LEVEL"), &plan, &[], &cat), Verdict::Other);
     }
     #[test]
     fn rounds_start_with_costly_moments_and_never_repeat_a_turn() {

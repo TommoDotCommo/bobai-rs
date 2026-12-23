@@ -123,7 +123,7 @@ fn turns(ui: &mut Panel, value: &mut Option<(i32, i32)>) {
         let on = value.is_some_and(|(a, b)| (a..=b).contains(&turn));
         let (fill, ink) = match (on, over == Some(turn)) {
             (true, _) => (HONEY, INK),
-            (_, true) => (Color::from_rgb(64, 57, 90), CREAM),
+            (_, true) => (Color::from_rgb(78, 56, 88), CREAM),
             _ => (LIFT, MUTED),
         };
         p.rect_filled(at, 6., fill);
@@ -283,26 +283,31 @@ impl Desk {
         let mut changed = false;
         let mut edit = None;
         for (i, note) in self.pad.book.notes.iter_mut().enumerate() {
-            let width = ui.available_width();
-            let color = if note.off { MUTED } else { CREAM };
+            let width = ui.available_width().min(820.);
+            let pen = if note.off {
+                PEN.gamma_multiply(0.6)
+            } else {
+                PEN
+            };
             let p = ui.painter();
-            let text = p.layout(
-                note.text.clone(),
-                FontId::proportional(17.),
-                color,
-                width - 90.,
-            );
+            let text = p.layout(note.text.clone(), display(18.5), pen, width - 110.);
             let when = format!("Shows {}", note.moment());
-            let when = p.layout(when, FontId::proportional(14.), MUTED, width - 90.);
+            let when = p.layout(when, FontId::proportional(14.5), pen, width - 110.);
             let height = text.size().y + when.size().y + 26.;
             let (r, res) = ui.allocate_exact_size(vec2(width, height), Sense::click());
             let p = ui.painter();
-            p.rect_filled(r, 10., if res.hovered() { LIFT } else { SURFACE });
-            let mark = egui::Rect::from_min_size(r.min + vec2(0., 12.), vec2(4., height - 24.));
-            p.rect_filled(mark, 2., if note.off { EDGE_LINE } else { HONEY });
-            let below = text.size().y + 3.;
-            p.galley(r.min + vec2(18., 11.), text, color);
-            p.galley(r.min + vec2(18., 11. + below), when, MUTED);
+            let sheet = if note.off {
+                PAPER.lerp_to_gamma(INK, 0.45)
+            } else if res.hovered() {
+                PAPER.lerp_to_gamma(Color::WHITE, 0.4)
+            } else {
+                PAPER
+            };
+            p.rect_filled(r.translate(vec2(0., 3.)), 4., Color::from_black_alpha(110));
+            p.rect_filled(r, 4., sheet);
+            let below = text.size().y + 1.;
+            p.galley(r.min + vec2(20., 11.), text, pen);
+            p.galley(r.min + vec2(20., 11. + below), when, pen);
             // The switch sits on the row and takes its own clicks.
             let track =
                 egui::Rect::from_center_size(pos2(r.right() - 32., r.center().y), vec2(36., 20.));
@@ -316,12 +321,12 @@ impl Desk {
             }
             let how = ui.ctx().animate_bool(switch.id, !note.off);
             let p = ui.painter();
-            let back = Color::from_rgb(74, 66, 98).lerp_to_gamma(AQUA, how);
+            let back = Color::from_rgb(156, 126, 96).lerp_to_gamma(PEN, how);
             p.rect_filled(track, 10., back);
             p.circle_filled(
                 pos2(track.left() + 10. + 16. * how, track.center().y),
                 7.,
-                MUTED.lerp_to_gamma(INK, how),
+                PAPER,
             );
             if res
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -330,7 +335,7 @@ impl Desk {
             {
                 edit = Some(i);
             }
-            ui.add_space(2.);
+            ui.add_space(5.);
         }
         if let Some(i) = edit {
             self.pad.draft = Some(Draft {
@@ -349,11 +354,9 @@ impl Desk {
         let known = |text: &str| self.pad.book.notes.iter().any(|n| n.text == text);
         let mut all = vec![];
         if let Some(lesson) = bobai::insights::lesson(&self.records)
-            // Turns read better in full on their own.
-            && let title = lesson.title.replace("before T", "before turns ")
-            && !known(&title)
+            && !known(&lesson.title)
         {
-            let mut note = Note::new(&title);
+            let mut note = Note::new(&lesson.title);
             // A turn early, while there is still something to do about it.
             let turn = lesson
                 .step
@@ -375,17 +378,41 @@ impl Desk {
         ui.add_space(10.);
         heading(ui, "Ideas");
         let mut add = None;
-        for (from, note) in all {
-            ui.horizontal(|ui| {
-                if ui.button("Add").clicked() {
+        let gap = 14.;
+        let cols = ((ui.available_width() + gap) / 300.).floor().clamp(1., 4.);
+        let w = (ui.available_width() - gap * (cols - 1.)) / cols;
+        for (line, sheets) in all.chunks(cols as usize).enumerate() {
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 156.), Sense::hover());
+            for (i, (from, note)) in sheets.iter().enumerate() {
+                let r = egui::Rect::from_min_size(
+                    row.min + vec2(i as f32 * (w + gap), 0.),
+                    vec2(w, row.height() - 8.),
+                );
+                let res = ui
+                    .interact(r, ui.id().with(("idea", line, i)), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let hot = res.hovered();
+                let r = r.translate(vec2(0., if hot { -2. } else { 0. }));
+                let p = ui.painter();
+                p.rect_filled(r.translate(vec2(0., 4.)), 4., Color::from_black_alpha(110));
+                let sheet = PAPER.lerp_to_gamma(INK, if hot { 0. } else { 0.14 });
+                p.rect_filled(r, 4., sheet);
+                let text = p.layout(note.text.clone(), display(18.), PEN, w - 36.);
+                p.galley(r.min + vec2(18., 14.), text, PEN);
+                let about = format!("{from}. Shows {}.", note.moment());
+                let about = p.layout(about, FontId::proportional(13.5), PEN, w - 100.);
+                let at = pos2(r.left() + 18., r.bottom() - 14. - about.size().y);
+                p.galley(at, about, PEN);
+                // A plus in ink, like something written in the margin.
+                let c = r.max - vec2(30., 28.);
+                p.circle_filled(c, 14., PEN);
+                for d in [vec2(5.5, 0.), vec2(0., 5.5)] {
+                    p.line_segment([c - d, c + d], egui::Stroke::new(2.2_f32, PAPER));
+                }
+                if res.on_hover_text("Add this note").clicked() {
                     add = Some(note.clone());
                 }
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.;
-                    ui.label(Text::new(&note.text).color(CREAM));
-                    ui.small(format!("{from} · shows {}", note.moment()));
-                });
-            });
+            }
         }
         if let Some(note) = add {
             self.pad.write(note);

@@ -17,7 +17,11 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     ptr::{null, null_mut},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -41,6 +45,8 @@ unsafe fn app_icon(size: i32) -> HICON {
         LR_SHARED,
     )
 }
+/// Grenze, the typeface of every title.
+static TITLE_FONT: &[u8] = include_bytes!("../assets/fonts/title.ttf");
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
@@ -56,24 +62,28 @@ mod hud;
 mod marker;
 #[path = "meta.rs"]
 mod meta;
+#[path = "pieces.rs"]
+mod pieces;
 #[path = "runs.rs"]
 mod runs;
 #[path = "scout.rs"]
 mod scout;
 #[path = "stage.rs"]
 mod stage;
+use bobai::second::Second;
 use hud::*;
 // Colours are 0xBBGGRR and match the Control Centre.
 /// Keep a picture's own transparency instead of blending it.
 const CLEAR: u32 = u32::MAX;
-const BG: u32 = 0x1e1113;
-const BAR: u32 = 0x2e1b1f;
-const LIGHT: u32 = 0xfcf2f6;
-const DIM: u32 = 0xcfb0b8;
-const GOLD: u32 = 0x6dc9ff;
-const MINT: u32 = 0xbee164;
-const RED: u32 = 0x9585ff;
-const EDGE: u32 = 0x493036;
+const BG: u32 = 0x210e15;
+/// Titles, in the colour of candlelight.
+const IVORY: u32 = 0xd6ecf9;
+const LIGHT: u32 = 0xeeebf3;
+const DIM: u32 = 0xc6acbe;
+const GOLD: u32 = 0x60bef3;
+const MINT: u32 = 0xbce270;
+const RED: u32 = 0x8c89ff;
+const EDGE: u32 = 0x58384c;
 /// Width of the advisor panel in design units.
 const ADVISOR_WIDTH: i32 = 378;
 /// Leaves room for the resource strip above it and the countdown below it.
@@ -320,6 +330,8 @@ struct Images {
     folder: PathBuf,
     files: HashMap<String, (String, String)>,
     cache: HashMap<(String, i32, i32, u32), Option<RgbaImage>>,
+    /// The painted part of cards and heroes, for portraits.
+    faces: HashMap<String, RgbaImage>,
     queue: mpsc::SyncSender<String>,
     ready: mpsc::Receiver<(String, bool)>,
     pending: std::collections::HashSet<String>,
@@ -427,6 +439,7 @@ impl Images {
             folder,
             files,
             cache: HashMap::new(),
+            faces: HashMap::new(),
             queue,
             ready,
             pending: Default::default(),
@@ -456,6 +469,23 @@ impl Images {
             self.cache.retain(|(key, _, _, _), _| !loaded.contains(key));
         }
         loaded
+    }
+    /// Whether there is a picture to wait for.
+    fn knows(&self, key: &str) -> bool {
+        self.files.contains_key(key)
+    }
+    /// Kept apart from whole cards, which take ten times the memory.
+    fn face(&mut self, key: &str) -> Option<&RgbaImage> {
+        if !self.faces.contains_key(key) {
+            let art = guides::crop(self, key)?;
+            let size = (px(design(256)), px(design(388)));
+            self.cache.remove(&(key.into(), size.0, size.1, CLEAR));
+            if self.faces.len() > 400 {
+                self.faces.clear();
+            }
+            self.faces.insert(key.into(), art);
+        }
+        self.faces.get(key)
     }
     fn read(&mut self, key: &str, size: i32, height: i32) -> Option<&RgbaImage> {
         self.read_on(key, size, height, BG)
@@ -535,20 +565,43 @@ impl Window {
         ShowWindow(self.0, SW_HIDE);
         stage::remove(self.0);
     }
-    /// Soft outer corners. Headers join the panel below them.
+    /// Soft corners and a thin brass edge. Headers join the panel below them.
     unsafe fn shape(&self, s: &Surface, w: usize, h: usize, design_h: i32) {
         let bottom = matches!(self.1, "Advice" | "Panel");
-        let top = self.1 == "BobAI Rust" || self.1 == "BobAI Tracker" && design_h > NAV;
-        let r = 13. * unit() as f32;
+        let top = self.1 == "BobAI Rust" || self.1 == "BobAI Tracker" && design_h == TRACK_HEAD;
+        let k = unit() as f32;
+        let r = 12. * k;
+        let line = 1.2 * k.max(0.85);
         let pixels = s.pixels();
+        // A joined side lies far outside, so it has neither corners nor an edge.
+        let above = if bottom { 3. * r } else { 0. };
+        let half = (
+            w as f32 / 2.,
+            (h as f32 + above + if top { 3. * r } else { 0. }) / 2.,
+        );
         for y in 0..h {
-            let joined = bottom && (y as f32) < r || top && (y + 1) as f32 > h as f32 - r;
+            let dy = y as f32 + 0.5 + above - half.1;
             for (x, p) in pixels[y * s.stride..][..w].iter_mut().enumerate() {
-                let a = if joined {
-                    1.
-                } else {
-                    cover(x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32, r)
-                };
+                let dx = x as f32 + 0.5 - half.0;
+                let (qx, qy) = (dx.abs() - half.0 + r, dy.abs() - half.1 + r);
+                let out = qx.max(0.).hypot(qy.max(0.)) + qx.max(qy).min(0.) - r;
+                let a = (0.5 - out).clamp(0., 1.);
+                let brass = (out + line + 0.5).clamp(0., 1.);
+                if brass > 0. {
+                    // Lit from above, like everything on the table.
+                    let up = if qy > qx.max(0.) - r && dy < 0. {
+                        (qy / r).clamp(0., 1.)
+                    } else {
+                        0.
+                    };
+                    let old = p.to_le_bytes();
+                    let tone = |low: f32, high: f32| low + (high - low) * up;
+                    let new = [tone(54., 92.), tone(98., 156.), tone(140., 214.)];
+                    *p = u32::from_le_bytes(std::array::from_fn(|i| match new.get(i) {
+                        Some(new) => (old[i] as f32 * (1. - brass) + new * brass) as u8,
+                        None => 0,
+                    }));
+                }
                 *p = if a == 1. {
                     *p | 0xff000000
                 } else {
@@ -660,6 +713,8 @@ struct Settings {
     counters: bool,
     /// The board beside the average one of the turn.
     pace: bool,
+    /// Play the position forward and say so when another move looks stronger.
+    second: bool,
     images: bool,
     previews: bool,
     show: bool,
@@ -706,6 +761,7 @@ impl Default for Settings {
             enabled: true,
             counters: true,
             pace: true,
+            second: false,
             images: true,
             previews: true,
             show: true,
@@ -888,7 +944,7 @@ impl Scroll {
             3,
             thumb,
             1,
-            0x8a6a74,
+            0x3a6896,
         );
         window.show(&crop, pos[0], pos[1], visible);
     }
@@ -954,6 +1010,7 @@ struct Ui {
 }
 impl Ui {
     unsafe fn new(settings: Settings, images: Images) -> Self {
+        pieces::load_font();
         Self {
             browser: Default::default(),
             pin: None,
@@ -1098,23 +1155,10 @@ impl Ui {
         let mut y = y;
         let counters = s.counters && !v.counters.is_empty();
         if counters {
-            let n = v.counters.len();
-            let rows = if n <= 6 { 1 } else { 2 };
-            let stride = if n <= 4 || n > 6 { 32 } else { 48 };
-            let h = rows * stride + 4;
-            let bar = Surface::new(378, h);
-            let per = n.div_ceil(rows as usize);
-            for (i, (label, val)) in v.counters.iter().enumerate() {
-                let row = i / per;
-                let w = 370 / (n - row * per).min(per) as i32;
-                bar.resource(
-                    4 + (i % per) as i32 * w,
-                    2 + row as i32 * stride,
-                    w,
-                    label,
-                    val,
-                );
-            }
+            let h = STRIP;
+            let bar = Surface::new(ADVISOR_WIDTH, h);
+            bar.lamp(h);
+            bar.strip(&v.counters);
             let top = if y - r.top >= h + 6 {
                 y - h - 6
             } else {
@@ -1152,12 +1196,19 @@ impl Ui {
         } else if quiet {
             a.quiet(top, s.assist)
         } else if next_fight {
-            a.next_fight(top, v, s.images.then_some(&mut self.images))
+            a.next_fight(top, v, s.images.then_some(&mut self.images)) + 2
         } else {
             a.advice(v, s, &mut self.images, top, &mut steps)
         };
+        let end_of_plan = py;
+        // Agreeing that the turn is over needs no line of its own.
+        let news = |x: &&Second| !next_fight || matches!(x, Second::Other { .. });
+        if let Some(second) = (v.second.as_ref()).filter(|x| story.is_none() && !quiet && news(x)) {
+            let images = s.images.then_some(&mut self.images);
+            py = a.second(py, second, s.compact, images);
+        }
         if s.images && story.is_none() && !quiet && !next_fight {
-            let end = steps.first().map_or(py, |v| v.0);
+            let end = steps.first().map_or(end_of_plan, |v| v.0);
             steps.insert(0, (top, end, 0));
             for (start, end, index) in steps {
                 let key = if index == 0 {
@@ -1219,41 +1270,54 @@ impl Ui {
                 py += a.text(16, py + 4, 346, 17, DIM, false, &v.advice.detail) + 6;
             }
             if s.focus || quiet {
-                for (label, msg) in &v.notes {
-                    match label.as_str() {
-                        "Hold" => py = a.insight(py, label, msg, RED),
-                        "Locked" => py = a.insight(py, label, msg, GOLD),
-                        _ => {}
-                    }
-                }
+                let danger = |k: &str| matches!(k, "RISK" | "CLEAVE");
                 // The build panel underneath already shows the plan.
                 let planned = self.pin_guide.is_some() || self.guide.is_some();
-                if let Some((label, msg)) = v
-                    .focus_hint()
-                    .filter(|(k, _)| k != "PLAN" || !planned)
-                    .filter(|(k, _)| !quiet || matches!(k.as_str(), "RISK" | "CLEAVE"))
-                    // The arrow on the table says it better.
-                    .filter(|(k, _)| k != "ORDER" || !s.guides || v.cues.is_empty())
-                {
-                    py += 3;
-                    let color = if matches!(label.as_str(), "RISK" | "CLEAVE") {
-                        RED
-                    } else {
-                        HUD_LILAC
+                let hint = if next_fight {
+                    // Everything about buying and playing is over by now.
+                    let find = |label| v.notes.iter().find(|(k, _)| k == label);
+                    ["RISK", "CLEAVE", "ORDER"].into_iter().find_map(find)
+                } else {
+                    v.focus_hint()
+                }
+                .filter(|(k, _)| k != "PLAN" || !planned)
+                .filter(|(k, _)| !quiet || danger(k))
+                // The arrow on the table says it better.
+                .filter(|(k, _)| k != "ORDER" || !s.guides || v.cues.is_empty());
+                let held = |k: &str| !next_fight && matches!(k, "Hold" | "Locked");
+                let hints: Vec<_> = (v.notes.iter().filter(|(k, _)| held(k)))
+                    .chain(hint)
+                    .collect();
+                let mut first = true;
+                for (label, msg) in hints {
+                    let tone = match label.as_str() {
+                        "Hold" | "RISK" | "CLEAVE" => RED,
+                        "Locked" => GOLD,
+                        _ => HUD_LILAC,
                     };
-                    py = a.insight(py, label, msg, color);
+                    // General advice is not worth covering the clock for.
+                    let h = a.insight_height(label, msg) + 6;
+                    if tone == HUD_LILAC && above(py) && !above(py + h) {
+                        continue;
+                    }
+                    if first {
+                        a.rule(py + 2);
+                        py += 7;
+                        first = false;
+                    }
+                    py = a.insight(py, label, msg, tone);
                 }
             } else {
                 if !v.strength.is_empty() {
-                    py += a.text(14, py, 350, 16, LIGHT, true, &v.strength) + 6;
+                    py += a.text(16, py, 346, 16, LIGHT, true, &v.strength) + 6;
                     if let Some(pct) = v.share {
-                        let w = 350 * pct / 100;
-                        a.fill(14, py, 350, 5, GOLD);
-                        if w > 0 {
-                            a.fill(14, py, w, 5, MINT);
+                        let w = 346 * pct / 100;
+                        a.round(16, py, 346, 6, 3, GOLD);
+                        if w >= 6 {
+                            a.round(16, py, w, 6, 3, MINT);
                         }
                         py += 9;
-                        a.line(14, py, 180, 14, MINT, &format!("Your stats  {pct}%"));
+                        a.line(16, py, 180, 14, MINT, &format!("Your stats  {pct}%"));
                         a.line(
                             200,
                             py,
@@ -1296,9 +1360,9 @@ impl Ui {
                 let note = if next_fight { "" } else { &v.matchup };
                 py = a.odds(py + 3, note, odds);
             }
-            // Nice to know, but not worth covering the clock for.
+            // Nice to know, but not worth covering the clock for before the turn is over.
             if let Some(pace) = v.pace.as_ref().filter(|_| s.pace && !quiet)
-                && (!above(py) || above(py + hud::PACE))
+                && (next_fight || !above(py) || above(py + PACE))
             {
                 py = a.pace(py + 6, pace, v.ready());
             }
@@ -1433,7 +1497,11 @@ impl Ui {
                     }
                     for (row_index, item) in page.rows.iter().enumerate() {
                         let top = yy;
-                        if let Some(end) = panel.special_row(yy, &item.display) {
+                        if let Some(end) = panel.special_row(
+                            yy,
+                            &item.display,
+                            (&item.art, s.images.then_some(&mut self.images)),
+                        ) {
                             yy = end;
                         } else if let Some((n, _)) = item.progress {
                             panel.text(
@@ -1450,7 +1518,7 @@ impl Ui {
                                 },
                             );
                             yy += 28;
-                            yy += panel.text(16, yy, 320, 21, LIGHT, true, &item.name) + 4;
+                            yy += panel.title_block(16, yy, 320, 22, IVORY, &item.name) + 4;
                             let (reason, tactic) =
                                 item.detail.split_once('\n').unwrap_or((&item.detail, ""));
                             yy += panel.text(16, yy, 320, 16, LIGHT, true, reason) + 6;
@@ -1473,14 +1541,22 @@ impl Ui {
                             };
                             let live =
                                 !locations.is_empty() || item.target.as_ref().is_some_and(|v| v.3);
-                            let art_h = if self.tab == 2 { 76 } else { 58 };
+                            // The gallery shows whole cards, everything else faces.
+                            let whole = self.tab == 2;
+                            let art_h = if whole { 76 } else { 46 };
+                            let ground = if live { TEAL } else { BG };
                             let art = s.images
                                 && !item.art.is_empty()
-                                && self
-                                    .images
-                                    .read_on(&item.art, 50, art_h, if live { TEAL } else { TILE })
-                                    .is_some();
-                            let left = if art { 66 } else { 16 };
+                                && if whole {
+                                    self.images.read_on(&item.art, 50, art_h, ground).is_some()
+                                } else {
+                                    self.images.face(&item.art).is_some()
+                                };
+                            let left = match (art, whole) {
+                                (true, true) => 72,
+                                (true, false) => 62,
+                                _ => 16,
+                            };
                             let width = TRACKER_WIDTH - left - 16;
                             let (title, stat) = if self.tab == 2 {
                                 item.name.rsplit_once(" · ").unwrap_or((&item.name, ""))
@@ -1492,9 +1568,9 @@ impl Ui {
                                 .text(370, 0, title_w, 17, LIGHT, true, title)
                                 .max(if stat.is_empty() { 0 } else { 25 });
                             let detail = if let Some((tier, key, loc, _)) = &item.target {
-                                let role = if *key { "★ Key card" } else { "Support" };
+                                let role = if *key { "Key card" } else { "Support" };
                                 let mut text = if *tier > 0 {
-                                    format!("T{tier} · {role}")
+                                    format!("Tier {tier} · {role}")
                                 } else {
                                     role.into()
                                 };
@@ -1521,15 +1597,23 @@ impl Ui {
                                 (title_h + detail_h + 10).max(if art { art_h + 4 } else { 32 });
                             yy += 4;
                             panel.row_tile(yy, height, live);
-                            if art {
+                            if art && whole {
                                 panel.art(
                                     &mut self.images,
                                     &item.art,
-                                    12,
+                                    15,
                                     yy + (height - art_h) / 2,
                                     50,
                                     art_h,
                                 );
+                            } else if art {
+                                let metal = match &item.target {
+                                    Some((_, true, _, _)) => pieces::Metal::Gold,
+                                    Some(_) => pieces::Metal::Sky,
+                                    None => pieces::Metal::Iron,
+                                };
+                                let at = (36., yy as f32 + height as f32 / 2.);
+                                panel.medal(&mut self.images, &item.art, at, 17.5, metal, None);
                             }
                             let text_y = yy + (height - title_h - detail_h) / 2;
                             panel.text(
@@ -1909,22 +1993,21 @@ impl Ui {
                 let mut bottom = h;
                 for (i, p) in group.iter().enumerate() {
                     let d = p.card;
-                    let x = cell * i as i32 + 8;
-                    let width = cell - 16;
+                    let x = cell * i as i32 + 12;
+                    let width = cell - 24;
                     let color = if p.label.starts_with("Golden") {
                         GOLD
                     } else {
                         MINT
                     };
-                    canvas.fill(x, h, width, 3, color);
-                    let mut y = h + 7;
-                    y += canvas.text(x, y, width, 14, color, true, p.label) + 3;
-                    y += canvas.text(x, y, width, 17, LIGHT, true, &d.name) + 3;
+                    let mut y = h + 9;
+                    y += canvas.text(x, y, width, 14, color, true, p.label) + 2;
+                    y += canvas.title_block(x, y, width, 20, IVORY, &d.name) + 4;
                     // Reserve the actual wrapped text height before fitting a full card.
                     let stats = p.stats();
                     let notes = canvas.text(w + 1, 0, width, 14, color, true, &stats)
                         + canvas.text(w + 1, 0, width, 15, LIGHT, false, &d.text);
-                    let ih = (max_h / rows - (y - h) - notes - 17).clamp(0, 310);
+                    let ih = (max_h / rows - (y - h) - notes - 19).clamp(0, 310);
                     if ih > 60
                         && let Some(im) = self.images.read(&d.card_id, width, ih)
                     {
@@ -1933,7 +2016,7 @@ impl Ui {
                         y += actual + 4;
                     }
                     y += canvas.text(x, y, width, 14, color, true, &stats) + 4;
-                    y += canvas.text(x, y, width, 15, LIGHT, false, &d.text) + 9;
+                    y += canvas.text(x, y, width, 15, LIGHT, false, &d.text) + 11;
                     bottom = bottom.max(y);
                 }
                 h = bottom;
@@ -1989,6 +2072,7 @@ impl Ui {
             ("Tracker", &mut s.enabled),
             ("Turn and resources", &mut s.counters),
             ("Average board of the turn", &mut s.pace),
+            ("Second opinion", &mut s.second),
             ("Artwork", &mut s.images),
             ("Card previews", &mut s.previews),
             ("Card badges", &mut s.show),
@@ -2214,6 +2298,8 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
         let mut supervisor_check = Instant::now();
         let (tx, rx) = mpsc::channel();
         let (send, commands) = mpsc::channel::<Option<usize>>();
+        let wanted = Arc::new(AtomicBool::new(ui.settings.second));
+        let second = wanted.clone();
         let worker = cat.clone();
         let cache = root.to_owned();
         let main_thread = GetCurrentThreadId();
@@ -2235,7 +2321,15 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             let mut read = Instant::now();
             let mut pace = bobai::log::Pace::default();
             let mut fighting = false;
+            let mut thinker: Option<bobai::second::Thinker> = None;
             loop {
+                if second.load(Ordering::Relaxed) != thinker.is_some() {
+                    thinker = thinker
+                        .is_none()
+                        .then(|| bobai::second::Thinker::new(worker.clone(), || {}));
+                    force = true;
+                }
+                force |= thinker.as_mut().is_some_and(|t| t.poll());
                 let partner = link.poll(&worker);
                 if partner.as_ref().map(|l| l.version)
                     != tail.parser.linked.as_ref().map(|l| l.version)
@@ -2341,6 +2435,15 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                                 .then(|| playing(&s, &cache, &worker))
                                 .flatten();
                             v.reminders = recall.now(&book.notes, &s, build.as_deref());
+                        }
+                        if let Some(thinker) = &mut thinker {
+                            v.second = match &v.build_state {
+                                Some(s) if !tail.idle => thinker.ask(s, &v.ally, &v.plan),
+                                _ => {
+                                    thinker.rest();
+                                    None
+                                }
+                            };
                         }
                         if v.context.is_empty() {
                             v.story = story.clone();
@@ -2693,6 +2796,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                     dirty = true;
                     old_rect = r
                 }
+                wanted.store(ui.settings.second, Ordering::Relaxed);
                 let now = guides::now();
                 let speaks = ui.settings.assist.speaks(&v.clock, now);
                 if speaks != ui.speaks {
@@ -2792,6 +2896,21 @@ unsafe fn scenes(ui: &mut Ui, cat: &Catalog, v: &View, rect: &RECT, folder: &Pat
     };
     shoot("move", v, &s, true, None);
     shoot("quiet", v, &s, false, None);
+    let mut ahead = v.clone();
+    ahead.second = Some(Second::Same);
+    shoot("second agrees", &ahead, &s, true, None);
+    if let Some(c) = s.shop.last() {
+        let action = Action {
+            text: format!("Buy {}", c.name),
+            ..step("BUY", c.entity_id, 0)
+        };
+        ahead.second = Some(Second::Other {
+            action: Box::new(action),
+            art: c.card_id.clone(),
+            gain: Some(14),
+        });
+        shoot("second", &ahead, &s, true, None);
+    }
     let mut noted = v.clone();
     noted.reminders = vec!["Upgrade before looking for a pair".into()];
     shoot("note", &noted, &s, false, None);
@@ -2805,30 +2924,29 @@ unsafe fn scenes(ui: &mut Ui, cat: &Catalog, v: &View, rect: &RECT, folder: &Pat
     late.advice.name = "End turn".into();
     late.odds = Some([58, 6, 36]);
     late.matchup = "Estimate from the last boards you saw".into();
+    let shop = s.shop.iter().filter(|c| c.minion()).cloned();
+    let boards = [s.board.iter().take(6).cloned().collect(), shop.collect()];
     late.rivals = heroes
         .iter()
+        .zip(boards)
         .enumerate()
-        .map(|(i, id)| bobai::view::Rival {
-            partner: i == 1,
-            hero: cat
-                .cards
-                .values()
-                .find(|d| d.card_id == *id)
-                .map_or_else(|| "Rival".into(), |d| d.name.clone()),
-            card_id: (*id).into(),
-            tier: 5 - i as i32,
-            hp: [24, 9][i],
-            tribe: ["4 Mech", "3 Demon"][i].into(),
-            board: s
-                .board
-                .iter()
-                .chain(&s.shop)
-                .skip(i * 3)
-                .take(6 - i)
-                .cloned()
-                .collect(),
-            age: Some([1, 3][i]),
-            likely: Some([430, 12_600][i]),
+        .map(|(i, (id, board)): (usize, (_, Vec<_>))| {
+            let seen: i32 = board.iter().map(|c| c.attack + c.health).sum();
+            bobai::view::Rival {
+                partner: i == 1,
+                hero: cat
+                    .cards
+                    .values()
+                    .find(|d| d.card_id == *id)
+                    .map_or_else(|| "Rival".into(), |d| d.name.clone()),
+                card_id: (*id).into(),
+                tier: 5 - i as i32,
+                hp: [24, 9][i],
+                tribe: bobai::view::composition(&board),
+                board,
+                age: Some([1, 3][i]),
+                likely: Some(i64::from(seen) * [6, 9][i] / 5),
+            }
         })
         .collect();
     shoot("ready", &late, &s, true, None);
@@ -2870,8 +2988,41 @@ unsafe fn scenes(ui: &mut Ui, cat: &Catalog, v: &View, rect: &RECT, folder: &Pat
             vec![step("PLAY", id, board[0]), step("LEVEL", 0, 0)],
         ));
     }
-    for (name, plan) in plans {
+    plans.push((
+        "upgrade",
+        vec![
+            step("LEVEL", 0, 0),
+            step("ROLL", 0, 0),
+            step("FREEZE", 0, 0),
+        ],
+    ));
+    let cards: Vec<_> = s.board.iter().chain(&s.shop).chain(&s.hand).collect();
+    for (name, mut plan) in plans {
         let mut other = v.clone();
+        other.plan_art.clear();
+        for step in &mut plan {
+            let card = cards.iter().find(|c| c.entity_id == step.target_entity_id);
+            let on = card.map_or("", |c| &c.name);
+            step.text = match step.kind {
+                "LEVEL" => "Upgrade to Tier 5".into(),
+                "ROLL" => "Refresh".into(),
+                "FREEZE" => "Freeze the shop".into(),
+                "SELL" => format!("Sell {on}"),
+                "PLAY" => format!("Play {on}"),
+                _ => format!("Buy {on}"),
+            };
+            let art = card.map_or(String::new(), |c| c.card_id.clone());
+            other.plan_art.push(art);
+        }
+        other.advice.name = plan[0].text.clone();
+        other.advice.detail = match plan[0].kind {
+            "LEVEL" => "5g · You can still buy a minion",
+            "SELL" => "Board 1 · Makes room",
+            _ => "Hand 1",
+        }
+        .into();
+        other.advice.art = other.plan_art[0].clone();
+        other.plan = plan.clone();
         other.cues = cues::cues(&s, &plan, None);
         other.loose = loose_ends(&s, &plan);
         shoot(name, &other, &s, true, None);

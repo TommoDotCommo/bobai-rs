@@ -427,7 +427,10 @@ fn candidate(t: &Tape, earlier: &[(String, Tape)]) -> Option<Lesson> {
     if let Some(p) = score.focus.and_then(|i| score.phases.get(i)) {
         return Some(Lesson {
             kind: "phase",
-            title: format!("Get stronger before {}", p.label),
+            title: format!(
+                "Get stronger before {}",
+                p.label.to_lowercase().trim_end_matches(" and later")
+            ),
             detail: p.summary(),
             step: p.first_loss,
         });
@@ -450,7 +453,7 @@ pub fn lesson(records: &[(String, Tape)]) -> Option<Lesson> {
         .count();
     if out.kind != "phase" && repeats > 0 {
         out.detail += &format!(
-            " · Also in {repeats} of the {} games before it",
+            " This also came up in {repeats} of the {} games before it.",
             recent.len()
         );
     }

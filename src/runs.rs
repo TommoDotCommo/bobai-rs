@@ -1,4 +1,5 @@
 //! Narrow results dashboard. Match lists arrive newest first.
+use super::pieces::*;
 use super::*;
 
 fn result_color(place: i32, mode: &str) -> u32 {
@@ -30,6 +31,24 @@ fn short_date(date: &str) -> String {
     }
 }
 impl Surface {
+    /// A finishing place on a coin: gold for the win, green for a good game.
+    unsafe fn token(&self, (cx, cy): (f32, f32), r: f32, place: i32, mode: &str) {
+        let color = result_color(place, mode);
+        let (metal, fill) = match color {
+            GOLD => (Metal::Gold, 0x5c3c16),
+            MINT => (Metal::Iron, 0x1c4a40),
+            _ => (Metal::Iron, 0x2e2238),
+        };
+        self.soft((cx, cy), (r + 2., r + 2.), |ink, c, k| {
+            ink.disc(c, r * k, fill, 1.);
+            ink.band(c, (r * k, r * k), (r * 0.11).max(1.3) * k, metal.shades());
+        });
+        let size = (r * 1.25) as i32;
+        let x = (cx - r).round() as i32;
+        let w = (2. * r).round() as i32;
+        let text = place.to_string();
+        self.title(x, cy.round() as i32, w, size, color, &text, DT_CENTER);
+    }
     pub(super) unsafe fn run_row(&self, y: i32, item: &TrackerRow) -> Option<i32> {
         match item {
             TrackerRow::Results { mode, placements } => {
@@ -41,22 +60,11 @@ impl Surface {
                 let avg = placements.iter().sum::<i32>() as f64 / games as f64;
                 let wins = placements.iter().filter(|&&p| p == 1).count();
                 let top = placements.iter().filter(|&&p| p <= cut).count();
-                self.line(
-                    14,
-                    y + 6,
-                    154,
-                    17,
-                    LIGHT,
-                    if mode == "duos" { "Duos" } else { "Solo" },
-                );
-                self.center(
-                    221,
-                    y + 6,
-                    120,
-                    14,
-                    DIM,
-                    &format!("{games} {}", if games == 1 { "game" } else { "games" }),
-                );
+                let name = if mode == "duos" { "Duos" } else { "Solo" };
+                self.title(16, y + 15, 154, 21, IVORY, name, DT_LEFT);
+                let count = format!("{games} {}", if games == 1 { "game" } else { "games" });
+                let style = DT_RIGHT | DT_SINGLELINE;
+                self.draw_text(200, y + 6, 136, 14, DIM, true, &count, style);
                 for (i, (label, val, c)) in [
                     ("Average".to_string(), format!("{avg:.2}"), LIGHT),
                     (
@@ -73,30 +81,15 @@ impl Surface {
                     self.stat(x, y + 34, 108, label, val, *c);
                 }
                 let n = games.min(10);
-                self.line(13, y + 89, 220, 14, DIM, "Recent placements");
-                self.line(270, y + 89, 78, 14, DIM, "Latest ›");
-                let w = (336 / n as i32).min(50);
+                self.fill(16, y + 87, 320, 1, EDGE);
+                self.line(16, y + 93, 220, 14, DIM, "Recent games, latest last");
+                let w = (320 / n as i32).min(40);
                 for (i, &p) in placements.iter().take(n).rev().enumerate() {
-                    let x = 344 - w * (n - i) as i32;
-                    let c = result_color(p, mode);
-                    self.round(
-                        x,
-                        y + 111,
-                        w - 3,
-                        31,
-                        7,
-                        if i + 1 == n { c } else { tint(c) },
-                    );
-                    self.center(
-                        x,
-                        y + 115,
-                        w - 3,
-                        17,
-                        if i + 1 == n { BG } else { c },
-                        &p.to_string(),
-                    );
+                    let x = 16 + w * i as i32;
+                    let r = (w as f32 / 2. - 2.).min(16.);
+                    self.token((x as f32 + r, y as f32 + 131.), r, p, mode);
                 }
-                Some(y + 145)
+                Some(y + 152)
             }
             TrackerRow::BuildRecord {
                 name,
@@ -137,15 +130,14 @@ impl Surface {
                 date,
                 build,
             } => {
-                let c = result_color(*place, mode);
                 let title = self.text(400, 0, 207, 17, LIGHT, true, hero).max(21);
                 let h = title + 37;
                 self.row_tile(y, h, false);
-                self.round(15, y + 4, 44, 30, 8, tint(c));
-                self.center(10, y + 35, 54, 13, DIM, &mode.to_uppercase());
-                self.center(15, y + 6, 44, 20, c, &format!("#{place}"));
+                self.token((36., (y + h / 2) as f32), 18., *place, mode);
                 self.text(69, y + 6, 207, 17, LIGHT, true, hero);
-                self.pill(281, y + 7, 53, LIGHT, &format!("T{turn}"));
+                let turns = format!("{turn} turns");
+                let style = DT_RIGHT | DT_SINGLELINE;
+                self.draw_text(270, y + 8, 66, 14, DIM, true, &turns, style);
                 if date.is_empty() {
                     self.line(69, y + title + 6, 245, 14, DIM, "This session");
                 } else {
@@ -157,7 +149,17 @@ impl Surface {
                         HUD_SKY,
                         if build.is_empty() { "No build" } else { build },
                     );
-                    self.line(222, y + title + 7, 115, 14, DIM, &short_date(date));
+                    let style = DT_RIGHT | DT_SINGLELINE;
+                    self.draw_text(
+                        216,
+                        y + title + 7,
+                        120,
+                        14,
+                        DIM,
+                        true,
+                        &short_date(date),
+                        style,
+                    );
                 }
                 Some(y + h)
             }
@@ -166,16 +168,14 @@ impl Surface {
     }
     pub(super) unsafe fn run_choice(&self, y: i32, p: &Page, active: bool) {
         let c = if active { MINT } else { LIGHT };
-        self.round(8, y + 3, 336, 50, 10, if active { TEAL } else { TILE });
+        self.row_tile(y + 2, 52, active);
         self.line(20, y + 6, 239, 17, c, &p.title);
         let detail = match p.rows.first().map(|r| &r.display) {
             Some(TrackerRow::Match { date, .. }) => {
                 for (i, r) in p.rows.iter().take(5).enumerate() {
                     if let TrackerRow::Match { mode, place, .. } = &r.display {
-                        let x = 298 - i as i32 * 27;
-                        let color = result_color(*place, mode);
-                        self.round(x, y + 14, 24, 26, 6, tint(color));
-                        self.center(x, y + 16, 24, 15, color, &place.to_string());
+                        let x = 308. - i as f32 * 27.;
+                        self.token((x, y as f32 + 28.), 12., *place, mode);
                     }
                 }
                 short_date(date)

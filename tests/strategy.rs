@@ -50,6 +50,44 @@ fn team_role_requires_current_evidence() {
     }
 }
 #[test]
+fn an_upgrade_beats_a_plain_minion_only_when_behind_the_usual_pace() {
+    let mut s = recruit();
+    s.gold = 9;
+    s.tavern_upgrade_cost = Some(6);
+    s.shop = (10..13)
+        .map(|id| Card {
+            entity_id: id,
+            zone_position: id - 9,
+            name: format!("Shop {id}"),
+            card_type: "MINION".into(),
+            attack: 5,
+            health: 5,
+            cost: 3,
+            tier: 3,
+            ..Default::default()
+        })
+        .collect();
+    let mut cat = Catalog::default();
+    let levels = |s: &State, cat: &Catalog| {
+        let plan = bobai::planner::plan(s, cat, None);
+        assert!(!plan.is_empty(), "the table must be a real one");
+        plan.into_iter().find(|a| a.kind == "LEVEL")
+    };
+    // Without public data the advice stays as it was.
+    assert!(levels(&s, &cat).is_none());
+    cat.tiers.insert(7, 4.03);
+    let detail = levels(&s, &cat).unwrap().detail;
+    assert!(
+        detail.contains("usual pace on turn 7: Tier 4.0"),
+        "{detail}"
+    );
+    s.tavern_tier = 4;
+    assert!(levels(&s, &cat).is_none());
+    s.tavern_tier = 3;
+    s.health = 14;
+    assert!(levels(&s, &cat).is_none());
+}
+#[test]
 fn level_budget_counts_refund() {
     let mut s = recruit();
     assert!(budget(&s).unwrap().contains("now leaves 0g"));

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.48 · The tavern after dark
+
+### A new look
+
+- **One table everywhere.** Replays, drills, the practice table, the simulator and your live game now show the same wooden table. Minions stand on it as portraits in metal rings, with Tier, Attack and Health where Hearthstone puts them. Golden cards have a golden ring, Taunt a shield behind it and Divine Shield a pale gold bubble.
+- **Overlay.** The next move is a large portrait with a glow, and the steps after it have small ones. Turn, Tier, Health, Gold and hand are game pieces in one row. Reminders and lessons lie on paper. The panel is shorter, and general hints stay away when they would cover the game's countdown.
+- **Next fight.** Both opponents stand there with their boards, and a rival with 10 Health or less glows red. Hints about buying and playing are gone by then.
+- **Home** replaces Overview. It shows your last game, your next lesson and your recent games on one page.
+- **Search.** Ctrl+K lists cards with their pictures.
+- **Titles** have their own typeface, Grenze.
+
+### Advice
+
+- **Second opinion.** Off by default. Under the advice, BobAI can name another move when playing your position two turns ahead in the practice engine makes your board clearly stronger. It works in the overlay, on the Live game page and at the practice table, for Duos. Turn it on under Overlay. In a replay, open *Look two turns ahead* below any decision. In 160 simulated Duos games, following it finished 2.00 on average against the normal advice, where 2.50 is even.
+- **Upgrade advice.** BobAI used to stay on low Tavern Tiers far longer than people do. It now knows how fast players who finish well usually upgrade and recommends catching up when you fall behind. Below 16 Health it leaves this out.
+- **Drills.** An upgrade at a normal time no longer counts as a miss when BobAI would have waited.
+
 ## 0.47 · Odds before a Duos fight
 
 - **Next fight.** Your Duos odds now show before almost every fight. They used to be hidden, because you usually last saw the next team three turns ago. BobAI now estimates how much each board has grown since and lets every simulated fight draw its own size. In seven recorded games the forecast was much closer to the results than the old boards were.

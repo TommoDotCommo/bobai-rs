@@ -1,4 +1,5 @@
 //! The placement scales differ between Duos teams and Solo players.
+use super::pieces::*;
 use super::*;
 const SECTIONS: [(&str, &str); 3] = [
     ("Duos heroes", "Duos"),
@@ -46,20 +47,23 @@ pub(super) fn select(pages: &[Page], index: usize, x: i32) -> usize {
 }
 impl Surface {
     pub(super) unsafe fn meta_header(&self, pages: &[Page], page: &Page) {
-        self.center(0, NAV, 32, 26, DIM, "‹");
-        self.center(320, NAV, 32, 26, DIM, "›");
+        self.center(0, NAV - 1, 32, 26, DIM, "‹");
+        self.center(320, NAV - 1, 32, 26, DIM, "›");
         let list = sections(pages);
         let w = 288 / list.len().max(1) as i32;
         for (i, (title, short)) in list.iter().enumerate() {
             let x = 34 + i as i32 * w;
             let active = *title == page.title;
-            self.round(x, NAV + 4, w - 4, 30, 9, if active { RAISED } else { BG });
+            if active {
+                self.round(x, NAV + 4, w - 4, 30, 8, EDGE);
+                self.round(x + 1, NAV + 5, w - 6, 28, 7, RAISED);
+            }
             self.center(
                 x,
                 NAV + 8,
                 w - 4,
                 16,
-                if active { LIGHT } else { DIM },
+                if active { IVORY } else { DIM },
                 short,
             );
         }
@@ -79,7 +83,7 @@ impl Surface {
             .filter(|p| p.title == page.title)
             .map(|p| p.rows.len())
             .sum::<usize>();
-        self.line(14, 4, 212, 20, LIGHT, &page.title);
+        self.title(16, 18, 212, 22, IVORY, &page.title, DT_LEFT);
         let Some(TrackerRow::Ranking { rank, .. }) = page.rows.first().map(|r| &r.display) else {
             let h = self.text(
                 14,
@@ -109,11 +113,11 @@ impl Surface {
         } else {
             "Finish out of 8. Lower is better."
         };
-        let mut y = 40 + self.text(14, 40, 324, 16, LIGHT, true, explanation) + 2;
+        let mut y = 40 + self.text(16, 40, 320, 16, LIGHT, true, explanation) + 2;
         y += self.text(
-            14,
+            16,
             y,
-            324,
+            320,
             15,
             DIM,
             false,
@@ -144,11 +148,11 @@ impl Surface {
             let art = if let Some(img) = images.as_deref_mut()
                 && !row.art.is_empty()
             {
-                img.read_on(&row.art, 29, 42, TILE).is_some()
+                img.face(&row.art).is_some()
             } else {
                 false
             };
-            let left = if art { 76 } else { 46 };
+            let left = if art { 81 } else { 46 };
             let h = (self.text(400, 0, 206 - left, 16, LIGHT, true, &row.name) + 7).max(if art {
                 46
             } else if short {
@@ -156,13 +160,15 @@ impl Surface {
             } else {
                 37
             });
-            self.round(7, y, 338, h, 9, TILE);
+            self.fill(16, y + h + 1, 320, 1, EDGE);
             if art && let Some(img) = images.as_deref_mut() {
-                self.art(img, &row.art, 43, y + (h - 42) / 2, 29, 42);
+                let at = (57., y as f32 + h as f32 / 2.);
+                let metal = Metal::of(rank == 1 && total > 1);
+                self.medal(img, &row.art, at, 16., metal, None);
             }
             let mid = y + h / 2;
             if total > 1 {
-                self.center(8, mid - 11, 35, 16, color, &rank.to_string());
+                self.title(6, mid, 34, 19, color, &rank.to_string(), DT_CENTER);
             }
             let text_h = self.text(400, 0, 206 - left, 16, LIGHT, true, &row.name);
             self.text(
@@ -174,17 +180,9 @@ impl Surface {
                 true,
                 &row.name,
             );
-            self.pill(
-                210,
-                mid - 13,
-                60,
-                if avg < if duos { 2.5 } else { 4.5 } {
-                    MINT
-                } else {
-                    LIGHT
-                },
-                &format!("{avg:.2}"),
-            );
+            let good = avg < if duos { 2.5 } else { 4.5 };
+            let tone = if good { MINT } else { LIGHT };
+            self.title(210, mid, 60, 20, tone, &format!("{avg:.2}"), DT_CENTER);
             let count = if games >= 1000 {
                 format!("{},{:03}", games / 1000, games % 1000)
             } else {
@@ -202,13 +200,13 @@ impl Surface {
                     row.art.clone(),
                 ));
             }
-            y += h + 3;
+            y += h + 4;
         }
         if tribes {
             y += self.text(
-                14,
+                16,
                 y + 6,
-                324,
+                320,
                 16,
                 GOLD,
                 true,

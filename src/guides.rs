@@ -293,7 +293,7 @@ impl Guides {
         let mut wanted = vec![];
         for cue in cues {
             let ready = match &cue.mark {
-                Mark::Ghost(_, id) => crop(images, id).is_some(),
+                Mark::Ghost(_, id) => images.face(id).is_some(),
                 _ => true,
             };
             let place = (r.left, r.top, r.right, r.bottom, scene.settings.rows);
@@ -309,7 +309,7 @@ impl Guides {
                 continue;
             }
             let art = match &cue.mark {
-                Mark::Ghost(_, id) => crop(images, id),
+                Mark::Ghost(_, id) => images.face(id),
                 _ => None,
             };
             let mut pick = |_: &str| {
@@ -405,7 +405,7 @@ impl Guides {
         } else {
             // A bright edge toward the clock, where the eye already is.
             pill.fill(w - 5, 0, 5, H, GOLD);
-            let mut x = 10;
+            let mut x = 11;
             for (l, width) in v.loose.iter().zip(widths) {
                 pill.glyph(l.glyph, x, 9, 22, ink::RARE);
                 pill.line(x + 30, 7, width - 30, 18, LIGHT, &l.text);
@@ -500,27 +500,26 @@ unsafe fn bubble(a: &Answer) -> (Surface, i32, i32) {
     let w = a
         .facts
         .iter()
-        .map(|(_, text)| probe.width_of(text, 15) + 52)
-        .chain([probe.width_of(&a.title, 18) + 30])
+        .map(|(_, text)| probe.width_of(text, 15) + 60)
+        .chain([probe.title_width(&a.title, 21) + 36])
         .max()
         .unwrap_or(120)
         .clamp(120, 330);
-    let h = 38 + a.facts.len() as i32 * 25 + if a.facts.is_empty() { 0 } else { 5 };
+    let h = 42 + a.facts.len() as i32 * 25 + if a.facts.is_empty() { 0 } else { 5 };
     let s = Surface::new(w, h);
-    if a.tone.is_some() {
-        s.fill(0, 0, 4, h, hue(a.tone));
-    }
-    s.line(15, 6, w - 20, 18, hue(a.tone), &a.title);
+    s.lamp(42);
+    s.title(17, 22, w - 30, 21, hue(a.tone), &a.title, DT_LEFT);
     for (i, (glyph, text)) in a.facts.iter().enumerate() {
-        let y = 37 + i as i32 * 25;
-        s.glyph(*glyph, 15, y + 1, 19, 0xb8b0cf);
-        s.line(42, y, w - 46, 15, LIGHT, text);
+        let y = 41 + i as i32 * 25;
+        s.glyph(*glyph, 16, y + 1, 19, ASH);
+        s.line(44, y, w - 50, 15, LIGHT, text);
     }
     (s, w, h)
 }
 /// The painted part of a card, as straight RGBA.
 pub(super) fn crop(images: &mut Images, id: &str) -> Option<RgbaImage> {
-    let full = images.read_on(id, 256, 388, CLEAR)?;
+    // The size it has on disk, whatever the size of the game.
+    let full = images.read_on(id, design(256), design(388), CLEAR)?;
     let (w, h) = full.dimensions();
     let at = |v: u32, of: u32, base: u32| v * of / base;
     // A hero is a square painting without a frame.

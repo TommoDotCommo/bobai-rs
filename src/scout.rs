@@ -1,4 +1,5 @@
 //! Hover a standing without taking mouse input away from the game.
+use super::pieces::*;
 use super::*;
 impl Ui {
     pub(super) unsafe fn show_scout(
@@ -29,105 +30,87 @@ impl Ui {
             1 => "1 turn ago".into(),
             n => format!("{n} turns ago"),
         };
-        let title = canvas.text(w + 4, 0, w - 194, 21, LIGHT, true, &board.hero);
-        let head = title + 32;
-        canvas.fill(0, 0, w, head, BAR);
-        canvas.text(14, 3, w - 194, 21, LIGHT, true, &board.hero);
-        canvas.pill(
-            w - 174,
-            9,
-            160,
-            accent,
-            &format!("T{}  ·  {time}", board.turn),
-        );
-        canvas.line(
-            14,
-            title + 4,
-            w - 28,
-            15,
-            DIM,
-            &format!(
-                "Last seen   ·   Tier {}   ·   {}",
-                board.tier,
-                calm(tribe.split(" · ").next().unwrap_or("Mixed"))
-            ),
-        );
-        let top = head + 4;
-        let width = (cell - 14).min(74);
+        let head = 60;
+        canvas.lamp(head);
+        let half = w - 210;
+        let size = if canvas.title_width(&board.hero, 24) > half {
+            18
+        } else {
+            24
+        };
+        canvas.title(16, 22, half, size, IVORY, &board.hero, DT_LEFT);
+        let seen = format!("Turn {}, {}", board.turn, time.to_lowercase());
+        let style = DT_RIGHT | DT_SINGLELINE;
+        canvas.draw_text(w - 176, 12, 160, 15, accent, true, &seen, style);
+        canvas.piece(Piece::Tier, 27., 45., 9.5, &board.tier.to_string());
+        let kind = calm(tribe.split(" · ").next().unwrap_or("Mixed"));
+        canvas.line(44, 35, w - 60, 15, DIM, &kind);
+        let top = head + 6;
+        let r = ((cell - 16) as f32 / 2.).min(36.);
         let cards = &board.board[..count as usize];
         let stats = cards.iter().map(scout_keywords).collect::<Vec<_>>();
-        let measure =
-            |txt: &str, size, bold| canvas.text(w + 4, 0, cell - 14, size, LIGHT, bold, txt);
+        let measure = |txt: &str, size, bold| {
+            canvas.draw_text(
+                w + 4,
+                0,
+                cell - 8,
+                size,
+                LIGHT,
+                bold,
+                txt,
+                DT_CENTER | DT_WORDBREAK,
+            )
+        };
         let name_h = cards
             .iter()
-            .map(|c| measure(&c.name, 16, true))
+            .map(|c| measure(&c.name, 14, true))
             .max()
             .unwrap_or(0);
         let tags_h = stats
             .iter()
             .filter(|s| !s.is_empty())
-            .map(|s| measure(s, 14, false))
+            .map(|s| measure(s, 13, false))
             .max()
             .unwrap_or(0);
-        let art_h = (width * 3 / 2).min(max_h - top - name_h - tags_h - 112);
-        let mut art = false;
-        if self.settings.images && art_h >= 70 {
-            for c in cards {
-                art |= self
-                    .images
-                    .read_on(&c.card_id, width, art_h, TILE)
-                    .is_some();
-            }
-        }
-        let art_h = if art { art_h } else { 0 };
-        let tile_h = art_h + name_h + tags_h + 60;
+        let art = self.settings.images;
+        let art_h = if art { (r * 2.44) as i32 + 6 } else { 8 };
+        let tile_h = art_h + name_h + tags_h + 24;
         for (i, c) in cards.iter().enumerate() {
-            let x = 10 + cell * i as i32;
-            let center = |y, size, col, t: &str| canvas.center(x + 4, y, cell - 12, size, col, t);
-            canvas.round(x, top, cell - 5, tile_h, 10, TILE);
-            let color = if c.golden { GOLD } else { LIGHT };
-            center(top + 1, 13, HUD_LILAC, &format!("#{}", i + 1));
-            if art_h > 0
-                && !canvas.art(
+            let x = 8 + cell * i as i32;
+            let middle = x as f32 + cell as f32 / 2.;
+            if art {
+                let at = (middle, top as f32 + r * 1.22 + 1.);
+                canvas.medal(
                     &mut self.images,
                     &c.card_id,
-                    x + (cell - 5 - width) / 2,
-                    top + 17,
-                    width,
-                    art_h,
-                )
-            {
-                center(top + art_h / 2, 16, DIM, "No art");
+                    at,
+                    r,
+                    Metal::of(c.golden),
+                    None,
+                );
             }
-            let y = top + art_h + 18;
-            canvas.draw_text(
-                x + 5,
-                y,
-                cell - 14,
-                16,
-                color,
-                true,
-                &c.name,
-                DT_CENTER | DT_WORDBREAK,
+            let y = top + art_h;
+            let side = (cell as f32 / 4.).min(23.);
+            canvas.piece(
+                Piece::Attack,
+                middle - side,
+                y as f32 + 1.,
+                13.,
+                &brief(c.attack),
             );
+            canvas.piece(
+                Piece::Health,
+                middle + side,
+                y as f32 + 1.,
+                13.,
+                &brief(c.health),
+            );
+            let y = y + 18;
+            let color = if c.golden { GOLD } else { LIGHT };
+            let style = DT_CENTER | DT_WORDBREAK;
+            canvas.draw_text(x + 4, y, cell - 8, 14, color, true, &c.name, style);
             let y = y + name_h + 1;
-            canvas.pill(
-                x + 5,
-                y,
-                cell - 15,
-                HUD_SKY,
-                &format!("{} / {}", c.attack, c.health),
-            );
-            canvas.draw_text(
-                x + 5,
-                y + 26,
-                cell - 14,
-                14,
-                GOLD,
-                false,
-                &stats[i],
-                DT_CENTER | DT_WORDBREAK,
-            );
+            canvas.draw_text(x + 4, y, cell - 8, 13, DIM, false, &stats[i], style);
         }
         let y = top + tile_h + 5;
         canvas.line(
@@ -137,11 +120,11 @@ impl Ui {
             14,
             DIM,
             if board.unopposed {
-                "Reserve board   ·   Recorded attack / health"
+                "Reserve board, with the stats it was seen with"
             } else if old {
-                "Older snapshot   ·   Attack / health at first attack"
+                "An old look, with the stats before the first attack"
             } else {
-                "Left to right   ·   Attack / health at first attack"
+                "Stats before the first attack"
             },
         );
         let h = (y + 26).min(max_h);

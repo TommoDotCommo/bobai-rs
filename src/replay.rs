@@ -1,7 +1,7 @@
 //! The table as you saw it, shared by the replay and the live game.
 use super::*;
 use bobai::insights;
-use egui::{Align2, FontId, Key, Rect, Sense, Stroke, StrokeKind, pos2};
+use egui::{Align2, FontId, Key, Rect, Sense, Stroke, pos2};
 
 /// Who chose a card.
 #[derive(Clone, Copy, PartialEq)]
@@ -27,37 +27,8 @@ impl Mark {
         }
     }
 }
-fn keywords(c: &Card) -> String {
-    [
-        (c.taunt, "Taunt"),
-        (c.divine_shield, "Shield"),
-        (c.reborn, "Reborn"),
-        (c.venomous, "Venom"),
-        (c.poisonous, "Poison"),
-        (c.windfury, "Windfury"),
-        (c.frozen, "Frozen"),
-    ]
-    .into_iter()
-    .filter_map(|(on, name)| on.then_some(name))
-    .collect::<Vec<_>>()
-    .join(" · ")
-}
-/// One card: picture, name and the numbers that matter. Returns clicks.
-pub(super) fn tile(
-    ui: &mut Panel,
-    art: &mut Art,
-    c: &Card,
-    w: f32,
-    ring: Option<Color>,
-    label: Option<&str>,
-) -> egui::Response {
-    let (r, res) = ui.allocate_exact_size(tile_size(w), Sense::click());
-    face(ui, art, c, r, res.hovered(), ring, label);
-    inspect(&res, &c.card_id);
-    res
-}
 pub(super) fn tile_size(w: f32) -> egui::Vec2 {
-    vec2(w, (w * 0.66).round() + 41.)
+    vec2(w, w.round() + 21.)
 }
 /// The look of a tile anywhere on the page.
 pub(super) fn face(
@@ -69,84 +40,17 @@ pub(super) fn face(
     ring: Option<Color>,
     label: Option<&str>,
 ) {
-    let w = r.width();
-    let pic = (w * 0.66).round();
-    ui.painter()
-        .rect_filled(r, 8., if hot { LIFT } else { SURFACE });
-    let picture = Rect::from_min_size(r.min + vec2(3., 3.), vec2(w - 6., pic - 3.));
-    if !art.portrait(ui, &c.card_id, picture) {
-        ui.painter().rect_filled(picture, 6., INK);
-    }
-    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-    if c.tier > 0 {
-        let at = picture.min + vec2(11., 11.);
-        p.circle_filled(at, 9., INK);
-        p.text(
-            at,
-            Align2::CENTER_CENTER,
-            c.tier,
-            FontId::proportional(12.),
-            CREAM,
-        );
-    }
-    let words = keywords(c);
-    if !words.is_empty() {
-        let strip = Rect::from_min_max(pos2(picture.left(), picture.bottom() - 16.), picture.max);
-        p.rect_filled(strip, 3., Color::from_black_alpha(185));
-        let font = FontId::proportional(11.5);
-        p.text(
-            strip.center(),
-            Align2::CENTER_CENTER,
-            fit(ui, &words, font.clone(), strip.width() - 6.),
-            font,
-            CREAM,
-        );
-    }
-    let font = FontId::proportional(12.5);
-    p.text(
-        pos2(r.center().x, r.top() + pic + 10.),
-        Align2::CENTER_CENTER,
-        fit(ui, &c.name, font.clone(), w - 8.),
-        font,
-        CREAM,
-    );
-    let stats = if c.minion() {
-        format!("{} / {}", c.attack, c.health)
-    } else if c.card_type == "HERO" {
-        "Hero".into()
-    } else if c.cost < 0 {
-        // Already paid for.
-        "Spell".into()
-    } else {
-        format!("{}g", c.cost)
-    };
-    p.text(
-        pos2(r.center().x, r.bottom() - 12.),
-        Align2::CENTER_CENTER,
-        stats,
-        display(14.5),
-        if c.golden { HONEY } else { CREAM },
-    );
-    p.rect_stroke(
+    art.figure(
+        ui,
+        c,
         r,
-        8.,
-        match ring {
-            Some(color) => Stroke::new(2.5_f32, color),
-            None if c.golden => Stroke::new(1.5_f32, HONEY),
-            None => Stroke::new(1.0_f32, EDGE_LINE),
+        Look {
+            hot,
+            ring,
+            label,
+            dim: false,
         },
-        StrokeKind::Inside,
     );
-    if let Some((text, color)) = label.zip(ring) {
-        let font = display(11.5);
-        let size = p.layout_no_wrap(text.into(), font.clone(), INK).size();
-        let pill = Rect::from_min_size(
-            pos2(r.right() - size.x - 15., r.top() + 5.),
-            vec2(size.x + 10., 17.),
-        );
-        p.rect_filled(pill, 8., color);
-        p.text(pill.center(), Align2::CENTER_CENTER, text, font, INK);
-    }
 }
 impl Art {
     /// One named row of cards with the chosen ones ringed. Returns the card
@@ -159,59 +63,131 @@ impl Art {
         cards: &[Card],
         mark: impl Fn(&Card) -> Option<Mark>,
     ) -> Option<i32> {
-        if cards.is_empty() {
-            return None;
-        }
-        let mut picked = None;
+        self.rows(ui, &[(name, note, cards)], 98., mark)
+    }
+    /// Cards side by side in this area, centered on the table when they fit.
+    /// Returns the one that was clicked.
+    pub(super) fn line<'a>(
+        &mut self,
+        ui: &Panel,
+        r: Rect,
+        middle: f32,
+        w: f32,
+        cards: &[Card],
+        look: impl Fn(usize, &Card) -> Option<(Color, Option<&'a str>)>,
+    ) -> Option<usize> {
         let gap = 6.;
-        let side = if name.is_empty() { 0. } else { 74. };
-        let n = cards.len().max(7) as f32;
-        let w = ((ui.available_width() - side - gap * n) / n)
-            .floor()
-            .clamp(56., 104.);
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            if side > 0. {
-                ui.allocate_ui(vec2(side, 60.), |ui| {
-                    ui.set_min_width(side);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.;
-                        ui.add_space(6.);
-                        ui.label(Text::new(name).font(display(15.)).color(CREAM));
-                        ui.label(Text::new(note).size(13.5).color(MUTED));
-                    });
-                });
+        let wide = cards.len() as f32 * (w + gap) - gap;
+        let left = (middle - wide / 2.).max(r.left());
+        let mut picked = None;
+        for (n, c) in cards.iter().enumerate() {
+            let at = Rect::from_min_size(pos2(left + n as f32 * (w + gap), r.top()), tile_size(w));
+            let id = ui
+                .id()
+                .with((at.left() as i32, at.top() as i32, &c.card_id));
+            let res = ui.interact(at, id, Sense::click());
+            let (ring, label) = look(n, c).unzip();
+            face(ui, self, c, at, res.hovered(), ring, label.flatten());
+            inspect(&res, &c.card_id);
+            if res.clicked() {
+                picked = Some(n);
             }
-            for c in cards {
-                let look = mark(c).map(Mark::look);
-                if tile(ui, self, c, w, look.map(|l| l.1), look.map(|l| l.0)).clicked() {
-                    picked = Some(c.entity_id);
-                }
-            }
-        });
-        ui.add_space(4.);
+        }
         picked
     }
+    /// Rows of cards on one table, each centered like in the game.
+    pub(super) fn rows(
+        &mut self,
+        ui: &mut Panel,
+        rows: &[(&str, &str, &[Card])],
+        largest: f32,
+        mark: impl Fn(&Card) -> Option<Mark>,
+    ) -> Option<i32> {
+        let rows = rows
+            .iter()
+            .filter(|(.., cards)| !cards.is_empty())
+            .collect::<Vec<_>>();
+        if rows.is_empty() {
+            return None;
+        }
+        let gap = 6.;
+        let side = if rows.iter().all(|r| r.0.is_empty()) {
+            10.
+        } else {
+            84.
+        };
+        let most = rows.iter().map(|r| r.2.len()).max().unwrap_or(0).max(7) as f32;
+        let width = ui.available_width();
+        let w = ((width - side - 24.) / most - gap)
+            .floor()
+            .clamp(48., largest.max(48.));
+        let size = tile_size(w);
+        let high = size.y + 12.;
+        let (r, _) =
+            ui.allocate_exact_size(vec2(width, high * rows.len() as f32 + 20.), Sense::hover());
+        mat(ui.painter(), r);
+        let mut picked = None;
+        for (i, (name, note, cards)) in rows.into_iter().enumerate() {
+            let top = r.top() + 13. + i as f32 * high;
+            let p = ui.painter();
+            if i > 0 {
+                p.line_segment(
+                    [
+                        pos2(r.left() + 18., top - 5.),
+                        pos2(r.right() - 18., top - 5.),
+                    ],
+                    Stroke::new(1.0_f32, Color::from_rgba_unmultiplied(214, 160, 100, 46)),
+                );
+            }
+            if !name.is_empty() {
+                let at = pos2(r.left() + 20., top + size.y * 0.42);
+                p.text(at, Align2::LEFT_CENTER, name, display(17.), CREAM);
+                p.text(
+                    at + vec2(0., 20.),
+                    Align2::LEFT_CENTER,
+                    note,
+                    FontId::proportional(13.5),
+                    MUTED,
+                );
+            }
+            let line = Rect::from_min_max(
+                pos2(r.left() + side + 8., top),
+                pos2(r.right() - 10., top + size.y),
+            );
+            let look = |_: usize, c: &Card| mark(c).map(Mark::look).map(|(l, c)| (c, Some(l)));
+            if let Some(n) = self.line(ui, line, r.center().x, w, cards, look) {
+                picked = Some(cards[n].entity_id);
+            }
+        }
+        ui.add_space(6.);
+        picked
+    }
+    /// The whole table. `tall` is the height it may fill with larger cards.
     pub(super) fn table(
         &mut self,
         ui: &mut Panel,
         s: &State,
         you: &[i32],
         bob: &[i32],
+        tall: f32,
     ) -> Option<i32> {
+        let zones = [&s.choices, &s.shop, &s.board, &s.hand];
+        let used = zones.iter().filter(|z| !z.is_empty()).count().max(1) as f32;
+        let largest = ((tall - 20.) / used - 33.).clamp(98., 128.).floor();
         let mark = |c: &Card| Mark::of(c.entity_id, you, bob);
-        let board = format!("{}/7", s.board.len());
-        let hand = format!("{}/10", s.hand.len());
-        let mut picked = None;
-        for (name, note, cards) in [
-            ("Offers", "Pick one", &s.choices),
-            ("Shop", "", &s.shop),
-            ("Board", board.as_str(), &s.board),
-            ("Hand", hand.as_str(), &s.hand),
-        ] {
-            picked = self.row(ui, name, note, cards, mark).or(picked);
-        }
-        picked
+        let board = format!("{} of 7", s.board.len());
+        let hand = format!("{} of 10", s.hand.len());
+        self.rows(
+            ui,
+            &[
+                ("Offers", "Pick one", &s.choices),
+                ("Shop", "", &s.shop),
+                ("Board", board.as_str(), &s.board),
+                ("Hand", hand.as_str(), &s.hand),
+            ],
+            largest,
+            mark,
+        )
     }
 }
 fn result_color(result: &str) -> Color {
@@ -327,62 +303,63 @@ fn scrubber(
 /// Returns true when the player wants to remember this decision.
 fn verdict(ui: &mut Panel, step: &bobai::coach::Step, result: Option<&String>) -> bool {
     let s = &step.state;
-    let mut remember = false;
-    box_ui(ui, |ui| {
-        ui.horizontal(|ui| {
-            resources(ui, s);
+    ui.add_space(4.);
+    let remember = bar(ui, |ui| {
+        resources(ui, s);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let remember = ui
+                .button("Remember this")
+                .on_hover_text("Write a note that comes back in the game at this moment")
+                .clicked();
             if let Some(result) = result {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        Text::new(result)
-                            .font(display(15.))
-                            .color(result_color(result)),
-                    );
-                    ui.label(Text::new("Combat").size(14.5).color(MUTED));
-                });
+                ui.add_space(6.);
+                ui.label(
+                    Text::new(match result.as_str() {
+                        "Win" => "Won the fight",
+                        "Loss" => "Lost the fight",
+                        "Tie" => "Tied the fight",
+                        other => other,
+                    })
+                    .size(15.)
+                    .color(result_color(result)),
+                );
+            }
+            remember
+        })
+        .inner
+    });
+    ui.add_space(4.);
+    let agreed = step.agrees() == Some(true) && !step.suggested.is_empty();
+    if agreed {
+        tag(ui, "You and BobAI");
+        styled(ui, step.spoken(), 22., AQUA);
+    } else {
+        ui.columns(2, |cols| {
+            tag(&mut cols[0], "You");
+            styled(&mut cols[0], step.spoken(), 22., CREAM);
+            tag(&mut cols[1], "BobAI");
+            if step.suggested.is_empty() {
+                cols[1].label("No advice was recorded");
+            } else {
+                styled(&mut cols[1], &step.suggested, 22., AQUA);
             }
         });
-        ui.add_space(6.);
-        let agreed = step.agrees() == Some(true) && !step.suggested.is_empty();
-        if agreed {
-            ui.label(Text::new("You and BobAI").size(14.).color(MUTED));
-            styled(ui, step.spoken(), 21., AQUA);
-        } else {
-            ui.columns(2, |cols| {
-                cols[0].label(Text::new("You").size(14.).color(MUTED));
-                styled(&mut cols[0], step.spoken(), 21., CREAM);
-                cols[1].label(Text::new("BobAI").size(14.).color(MUTED));
-                if step.suggested.is_empty() {
-                    cols[1].label("No advice was recorded");
-                } else {
-                    styled(&mut cols[1], &step.suggested, 21., AQUA);
-                }
-            });
-        }
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                remember = ui
-                    .button("Remember this")
-                    .on_hover_text("Write a note that comes back in the game at this moment")
-                    .clicked();
-                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    if !step.detail.is_empty() {
-                        styled(ui, &step.detail, 15.5, MUTED);
-                    }
-                });
-            });
-        });
-    });
+    }
+    if !step.detail.is_empty() {
+        styled(ui, &step.detail, 15.5, MUTED);
+    }
+    ui.add_space(6.);
     remember
 }
 /// A page with nothing to show yet, and the way forward.
 pub(super) fn empty(ui: &mut Panel, title: &str, text: &str, button: &str) -> bool {
     let mut clicked = false;
-    ui.add_space(24.);
-    box_ui(ui, |ui| {
+    ui.add_space(70.);
+    ui.scope(|ui| {
         ui.add_space(10.);
         ui.vertical_centered(|ui| {
-            heading(ui, title);
+            ui.label(Text::new(title).font(display(30.)).color(CREAM));
+            ui.set_max_width(ui.available_width().min(560.));
             ui.label(Text::new(text).color(MUTED));
             ui.add_space(8.);
             if !button.is_empty() {
@@ -458,6 +435,7 @@ impl Desk {
             s,
             &[step.played, step.target],
             &[step.recommended, step.aim],
+            0.,
         );
         ui.add_space(4.);
         if let Some(i) = tabs(
@@ -511,6 +489,29 @@ impl Desk {
             self.tab = n;
         }
     }
+    /// The second opinion on a recorded decision. Opening it asks for it.
+    fn ahead(&mut self, ui: &mut Panel, name: &str) {
+        let (game, n) = (self.game, self.step);
+        if !bobai::second::fits(&self.records[game].1.steps[n].state) {
+            return;
+        }
+        let id = ui.id().with(("ahead", name, self.step));
+        section(ui, "Look two turns ahead", |ui| {
+            ui.small("Plays each move forward in the practice engine with random shops. It wins more in simulated games, but players make its moves less often than BobAI's.");
+            let step = &self.records[game].1.steps[n];
+            let plan = ui
+                .data_mut(|d| d.get_temp::<Vec<bobai::planner::Action>>(id))
+                .unwrap_or_else(|| {
+                    let plan = step.reconsider(&self.cat);
+                    ui.data_mut(|d| d.insert_temp(id, plan.clone()));
+                    plan
+                });
+            let (state, ally) = (step.state.clone(), step.ally.clone());
+            if let Some(second) = self.second(ui.ctx(), &state, &ally, &plan) {
+                second_ui(ui, &second);
+            }
+        });
+    }
     fn decision_tab(&mut self, ui: &mut Panel, name: &str) {
         let tape = &self.records[self.game].1;
         let step = &tape.steps[self.step];
@@ -547,6 +548,10 @@ impl Desk {
                 }
             });
         }
+        self.ahead(ui, name);
+        let tape = &self.records[self.game].1;
+        let step = &tape.steps[self.step];
+        let s = &step.state;
         if !s.choices.is_empty() {
             section(ui, "How BobAI ranks these offers", |ui| {
                 for (i, offer) in bobai::planner::ranked_offers(s, &self.cat)
@@ -911,6 +916,14 @@ impl Desk {
         }
     }
     pub(super) fn live(&mut self, ui: &mut Panel) {
+        let mut second = None;
+        if self.settings.second && !self.snapshot.0.plan.is_empty() {
+            let v = &self.snapshot.0;
+            if let Some(s) = v.build_state.clone() {
+                let (ally, plan) = (v.ally.clone(), v.plan.clone());
+                second = self.second(ui.ctx(), &s, &ally, &plan);
+            }
+        }
         let (v, state) = &self.snapshot;
         let Some(s) = state else {
             let last = self.records.first().and_then(|(name, tape)| {
@@ -922,11 +935,12 @@ impl Desk {
                     .find(|(_, s)| !s.state.board.is_empty())?;
                 Some((name, i, step))
             });
-            empty(
+            let page = scene(
                 ui,
+                self.scroll,
                 "Waiting for a game",
                 "Your next move, odds and board appear here when a Solo or Duos match starts.",
-                "",
+                &["Practice table", "Ten quick drills"],
             );
             if let Some((name, i, step)) = last {
                 let mut open = false;
@@ -936,13 +950,16 @@ impl Desk {
                         open = ui.button("Open in replay").clicked();
                     });
                 });
-                styled(ui, name, 15., MUTED);
+                styled(ui, match_title(name), 15., MUTED);
                 let note = format!("Turn {}", step.state.turn);
                 self.art
                     .row(ui, "Board", &note, &step.state.board, |_| None);
                 if open {
                     self.open_step(0, i);
                 }
+            }
+            if let Some(i) = page {
+                self.page = [TABLE, DRILLS][i];
             }
             return;
         };
@@ -960,10 +977,13 @@ impl Desk {
                     .size(14.)
                     .color(MUTED),
             );
-            styled(ui, &v.advice.name, 23., AQUA);
+            styled(ui, &v.advice.name, 26., AQUA);
             styled(ui, &v.advice.detail, 15.5, MUTED);
             for (i, a) in v.plan.iter().enumerate().take(3).skip(1) {
                 rich(ui, format!("{}   {}", i + 1, a.text));
+            }
+            if let Some(second) = &second {
+                second_ui(ui, second);
             }
             if let Some((_, hint)) = v.focus_hint() {
                 rich(ui, hint);
@@ -986,7 +1006,7 @@ impl Desk {
             .plan
             .first()
             .map_or([0; 2], |a| [a.target_entity_id, a.effect_target_entity_id]);
-        self.art.table(ui, s, &[], &advised);
+        self.art.table(ui, s, &[], &advised, 0.);
         section(ui, "Board strength and all notes", |ui| {
             if !v.strength.is_empty() {
                 rich(ui, &v.strength);

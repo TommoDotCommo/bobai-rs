@@ -60,7 +60,7 @@ fn hero_name(s: &State) -> &str {
 fn verdict_color(v: Verdict) -> Color {
     match v {
         Verdict::Match => AQUA,
-        Verdict::Close => BLUE,
+        Verdict::Close | Verdict::Normal => BLUE,
         Verdict::Other => HONEY,
     }
 }
@@ -137,7 +137,7 @@ impl Desk {
             self.drill_ask();
             return;
         };
-        let verdict = drill::judge(s, mine, &advice.0, &advice.1);
+        let verdict = drill::judge(s, mine, &advice.0, &advice.1, &self.cat);
         d.deck
             .answer(&q.key, verdict.good(), seconds, drill::today());
         d.given = Some(Given {
@@ -255,33 +255,56 @@ impl Desk {
             .counts
             .get_or_insert_with(|| d.deck.counts(&self.records, today));
         let mut start = false;
-        ui.add_space(12.);
-        box_ui(ui, |ui| {
-            ui.add_space(12.);
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    Text::new("What would you do now?")
-                        .font(display(26.))
-                        .color(CREAM),
-                );
-                ui.add_space(2.);
-                ui.label(
-                    Text::new("Ten decisions from your own games. Answer fast, the way the shop makes you.")
-                        .color(MUTED),
-                );
-                ui.add_space(14.);
-                if due + new == 0 {
-                    ui.label("Nothing is due today. Come back tomorrow, or play a game.");
-                } else {
-                    start = ui
-                        .add(primary("Start").min_size(vec2(200., 44.)))
-                        .clicked();
-                    ui.add_space(4.);
-                    ui.small("or press Enter");
-                }
-            });
-            ui.add_space(12.);
-        });
+        ui.add_space(4.);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 292.), Sense::hover());
+        mat(ui.painter(), r);
+        let p = ui.painter();
+        p.text(
+            pos2(r.center().x, r.top() + 76.),
+            egui::Align2::CENTER_CENTER,
+            "What would you do now?",
+            display(42.),
+            CREAM,
+        );
+        p.text(
+            pos2(r.center().x, r.top() + 120.),
+            egui::Align2::CENTER_CENTER,
+            "Ten decisions from your own games. Answer before the rope burns down.",
+            egui::FontId::proportional(16.5),
+            CREAM,
+        );
+        rope(
+            p,
+            Rect::from_center_size(
+                pos2(r.center().x, r.bottom() - 36.),
+                vec2(r.width() - 90., 18.),
+            ),
+            0.72,
+            if self.settings.motion {
+                ui.ctx().request_repaint_after(Duration::from_millis(50));
+                ui.input(|i| i.time)
+            } else {
+                0.
+            },
+        );
+        let middle = pos2(r.center().x, r.top() + 178.);
+        if due + new == 0 {
+            p.text(
+                middle,
+                egui::Align2::CENTER_CENTER,
+                "Nothing is due today. Come back tomorrow, or play a game.",
+                egui::FontId::proportional(16.),
+                HONEY,
+            );
+        } else {
+            let button = Rect::from_center_size(middle, vec2(200., 46.));
+            start = ui
+                .put(button, primary("Start").min_size(vec2(200., 46.)))
+                .on_hover_text("Enter")
+                .clicked();
+            ui.advance_cursor_after_rect(r);
+        }
+        ui.add_space(16.);
         metrics(
             ui,
             &[
@@ -314,14 +337,16 @@ impl Desk {
             }
             resources(ui, s);
         });
-        // The bar empties while an answer still counts as quick.
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.), Sense::hover());
+        // The rope burns while an answer still counts as quick.
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.), Sense::hover());
         let spent = d.given.as_ref().map_or(since, |g| g.seconds);
         let left = (1. - spent / QUICK).clamp(0., 1.);
-        ui.painter().rect_filled(r, 2., LIFT);
-        let full = Rect::from_min_size(r.min, vec2(r.width() * left, r.height()));
-        ui.painter()
-            .rect_filled(full, 2., HONEY.lerp_to_gamma(AQUA, left));
+        let time = if self.settings.motion && d.given.is_none() {
+            ui.input(|i| i.time)
+        } else {
+            0.
+        };
+        rope(ui.painter(), r.shrink2(vec2(10., 0.)), left, time);
         if d.given.is_none() && left > 0. {
             ui.ctx().request_repaint();
         }
@@ -333,16 +358,17 @@ impl Desk {
         let mut open = false;
         if let Some(g) = &d.given {
             let first = g.advice.0.first();
-            box_ui(ui, |ui| {
+            ui.scope(|ui| {
                 let color = verdict_color(g.verdict);
                 let bob = first.map_or("", |a| a.text.as_str());
                 let head = match g.verdict {
                     Verdict::Match => "Same as BobAI".to_owned(),
                     Verdict::Close => "A close call, both are fine".to_owned(),
+                    Verdict::Normal => "A normal time to upgrade".to_owned(),
                     Verdict::Other => format!("BobAI: {bob}"),
                 };
                 ui.horizontal(|ui| {
-                    ui.label(Text::new(head).font(display(22.)).color(color));
+                    ui.label(Text::new(head).font(display(25.)).color(color));
                     ui.label(
                         Text::new(format!("{:.1} s", g.seconds))
                             .size(15.)
@@ -353,6 +379,11 @@ impl Desk {
                     && !a.detail.is_empty()
                 {
                     rich(ui, &a.detail);
+                }
+                if g.verdict == Verdict::Normal {
+                    ui.small(
+                        "BobAI would wait, but many players who finish well have this Tier by now.",
+                    );
                 }
                 ui.add_space(6.);
                 let then = match tape.fights.get(&s.turn).map(String::as_str) {
@@ -400,49 +431,83 @@ impl Desk {
             let bob: Vec<i32> = first
                 .map(|a| vec![a.target_entity_id, a.effect_target_entity_id])
                 .unwrap_or_default();
-            self.art.table(ui, s, &[g.mine.card], &bob);
+            self.art.table(ui, s, &[g.mine.card], &bob, 0.);
             if let Some(a) = first {
                 comparison(ui, &a.comparison);
             }
         } else {
             let whole = |kind| Move::new(kind, 0).filter(|m| options.contains(m));
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().interact_size.y = 38.;
-                ui.label(Text::new("Your move?").font(display(20.)).color(CREAM));
-                ui.add_space(8.);
-                if s.choices.is_empty() {
-                    let upgrade = s
-                        .tavern_upgrade_cost
-                        .map_or_else(String::new, |n| format!(" · {n}g"));
-                    for (kind, name, key) in [
-                        ("ROLL", "Refresh".to_owned(), "R"),
-                        ("LEVEL", format!("Upgrade{upgrade}"), "U"),
-                        ("FREEZE", "Freeze".to_owned(), "F"),
-                        ("POWER", "Hero Power".to_owned(), "P"),
-                        ("END_TURN", "End turn".to_owned(), "E"),
-                    ] {
-                        let m = whole(kind);
-                        if kind == "POWER" && m.is_none() {
-                            continue;
-                        }
-                        let button = egui::Button::new(name).min_size(vec2(84., 36.));
-                        if ui
-                            .add_enabled(m.is_some(), button)
-                            .on_hover_text(key)
-                            .clicked()
-                        {
-                            answer = m;
-                        }
-                    }
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.), Sense::hover());
+            let p = ui.painter();
+            p.text(
+                r.left_top() + vec2(0., 18.),
+                egui::Align2::LEFT_CENTER,
+                "Your move?",
+                display(29.),
+                CREAM,
+            );
+            let shopping = s.choices.is_empty();
+            let help = p.layout(
+                if shopping {
+                    "Select a card to buy it from the shop, sell it from your board or play it from your hand."
+                } else {
+                    "Select the card you would take."
                 }
-            });
-            ui.small(if s.choices.is_empty() {
-                "Select a card to buy it from the shop, sell it from your board or play it from your hand."
-            } else {
-                "Select the card you would take."
-            });
+                .into(),
+                egui::FontId::proportional(14.5),
+                MUTED,
+                (r.width() - 390.).max(180.),
+            );
+            p.galley(r.left_top() + vec2(1., 38.), help, MUTED);
+            // The same round buttons as on the practice table.
+            let mut signs = vec![
+                ("ROLL", "Refresh", "R", Sign::Refresh, None),
+                (
+                    "LEVEL",
+                    "Upgrade",
+                    "U",
+                    Sign::Upgrade,
+                    s.tavern_upgrade_cost,
+                ),
+                ("FREEZE", "Freeze", "F", Sign::Freeze, None),
+            ];
+            if whole("POWER").is_some() {
+                signs.push(("POWER", "Hero Power", "P", Sign::Power, None));
+            }
+            let end = Rect::from_min_size(pos2(r.right() - 104., r.top() + 8.), vec2(104., 40.));
+            let mut x = end.left() - 48.;
+            for (kind, name, key, sign, price) in signs.into_iter().rev().filter(|_| shopping) {
+                let m = whole(kind);
+                let c = pos2(x, r.top() + 28.);
+                x -= 76.;
+                let area = Rect::from_center_size(c + vec2(0., 9.), vec2(72., 66.));
+                let res = ui.interact(area, ui.id().with(kind), Sense::click());
+                let hot = m.is_some() && res.hovered();
+                knob(ui.painter(), c, 23., sign, price, [m.is_some(), hot, false]);
+                ui.painter().text(
+                    c + vec2(0., 36.),
+                    egui::Align2::CENTER_CENTER,
+                    name,
+                    egui::FontId::proportional(13.),
+                    if m.is_some() { CREAM } else { MUTED },
+                );
+                if res.on_hover_text(key).clicked() && m.is_some() {
+                    answer = m;
+                }
+            }
+            if shopping
+                && let Some(m) = whole("END_TURN")
+                && ui
+                    .put(end, primary("End turn").min_size(end.size()))
+                    .on_hover_text("E")
+                    .clicked()
+            {
+                answer = Some(m);
+            }
+            ui.advance_cursor_after_rect(r);
             ui.add_space(2.);
-            if let Some(id) = self.art.table(ui, s, &[], &[]) {
+            let tall = ui.clip_rect().bottom() - ui.cursor().top() - 34.;
+            if let Some(id) = self.art.table(ui, s, &[], &[], tall) {
                 let has = |cards: &[Card]| cards.iter().any(|c| c.entity_id == id);
                 let kind = if has(&s.choices) {
                     "PICK"
@@ -490,15 +555,15 @@ impl Desk {
         let middle = times[times.len() / 2];
         let mut again = false;
         let mut open = None;
-        box_ui(ui, |ui| {
-            ui.add_space(6.);
+        ui.scope(|ui| {
+            ui.add_space(10.);
             ui.vertical_centered(|ui| {
                 ui.label(
                     Text::new(format!("{good} of {}", done.len()))
-                        .font(display(40.))
+                        .font(display(54.))
                         .color(AQUA),
                 );
-                ui.label(Text::new("in line with BobAI").color(MUTED));
+                ui.label(Text::new("in line with BobAI or normal timing").color(MUTED));
                 ui.label(Text::new(format!("Typical answer in {middle:.1} seconds")).color(CREAM));
                 ui.add_space(10.);
                 again = ui
@@ -523,7 +588,7 @@ impl Desk {
             for d in missed {
                 let s = &self.records[d.game].1.steps[d.step].state;
                 ui.columns(3, |cols| {
-                    let text = format!("Turn {} · {}", s.turn, hero_name(s));
+                    let text = format!("{}, turn {}", hero_name(s), s.turn);
                     if link_button(&mut cols[0], text)
                         .on_hover_text("Open in Replay")
                         .clicked()

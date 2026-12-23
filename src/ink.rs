@@ -41,6 +41,8 @@ pub enum Glyph {
     Star,
     /// Three of a kind.
     Triple,
+    /// Two players.
+    Pair,
 }
 
 fn mix(c: u32) -> [f32; 3] {
@@ -152,6 +154,36 @@ impl Ink {
         self.paint(area, color, |x, y| {
             alpha * edge((x - at.0).hypot(y - at.1) - r)
         });
+    }
+    /// A filled oval.
+    pub fn oval(&mut self, at: (f32, f32), r: (f32, f32), color: u32, alpha: f32) {
+        let area = [at.0 - r.0, at.1 - r.1, at.0 + r.0, at.1 + r.1];
+        self.paint(area, color, |x, y| {
+            let f = ((x - at.0) / r.0).hypot((y - at.1) / r.1);
+            alpha * edge((f - 1.) * r.0.min(r.1))
+        });
+    }
+    /// A metal ring inside an oval, lit from above on the left.
+    pub fn band(&mut self, at: (f32, f32), r: (f32, f32), width: f32, [light, dark]: [u32; 2]) {
+        let (light, dark) = (mix(light), mix(dark));
+        let clip = |v: f32, max: usize| (v.max(0.) as usize).min(max);
+        for y in clip(at.1 - r.1 - 1., self.h)..clip(at.1 + r.1 + 2., self.h) {
+            for x in clip(at.0 - r.0 - 1., self.w)..clip(at.0 + r.0 + 2., self.w) {
+                let (px, py) = (x as f32 + 0.5 - at.0, y as f32 + 0.5 - at.1);
+                let (u, v) = (px / r.0, py / r.1);
+                let far = u.hypot(v).max(1e-3);
+                // Distance inward from the outer edge, along the ray.
+                let depth = (1. - far) * px.hypot(py) / far;
+                let a = edge(-depth) * edge(depth - width);
+                if a <= 0. {
+                    continue;
+                }
+                let lit = 0.5 - 0.5 * (v * 0.86 + u * 0.5) / far;
+                let t = (0.12 + 0.88 * lit) * (0.75 + 0.25 * (depth / width).clamp(0., 1.));
+                let c = std::array::from_fn(|i| dark[i] + (light[i] - dark[i]) * t);
+                self.blend(x, y, c, a);
+            }
+        }
     }
     /// Rounded box from its left, top, width and height.
     pub fn plate(&mut self, [x, y, w, h]: [f32; 4], r: f32, color: u32, alpha: f32) {
@@ -392,6 +424,20 @@ impl Ink {
                 }
                 self.line(&[p(0., 5.), p(0., 8.)], 1.2 * k, 0x2a1420);
             }
+            Glyph::Pair => {
+                for x in [-4.4, 4.4] {
+                    self.disc(p(x, -4.2), 2.9 * k, color, 1.);
+                    let shoulders = [
+                        p(x - 3.9, 7.4),
+                        p(x - 3.5, 2.6),
+                        p(x - 1.8, 0.4),
+                        p(x + 1.8, 0.4),
+                        p(x + 3.5, 2.6),
+                        p(x + 3.9, 7.4),
+                    ];
+                    self.solid(&shoulders, color);
+                }
+            }
             Glyph::Note => {
                 self.line(&[p(-5.5, 6.), p(4.5, -4.)], 4.6 * k, color);
                 self.solid(&[p(-8.6, 9.), p(-7.4, 4.2), p(-3.8, 7.8)], color);
@@ -448,11 +494,19 @@ impl Ink {
                 if cover <= 0. {
                     continue;
                 }
-                let i = (((u + 1.) / 2. * w as f32) as usize).min(w - 1);
-                let j = (((v + 1.) / 2. * h as f32) as usize).min(h - 1);
-                let p = &data[(j * w + i) * 4..][..4];
-                let c = [p[0], p[1], p[2]].map(|v| v as f32 / 255.);
-                self.blend(x, y, c, cover * alpha * p[3] as f32 / 255.);
+                // Nine samples, or small portraits of large pictures sparkle.
+                let mut sum = [0.; 4];
+                for n in 0..9 {
+                    let part = |n: i32| (n - 1) as f32 / 3.;
+                    let (u, v) = (u + part(n % 3) / r.0, v + part(n / 3) / r.1);
+                    let i = (((u + 1.) / 2. * w as f32) as usize).min(w - 1);
+                    let j = (((v + 1.) / 2. * h as f32) as usize).min(h - 1);
+                    for (s, p) in sum.iter_mut().zip(&data[(j * w + i) * 4..][..4]) {
+                        *s += f32::from(*p) / (9. * 255.);
+                    }
+                }
+                let c = [sum[0], sum[1], sum[2]];
+                self.blend(x, y, c, cover * alpha * sum[3]);
             }
         }
     }

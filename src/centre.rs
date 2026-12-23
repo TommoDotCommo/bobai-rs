@@ -20,11 +20,14 @@ mod simulator;
 mod stages;
 #[path = "tavern.rs"]
 mod tavern;
+#[path = "token.rs"]
+mod token;
 #[path = "centre_ui.rs"]
 mod widgets;
 use bobai::{
     coach::Tape,
     history::{Finish, History},
+    second::Second,
 };
 use eframe::egui::{self, Color32 as Color, RichText as Text, Ui as Panel, vec2};
 use progress::section;
@@ -33,13 +36,17 @@ use shell::{
 };
 use std::os::windows::process::CommandExt;
 use tavern::*;
+use token::*;
 use widgets::*;
 /// The overlay names a page in this file and then opens the Control Centre.
 pub(super) const DOOR: &str = "open-page.txt";
-const AQUA: Color = Color::from_rgb(100, 225, 190);
-const HONEY: Color = Color::from_rgb(255, 201, 109);
-const INK: Color = Color::from_rgb(16, 14, 29);
-const SURFACE: Color = Color::from_rgb(32, 28, 49);
+/// BobAI's advice and good results.
+const AQUA: Color = Color::from_rgb(112, 226, 188);
+/// Brass: controls, the chosen entry and golden cards.
+const HONEY: Color = Color::from_rgb(243, 190, 96);
+/// The night outside, behind every page.
+const INK: Color = Color::from_rgb(21, 14, 33);
+const SURFACE: Color = Color::from_rgb(39, 27, 52);
 fn tag(ui: &mut Panel, s: impl Into<String>) {
     ui.label(Text::new(s).size(14.).color(MUTED));
 }
@@ -59,19 +66,23 @@ fn bar_wrapped<R>(ui: &mut Panel, add: impl FnOnce(&mut Panel) -> R) -> R {
     .inner
 }
 fn heading(ui: &mut Panel, s: impl Into<String>) {
-    ui.label(Text::new(s).font(display(18.)).color(CREAM));
+    ui.label(Text::new(s).font(display(19.)).color(CREAM));
 }
 fn box_ui(ui: &mut Panel, add: impl FnOnce(&mut Panel)) {
     egui::Frame::new()
         .fill(SURFACE)
-        .stroke(egui::Stroke::new(1.0_f32, EDGE_LINE))
-        .corner_radius(10)
-        .inner_margin(14)
+        .corner_radius(8)
+        .inner_margin(16)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             add(ui);
         });
     ui.add_space(8.);
+}
+/// Things that belong together, held together by space alone.
+fn group(ui: &mut Panel, add: impl FnOnce(&mut Panel)) {
+    ui.scope(add);
+    ui.add_space(20.);
 }
 struct Art {
     images: Images,
@@ -98,15 +109,6 @@ impl Art {
             ))
         });
         tex.as_ref()
-    }
-    fn thumbnail(&mut self, ui: &Panel, id: &str, r: egui::Rect) -> bool {
-        let Some(t) = self.texture(ui.ctx(), id) else {
-            return false;
-        };
-        let scale = (r.width() / t.size_vec2().x).min(r.height() / t.size_vec2().y);
-        let dest = egui::Rect::from_center_size(r.center(), t.size_vec2() * scale);
-        egui::Image::new(t).paint_at(ui, dest);
-        true
     }
     fn draw(&mut self, ui: &mut Panel, id: &str, size: f32) {
         if let Some(t) = self.texture(ui.ctx(), id) {
@@ -320,7 +322,7 @@ fn companions_ui(ui: &mut Panel, cat: &Catalog, s: &bobai::model::State) {
 }
 fn score_ui(ui: &mut Panel, card: &bobai::scorecard::Scorecard) -> Option<usize> {
     let mut jump = None;
-    box_ui(ui, |ui| {
+    group(ui, |ui| {
         tag(ui, "Combat results against your earlier games");
         heading(ui, card.heading());
         ui.small(
@@ -343,6 +345,8 @@ struct Desk {
     progress: progress::Progress,
     simulator: simulator::Simulator,
     landscape: Landscape,
+    /// How far the first page is scrolled. The painting follows.
+    scroll: f32,
     positions: HashMap<usize, Vec<bobai::coach::PositionReview>>,
     show_move: bool,
     sandbox: stages::Sandbox,
@@ -375,6 +379,8 @@ struct Desk {
     pad: notes_page::Pad,
     drill: drill_page::Drill,
     table: practice_page::Table,
+    /// Started with the first question.
+    thinker: Option<bobai::second::Thinker>,
     /// Open section of the replay page.
     tab: usize,
     status: String,
@@ -493,10 +499,12 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
         pad: notes_page::Pad::new(root),
         drill: drill_page::Drill::new(root),
         table: Default::default(),
+        thinker: None,
         tab: 0,
         progress: progress::Progress::new(root, &games),
         simulator: Default::default(),
         landscape: Landscape::default(),
+        scroll: 0.,
         positions: HashMap::new(),
         show_move: false,
         sandbox: Default::default(),
@@ -563,27 +571,27 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
             style.visuals.window_fill = INK;
             style.visuals.popup_shadow.color = Color::from_black_alpha(130);
             style.animation_time = 0.12;
-            style.visuals.extreme_bg_color = Color::from_rgb(12, 10, 23);
+            style.visuals.extreme_bg_color = Color::from_rgb(14, 8, 23);
             style.visuals.widgets.noninteractive.bg_stroke.color = EDGE_LINE;
             for w in [
                 &mut style.visuals.widgets.inactive,
                 &mut style.visuals.widgets.hovered,
                 &mut style.visuals.widgets.active,
             ] {
-                w.corner_radius = egui::CornerRadius::same(7);
+                w.corner_radius = egui::CornerRadius::same(6);
                 w.bg_fill = SURFACE;
                 w.bg_stroke.color = EDGE_LINE;
             }
             // Keep empty checkboxes visible on panels.
-            style.visuals.widgets.inactive.bg_fill = Color::from_rgb(74, 64, 104);
-            style.visuals.widgets.hovered.weak_bg_fill = Color::from_rgb(64, 57, 90);
+            style.visuals.widgets.inactive.bg_fill = Color::from_rgb(88, 66, 102);
+            style.visuals.widgets.hovered.weak_bg_fill = Color::from_rgb(78, 56, 88);
             style.visuals.widgets.hovered.bg_stroke.color = MUTED;
-            style.visuals.widgets.active.weak_bg_fill = Color::from_rgb(74, 66, 104);
-            style.visuals.selection.stroke.color = AQUA;
+            style.visuals.widgets.active.weak_bg_fill = Color::from_rgb(92, 66, 98);
+            style.visuals.selection.stroke.color = HONEY;
 
             style.visuals.panel_fill = INK;
-            style.visuals.selection.bg_fill = Color::from_rgb(38, 82, 77);
-            style.visuals.widgets.noninteractive.fg_stroke.color = Color::from_rgb(226, 221, 238);
+            style.visuals.selection.bg_fill = Color::from_rgb(92, 62, 48);
+            style.visuals.widgets.noninteractive.fg_stroke.color = Color::from_rgb(232, 221, 228);
             style.visuals.widgets.inactive.fg_stroke.color = CREAM;
             style.visuals.widgets.inactive.weak_bg_fill = LIFT;
             style
@@ -620,6 +628,24 @@ fn comparison(ui: &mut Panel, c: &bobai::decision::Comparison) {
     });
 }
 impl Desk {
+    /// Pages that open on the painting: the first one, and Live before a game.
+    fn scenic(&self) -> bool {
+        self.page == HOME || self.page == LIVE && self.snapshot.1.is_none()
+    }
+    /// What looking ahead says about this plan. Answers arrive a little later.
+    fn second(
+        &mut self,
+        ctx: &egui::Context,
+        s: &State,
+        ally: &[Card],
+        plan: &[bobai::planner::Action],
+    ) -> Option<Second> {
+        let thinker = self.thinker.get_or_insert_with(|| {
+            let ctx = ctx.clone();
+            bobai::second::Thinker::new(self.cat.clone(), move || ctx.request_repaint())
+        });
+        thinker.ask(s, ally, plan)
+    }
     /// Opens the page the overlay asked for.
     fn enter(&mut self, ctx: &egui::Context) {
         let door = self.root.join(DOOR);
@@ -746,7 +772,7 @@ impl Desk {
                 self.page = REPLAY;
             }
             if self.profile.complete > 0 {
-                box_ui(ui, |ui| {
+                group(ui, |ui| {
                     tag(
                         ui,
                         format!(
@@ -774,7 +800,7 @@ impl Desk {
                 .or_insert_with(|| tape.position_reviews(&self.cat))
                 .first()
             {
-                box_ui(ui, |ui| {
+                group(ui, |ui| {
                     tag(ui, "Positioning that simulated better");
                     if link_button(ui, &r.label).clicked() {
                         self.game = 0;
@@ -791,7 +817,7 @@ impl Desk {
             }
             let highlights = tape.highlights();
             if !highlights.is_empty() {
-                box_ui(ui, |ui| {
+                group(ui, |ui| {
                     tag(ui, "Latest replay · Decisions to review");
                     ui.small("Reconstructed buys before lost fights. The outcome with a different play is unknown.");
                     for h in highlights {
@@ -806,7 +832,7 @@ impl Desk {
             }
             let turns = tape.economy();
             if let Some(t) = turns.iter().max_by_key(|t| t.gold).filter(|t| t.gold > 0) {
-                box_ui(ui, |ui| {
+                group(ui, |ui| {
                     tag(ui, "Latest replay · Refreshes");
                     rich(
                         ui,
@@ -959,10 +985,37 @@ impl Desk {
                 .show(ui, |ui| {
                     ui.set_max_width(ui.available_width() - 12.);
             if let Some(d) = cards.get(self.card) {
-                box_ui(ui, |ui| {
-                    let r=ui.label(Text::new(&d.name).font(display(21.)).color(CREAM));inspect(&r,&d.card_id);def_stats(ui,d);
-                    ui.vertical_centered(|ui|self.art.draw(ui,&d.card_id,202.));
-                    tag(ui,format!("{}    {}",d.card_type.replace("BATTLEGROUND_SPELL","TAVERN SPELL"),d.tribes.join(" / ")));
+                {
+                    // The card lies on the table, large enough to read.
+                    let hero = d.card_type == "HERO";
+                    let w = (ui.available_width() - 60.).min(226.);
+                    let (r, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), w * PRINTED + 40.),
+                        egui::Sense::hover(),
+                    );
+                    mat(ui.painter(), r);
+                    if hero {
+                        let at = egui::Rect::from_center_size(r.center(), vec2(w * 0.96, w * 1.2));
+                        self.art.frame(ui, &d.card_id, at, true, Look::default());
+                    } else {
+                        let at = egui::Rect::from_center_size(r.center(), vec2(w, w * PRINTED));
+                        self.art.printed(ui, &d.card_id, at);
+                    }
+                    ui.add_space(6.);
+                    ui.horizontal(|ui| {
+                        let r = ui.label(Text::new(&d.name).font(display(24.)).color(CREAM));
+                        inspect(&r, &d.card_id);
+                    });
+                    ui.horizontal(|ui| {
+                        def_stats(ui, d);
+                        let kind = match d.card_type.as_str() {
+                            "HERO" => "Hero",
+                            "MINION" => "Minion",
+                            _ => "Tavern spell",
+                        };
+                        let tribes = d.tribes.join(", ");
+                        tag(ui, if tribes.is_empty() { kind } else { &tribes });
+                    });
                     rich(ui,&d.text);
                     for link in self.cat.previews(&d.card_id).iter().skip(1){
                         let other=link.card;
@@ -1000,7 +1053,7 @@ impl Desk {
                         rich(ui,&power.name);
                         rich(ui,&power.text);
                     }
-                });
+                }
             }
                 });
         });
@@ -1060,11 +1113,9 @@ impl Desk {
                             ui.painter()
                                 .rect_filled(r, 8., if selected { LIFT } else { SURFACE });
                         }
-                        let picture =
-                            egui::Rect::from_min_size(r.min + vec2(5., 5.), vec2(36., 36.));
                         if let Some(d) = b.engines.iter().find_map(|n| minion(&cat, n)) {
-                            let id = d.card_id.clone();
-                            self.art.portrait(ui, &id, picture);
+                            let at = egui::pos2(r.left() + 26., r.center().y);
+                            self.art.medal(ui, &d.card_id, at, vec2(17., 21.), selected);
                         }
                         let pinned = pin.as_ref() == Some(&b.name);
                         let font = egui::FontId::proportional(15.5);
@@ -1103,9 +1154,9 @@ impl Desk {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_max_width(ui.available_width() - 12.);
-                    box_ui(ui, |ui| {
+                    {
                         bar(ui, |ui| {
-                            ui.label(Text::new(&b.name).font(display(22.)).color(CREAM));
+                            ui.label(Text::new(&b.name).font(display(29.)).color(CREAM));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -1128,15 +1179,31 @@ impl Desk {
                                 MUTED,
                             );
                         }
-                        ui.small("A pinned build marks its key cards in gold and support cards in blue while you play.");
-                    });
+                    }
+                    ui.add_space(4.);
+                    // The cards as they would stand on your board.
+                    let cards = |list: &[String]| {
+                        list.iter()
+                            .filter_map(|n| minion(&cat, n))
+                            .map(|d| bobai::board_code::fresh(d, false))
+                            .collect::<Vec<_>>()
+                    };
+                    let (keys, support) = (cards(&b.engines), cards(&b.support));
+                    self.art.rows(
+                        ui,
+                        &[("Key cards", "", &keys), ("Support", "", &support)],
+                        98.,
+                        |_| None,
+                    );
+                    ui.small("Pin a build and BobAI marks its key cards in gold and its support cards in blue while you play.");
+                    ui.add_space(8.);
                     for (label, color, list) in
                         [("Key cards", HONEY, &b.engines), ("Support", BLUE, &b.support)]
                     {
                         if list.is_empty() {
                             continue;
                         }
-                        ui.label(Text::new(label).font(display(17.)).color(color));
+                        ui.label(Text::new(label).font(display(18.)).color(color));
                         let cols = if ui.available_width() > 560. { 2 } else { 1 };
                         for row in list.chunks(cols) {
                             ui.columns(cols, |uis| {
@@ -1145,7 +1212,7 @@ impl Desk {
                                 }
                             });
                         }
-                        ui.add_space(4.);
+                        ui.add_space(6.);
                     }
                 });
         });
@@ -1160,10 +1227,8 @@ impl Desk {
     }
     fn build_card(&mut self, ui: &mut Panel, name: &str) {
         let Some(d) = minion(&self.cat, name).cloned() else {
-            box_ui(ui, |ui| {
-                ui.label(name);
-                ui.small("Not in the current card pool");
-            });
+            ui.label(name);
+            ui.small("Not in the current card pool");
             return;
         };
         let place = self
@@ -1173,19 +1238,21 @@ impl Desk {
             .filter(|s| matches!(s.phase.as_str(), "recruit" | "pick"))
             .map(|s| build_locations(s, name))
             .unwrap_or_default();
-        box_ui(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                self.art.draw(ui, &d.card_id, 74.);
-                ui.vertical(|ui| {
-                    styled(ui, name, 16.5, CREAM);
-                    def_stats(ui, &d);
-                    if !place.is_empty() {
-                        styled(ui, place, 14.5, AQUA);
-                    }
-                    styled(ui, &d.text, 14.5, MUTED);
-                });
+        ui.horizontal_top(|ui| {
+            let (r, res) = ui.allocate_exact_size(vec2(52., 62.), egui::Sense::hover());
+            self.art
+                .medal(ui, &d.card_id, r.center(), vec2(24., 29.), false);
+            inspect(&res, &d.card_id);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.;
+                styled(ui, name, 16.5, CREAM);
+                if !place.is_empty() {
+                    styled(ui, place, 14.5, AQUA);
+                }
+                styled(ui, &d.text, 14.5, MUTED);
             });
         });
+        ui.add_space(6.);
     }
     /// Card data and the accuracy checks share one menu entry.
     fn data_tabs(&mut self, ui: &mut Panel) {
@@ -1195,7 +1262,7 @@ impl Desk {
         }
     }
     fn validation(&mut self, ui: &mut Panel) {
-        box_ui(ui, |ui| {
+        group(ui, |ui| {
             bar_wrapped(ui, |ui| {
                 heading(ui, "Combat replay check");
                 if ui
@@ -1210,14 +1277,14 @@ impl Desk {
             });
             ui.small("Completed games are checked automatically on this computer.");
             if let Ok(err) = fs::read_to_string(self.root.join("combat-check-error.txt")) {
-                ui.colored_label(ROSE, format!("Last check failed · {err}"));
+                ui.colored_label(ROSE, format!("The last check failed: {err}"));
             }
             let Some(check) = &self.combat_review else {
                 ui.small("Compare simulated outcomes with saved matches, including games without Power logs.");
                 return;
             };
             ui.small(format!(
-                "Last check · v{} · {} games · {} inferred handoffs",
+                "Last checked with v{} on {} games. {} handoffs were inferred.",
                 check.version, check.games, check.transitions
             ));
             metrics(
@@ -1248,28 +1315,26 @@ impl Desk {
                 if reg.regressed > 0 {
                     ui.colored_label(
                         ROSE,
-                        format!(
-                            "Previously reproduced cases now failing · {}",
-                            reg.regressed
-                        ),
+                        format!("{} cases that used to reproduce now fail", reg.regressed),
                     );
                 }
-                ui.collapsing(format!("Saved regression cases · {} reproduced of {}",reg.passed,reg.cases.len()),|ui|{
+                ui.collapsing(format!("Saved cases: {} of {} reproduced",reg.passed,reg.cases.len()),|ui|{
                     ui.small("A case passes when at least one trial matches the observed result or handoff. Missing inputs are tracked separately.");
                     for line in &reg.cases { rich(ui,line); }
                 });
             }
             if check.stalemates > 0 {
                 ui.small(format!(
-                    "Handoffs consistent with a stalemate and one remaining partner · {}",
-                    check.stalemates
+                    "{} handoff{} fit a stalemate with one partner left.",
+                    check.stalemates,
+                    if check.stalemates == 1 { "" } else { "s" }
                 ));
             }
             if !check.diagnoses.is_empty() {
-                egui::CollapsingHeader::new(format!("Investigate unusual results · {}",check.diagnoses.len())).default_open(true).show(ui,|ui|{
+                egui::CollapsingHeader::new(format!("Unusual results ({})",check.diagnoses.len())).default_open(true).show(ui,|ui|{
                     ui.small("Recorded outcomes at 20% or less among decisive trials, plus unmatched handoffs. Random targets and missing log events can also explain differences.");
                     for item in &check.diagnoses{
-                        if link_button(ui,format!("{} · T{}",item.game,item.turn)).clicked()
+                        if link_button(ui,format!("{}, turn {}",match_title(&item.game),item.turn)).clicked()
                             && let Some(game)=self.records.iter().position(|(name,_)|name==&item.game)
                             && let Some(step)=self.records[game].1.steps.iter().rposition(|v|v.state.turn==item.turn){
                                 self.page=REPLAY;self.tab=1; self.game=game; self.step=step; self.show_move=false;self.sandbox.open(item.wave.unwrap_or(1));
@@ -1281,7 +1346,11 @@ impl Desk {
             if !check.flags.is_empty() {
                 ui.small("No trial reproduced these results or board changes. Cards appearing later may be summons. Select a match to inspect the turn.");
                 for flag in &check.flags {
-                    if link_button(ui, format!("{} · T{}", flag.game, flag.turn)).clicked()
+                    if link_button(
+                        ui,
+                        format!("{}, turn {}", match_title(&flag.game), flag.turn),
+                    )
+                    .clicked()
                         && let Some(game) =
                             self.records.iter().position(|(name, _)| name == &flag.game)
                         && let Some(step) = self.records[game]
@@ -1321,12 +1390,12 @@ impl Desk {
             return;
         };
         ui.small(format!(
-            "Engine {}   /   {} games   /   {}",
+            "Engine {}, {} games, {}",
             r.version,
             r.games,
             r.timestamp.get(..19).unwrap_or("").replace('T', " ") + " UTC"
         ));
-        box_ui(ui, |ui| {
+        group(ui, |ui| {
             heading(ui, "Plan checks");
             ui.small(format!(
                 "{} keep-or-pass comparisons across {} decisions",
@@ -1348,7 +1417,7 @@ impl Desk {
                 ],
             );
             ui.small(format!(
-                "95th percentile {:.1} ms   ·   slowest {:.1} ms",
+                "95 of 100 plans took under {:.1} ms. The slowest took {:.1} ms.",
                 r.p95_us as f64 / 1000.,
                 r.max_us as f64 / 1000.
             ));
@@ -1357,7 +1426,7 @@ impl Desk {
                 styled(ui, line, 16., HONEY);
             }
         });
-        box_ui(ui, |ui| {
+        group(ui, |ui| {
             heading(ui, "Before combat");
             ui.small("Reconstructed at the last recruit decision. Older scouts are tracked separately. Ties excluded. Smaller Brier error is better.");
             if r.recruit.is_empty() {
@@ -1366,11 +1435,11 @@ impl Desk {
             for (mode, c) in &r.recruit {
                 rich(ui, format!("{mode} · {}", c.summary()));
                 if c.rounds < 50 {
-                    ui.small("Small sample · treat these results as preliminary.");
+                    ui.small("A small sample, so treat these results as preliminary.");
                 }
                 for (i, (wins, n)) in c.bins.iter().enumerate().filter(|(_, x)| x.1 > 0) {
                     ui.label(format!(
-                        "{}–{}% forecast   ·   {wins}/{n} wins",
+                        "Forecast {}–{}%: won {wins} of {n}",
                         i * 20,
                         i * 20 + 20
                     ));
@@ -1379,7 +1448,7 @@ impl Desk {
                     && a.rounds > 0
                 {
                     ui.label(format!(
-                        "Same {} fights · projected growth {:.3} vs unchanged scout {:.3}",
+                        "The same {} fights: error {:.3} with projected growth, {:.3} without",
                         a.rounds,
                         a.squared_error / a.rounds as f64,
                         b.squared_error / b.rounds as f64
@@ -1387,7 +1456,7 @@ impl Desk {
                 }
             }
         });
-        box_ui(ui, |ui| {
+        group(ui, |ui| {
             heading(ui, "Duos combat coverage");
             if r.duos > 0 {
                 heading(
@@ -1408,14 +1477,14 @@ impl Desk {
                 );
                 if r.baseline_complete > 0 {
                     ui.small(format!(
-                        "Baseline   {} of {} complete recordings estimated",
+                        "Baseline: {} of {} complete recordings estimated",
                         r.baseline_estimated, r.baseline_complete
                     ));
                 }
                 let mut blockers = r.blockers.iter().collect::<Vec<_>>();
                 blockers.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
                 for (name, n) in blockers {
-                    rich(ui, format!("{name}    ·    {n} rounds"));
+                    rich(ui, format!("{name}: {n} rounds"));
                 }
                 ui.small("One round can have multiple blockers. Coverage measures available estimates, not prediction accuracy.");
                 ui.separator();
@@ -1440,7 +1509,10 @@ impl Desk {
                 }
                 ui.small("Recorded opening boards and order, completed games only. Win odds exclude ties. Unresolved rounds and all-tie forecasts are skipped. Lower Brier error is better (0.25 for a constant 50%).");
                 if r.calibration.rounds < 50 {
-                    ui.colored_label(HONEY, "Small sample · Treat these results as preliminary.");
+                    ui.colored_label(
+                        HONEY,
+                        "A small sample, so treat these results as preliminary.",
+                    );
                 }
                 if !r.calibration.surprises.is_empty() {
                     ui.collapsing(
@@ -1469,11 +1541,11 @@ impl Desk {
             if r.solo > 0 {
                 rich(
                     ui,
-                    format!("Solo   ·   {} of {} estimable", r.solo_estimated, r.solo),
+                    format!("Solo: {} of {} can be estimated", r.solo_estimated, r.solo),
                 );
             }
         });
-        box_ui(ui, |ui| {
+        group(ui, |ui| {
             heading(ui, "Changes from the last version");
             if r.compared == 0 {
                 ui.label("No matching baseline decisions yet.");
@@ -1487,7 +1559,7 @@ impl Desk {
                     r.changed, r.compared, r.baseline_version
                 ),
             );
-            ui.small(format!("{} added   ·   {} missing", r.added, r.missing));
+            ui.small(format!("{} added, {} missing", r.added, r.missing));
             ui.collapsing("Inspect changed plans", |ui| {
                 for x in &r.examples {
                     ui.separator();
@@ -1606,7 +1678,7 @@ impl Desk {
                     rich(
                         ui,
                         format!(
-                            "{label} · {}",
+                            "{label}: {}",
                             if items.is_empty() {
                                 "None".into()
                             } else {
@@ -1622,29 +1694,32 @@ impl Desk {
         }
         ui.separator();
         heading(ui, "Your refresh habits");
-        ui.small("Next recorded shop action after a paid refresh, before leveling, freezing or refreshing again. Unobserved follow-ups excluded.");
+        ui.small("How often you bought something right after a paid refresh, before upgrading, freezing or refreshing again.");
         for (mode, groups) in ["Duos", "Solo"]
             .into_iter()
             .zip(self.profile.habits.samples)
         {
-            for (label, (buys, n)) in ["Other refreshes", "Dropped below buy price"]
+            for (label, (buys, n)) in ["other refreshes", "after dropping below the buy price"]
                 .into_iter()
                 .zip(groups)
             {
                 if n > 0 {
-                    rich(ui, format!("{mode} · {label} · bought next {buys}/{n}"));
+                    rich(
+                        ui,
+                        format!("{mode}, {label}: bought next {buys} of {n} times"),
+                    );
                 }
             }
         }
         ui.separator();
         heading(ui, "Your win model");
-        ui.label("Trained locally on the last recorded recruit decision of each resolved turn. Each test game uses only earlier games. Lower prediction error is better.");
+        ui.label("Learned on this computer from the last board of every turn you played. Each game is tested with earlier games only. A lower error is better.");
         for (mode, m) in ["Duos", "Solo"]
             .into_iter()
             .zip(&self.profile.models)
             .filter(|(mode, _)| !hide_solo || *mode == "Duos")
         {
-            box_ui(ui, |ui| {
+            group(ui, |ui| {
                 tag(ui, mode);
                 metrics(
                     ui,
@@ -1657,17 +1732,17 @@ impl Desk {
                     rich(
                         ui,
                         format!(
-                            "Brier score   {:.3}     /     average win rate baseline   {:.3}",
+                            "Prediction error {:.3}. Always guessing your average win rate scores {:.3}.",
                             m.error, m.baseline
                         ),
                     );
                 }
                 ui.small(if m.tested < 60 {
-                    "Collecting data · requires 60 held-out rounds"
+                    "Still collecting. It needs 60 tested rounds."
                 } else if m.error >= m.baseline {
-                    "Hidden · did not beat baseline"
+                    "Not in use, because it did not beat your average."
                 } else {
-                    "Active · breaks close calls by up to 0.45 planner points"
+                    "In use. It settles close calls, by 0.45 points at most."
                 });
             });
         }
@@ -1743,6 +1818,18 @@ fn script() -> Vec<Option<egui::Event>> {
 }
 impl eframe::App for Desk {
     fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        if self.shot.is_some() {
+            // Whatever the real mouse does stays out of the picture.
+            let mouse = |e: &egui::Event| {
+                matches!(
+                    e,
+                    egui::Event::PointerMoved(_)
+                        | egui::Event::MouseMoved(_)
+                        | egui::Event::PointerButton { .. }
+                )
+            };
+            input.events.retain(|e| !mouse(e));
+        }
         if self.shot.is_some()
             && !self.table.busy()
             && let Some(event) = self.script.pop()
@@ -1815,11 +1902,15 @@ impl eframe::App for Desk {
         let narrow = ctx.screen_rect().width() < 960.;
         self.sync_settings(ctx);
         self.shortcuts(ctx);
+        let scenic = self.scenic();
+        if scenic {
+            self.landscape.backdrop(ctx, self.scroll);
+        }
         self.menu(ctx, narrow);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(INK)
+                    .fill(if scenic { Color::TRANSPARENT } else { INK })
                     .inner_margin(if narrow { 14 } else { 22 }),
             )
             .show(ctx, |ui| {
@@ -1841,7 +1932,7 @@ impl eframe::App for Desk {
                 {
                     area = area.vertical_scroll_offset(y);
                 }
-                area.show(ui, |ui| {
+                let shown = area.show(ui, |ui| {
                     // Leave the scroll bar its own lane.
                     ui.set_max_width(ui.available_width() - 12.);
                     match self.page {
@@ -1858,6 +1949,7 @@ impl eframe::App for Desk {
                         _ => self.duos_link(ui),
                     }
                 });
+                self.scroll = if scenic { shown.state.offset.y } else { 0. };
             });
         self.windows(ctx);
         self.note_window(ctx);
@@ -1868,6 +1960,7 @@ impl eframe::App for Desk {
                 && !self.progress.busy()
                 && !self.simulator.busy()
                 && !self.table.busy()
+                && !(self.thinker.as_ref()).is_some_and(|t| t.busy())
                 && (self.art.images.pending.is_empty() || env::var_os("BOBAI_WAIT_ART").is_none())
             {
                 self.frames += 1;

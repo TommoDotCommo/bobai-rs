@@ -306,6 +306,12 @@ pub struct View {
     /// The player's board beside the average one of this turn.
     #[serde(skip)]
     pub pace: Option<crate::pace::Pace>,
+    /// The partner's board as the plan saw it.
+    #[serde(skip)]
+    pub ally: Vec<Card>,
+    /// What looking ahead says about the plan, if the player wants to know.
+    #[serde(skip)]
+    pub second: Option<crate::second::Second>,
 }
 /// Who the next fight is against, and how fresh our picture of them is.
 #[derive(Clone, Debug, Default)]
@@ -701,7 +707,7 @@ pub fn library(cat: &Catalog) -> [Vec<Page>; 6] {
     }
     tabs
 }
-fn composition(cards: &[Card]) -> String {
+pub fn composition(cards: &[Card]) -> String {
     let mut counts = BTreeMap::new();
     for t in cards.iter().flat_map(|c| &c.tribes).filter(|t| *t != "ALL") {
         *counts.entry(t).or_insert(0) += 1
@@ -967,6 +973,7 @@ fn build_view(
     // A shared board is up to date. One from the last fight has grown since.
     let ally = live_board.or_else(|| p.partner(&s, cat));
     let mut partner = Partner::new(&s, cat, ally.as_ref(), manual).with_live(cat, live, manual);
+    v.ally = ally.as_ref().map_or_else(Vec::new, |b| b.board.clone());
     if let Some(l) = live {
         let wanted = l.wanted();
         let mut text = format!("Live · {}g · hand {}/10", l.gold, l.hand.len());

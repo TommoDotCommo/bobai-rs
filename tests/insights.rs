@@ -145,7 +145,11 @@ fn lesson_repeats_a_recurring_habit() {
     let records = [("new".to_string(), lost()), ("old".to_string(), lost())];
     let lesson = insights::lesson(&records).unwrap();
     assert_eq!((lesson.kind, lesson.step), ("level", Some(0)));
-    assert!(lesson.detail.contains("Also in 1 of the 1 games before it"));
+    assert!(
+        lesson
+            .detail
+            .contains("came up in 1 of the 1 games before it")
+    );
     assert_eq!(insights::lesson(&[]), None);
 }
 #[test]

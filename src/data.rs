@@ -207,6 +207,11 @@ impl Catalog {
             }
         }
         let stats = &v["stats"];
+        // The pace of upgrades hardly changes, so an older feed will do.
+        let tiers = crate::pace::tiers(&stats["curves"]["top4"]);
+        if !tiers.is_empty() {
+            self.tiers = tiers;
+        }
         if !recent(&stats["meta"]["generated"]) {
             return;
         }
@@ -542,10 +547,12 @@ mod winning_tests {
         let mut feed = json!({"stats":{
             "meta":{"patches":["37.2"],"generated":"2020-01-01T00:00:00Z"},
             "boards":[{"minions":[{"id":"A"},{"id":"A"},{"id":"B"},{"id":"C"},{"id":"C"},{"id":"D"},{"id":"E"}]}],
-            "cards":[{"id":"C","avg":3.2,"games":30},{"id":"D","avg":2.9,"games":29}]
+            "cards":[{"id":"C","avg":3.2,"games":30},{"id":"D","avg":2.9,"games":29}],
+            "curves":{"top4":[{"t":6,"games":287,"tier":3.62}]}
         }});
         cat.community(&feed);
         assert!(cat.winners.is_empty());
+        assert_eq!(cat.tiers[&6], 3.62);
         feed["stats"]["meta"]["generated"] =
             json!(OffsetDateTime::now_utc().format(&Rfc3339).unwrap());
         cat.community(&feed);

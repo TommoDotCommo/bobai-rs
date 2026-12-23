@@ -1,6 +1,8 @@
 //! The library expands the existing interactive header. The playfield stays
 //! click-through as soon as a page is chosen.
+use super::pieces::*;
 use super::*;
+use bobai::ink::Glyph;
 
 #[derive(Default)]
 pub(super) struct Browser {
@@ -117,22 +119,12 @@ impl Browser {
             for (i, &t) in self.tiers.iter().enumerate() {
                 let x = i as i32 * w;
                 let active = self.tier == t;
-                s.round(
-                    x + 3,
-                    y + 4,
-                    w - 6,
-                    31,
-                    8,
-                    if active { RAISED } else { TILE },
-                );
-                s.center(
-                    x + 3,
-                    y + 8,
-                    w - 6,
-                    16,
-                    if active { GOLD } else { DIM },
-                    &format!("T{t}"),
-                );
+                if active {
+                    s.round(x + 3, y + 3, w - 6, 34, 8, EDGE);
+                    s.round(x + 4, y + 4, w - 8, 32, 7, RAISED);
+                }
+                let at = (x as f32 + w as f32 / 2., y as f32 + 20.);
+                s.piece(Piece::Tier, at.0, at.1, 11., &t.to_string());
             }
             y += 42;
         }
@@ -153,7 +145,9 @@ impl Browser {
             let top = y + (i / 2) as i32 * 56;
             let active = idx == index;
             let pinned = tab == 3 && self.pin.as_ref() == Some(&p.title);
-            s.round(x, top + 3, 166, 50, 10, if active { TEAL } else { TILE });
+            if active {
+                s.round(x, top + 2, 168, 52, 9, TEAL);
+            }
             let title = &calm(if tab == 2 {
                 p.title.split(" · ").nth(1).unwrap_or(&p.title)
             } else {
@@ -182,50 +176,28 @@ impl Browser {
             } else {
                 format!("{} entries", p.rows.len())
             };
-            let accent = if pinned {
-                GOLD
-            } else if active {
-                MINT
-            } else if tab == 3 {
-                GOLD
-            } else {
-                HUD_LILAC
-            };
-            s.fill(x + 2, top + 12, 3, 30, accent);
-            let art = if !pinned
-                && !available_key
-                && matches!(tab, 2 | 3)
-                && let Some(img) = images.as_deref_mut()
-                && let Some(r) = p.rows.iter().find(|r| !r.art.is_empty())
-                && s.art(img, &r.art, x + 7, top + 4, 32, 48)
+            let accent = if pinned || available_key { GOLD } else { DIM };
+            let art = p.rows.iter().find(|r| !r.art.is_empty());
+            let left = if matches!(tab, 2 | 3)
+                && let Some(images) = images.as_deref_mut()
+                && let Some(row) = art
             {
-                34
+                let metal = Metal::of(pinned || available_key);
+                let at = (x as f32 + 23., top as f32 + 28.);
+                s.medal(images, &row.art, at, 17.5, metal, None);
+                x + 48
             } else {
-                0
+                x + 10
             };
-            let width = 150 - art;
-            let left = x + 10 + art;
-            let h = s.text(400, 0, width, 16, LIGHT, true, title);
+            let width = x + 166 - left;
+            let tone = if active { MINT } else { LIGHT };
+            let h = s.text(500, 0, width, 15, LIGHT, true, title);
             if !pinned && !available_key && h > 26 && h <= 52 {
-                s.text(
-                    left,
-                    top + (56 - h) / 2,
-                    width,
-                    16,
-                    if active { MINT } else { LIGHT },
-                    true,
-                    title,
-                );
+                s.text(left, top + (56 - h) / 2, width, 15, tone, true, title);
             } else {
-                s.line(
-                    left,
-                    top + 6,
-                    width,
-                    if h > 26 { 14 } else { 16 },
-                    if active { MINT } else { LIGHT },
-                    title,
-                );
-                s.line(left, top + 29, width, 14, accent, &subtitle);
+                let size = if h > 26 { 14 } else { 15 };
+                s.line(left, top + 8, width, size, tone, title);
+                s.line(left, top + 28, width, 13, accent, &subtitle);
             }
         }
         self.footer = y + list.len().div_ceil(2) as i32 * 56;
@@ -233,7 +205,7 @@ impl Browser {
         if count == 1 {
             return self.footer;
         }
-        s.fill(0, self.footer, 352, 40, BAR);
+
         s.center(4, self.footer + 8, 116, 16, MINT, "‹   Previous");
         s.center(
             118,
@@ -251,39 +223,52 @@ impl Surface {
     pub(super) unsafe fn line(&self, x: i32, y: i32, w: i32, size: i32, c: u32, t: &str) {
         self.draw_text(x, y, w, size, c, true, t, DT_SINGLELINE | DT_END_ELLIPSIS);
     }
-    pub(super) unsafe fn insight(&self, y: i32, name: &str, detail: &str, color: u32) -> i32 {
-        let label = match name {
-            "AHEAD" => "Next turns",
-            "DUOS" => "Duos",
-            "ORDER" => "Position",
-            "ALLY" => "Partner",
-            "RISK" => "Risk",
-            "CLEAVE" => "Cleave",
-            "SCOUT" => "Scouting",
-            "TEAM" => "Team",
-            "POWER" => "Power",
-            "PLAN" => "Plan",
-            "GROWTH" => "Growth",
-            _ => name,
+    /// How a hint is called, its picture, and whether it fits on one line.
+    unsafe fn insight_shape(&self, name: &str, detail: &str) -> (&'static str, Glyph, i32, i32) {
+        let (label, glyph) = match name {
+            "Hold" => ("Hold", Glyph::Hand),
+            "Locked" => ("Locked", Glyph::Shield),
+            "AHEAD" => ("Next turns", Glyph::Eye),
+            "DUOS" => ("Duos", Glyph::Pair),
+            "ORDER" => ("Position", Glyph::Swap),
+            "ALLY" => ("Partner", Glyph::Pair),
+            "RISK" => ("Risk", Glyph::Skull),
+            "CLEAVE" => ("Cleave", Glyph::Shield),
+            "SCOUT" => ("Scouting", Glyph::Eye),
+            "TEAM" => ("Team", Glyph::Pair),
+            "POWER" => ("Power", Glyph::Bolt),
+            "PLAN" => ("Plan", Glyph::Star),
+            "GROWTH" => ("Growth", Glyph::Up),
+            "LESSON" => ("Lesson", Glyph::Note),
+            "DIP" => ("Watch out", Glyph::Note),
+            "ODDS" => ("Odds", Glyph::Eye),
+            "VS" => ("Opponent", Glyph::Eye),
+            _ => ("Tip", Glyph::Note),
         };
-        // Short tips stay on one line. Longer ones get the full width.
-        let lead = self.width_of(label, 14) + 12;
-        let one = self.text(400, 0, 328 - lead, 15, LIGHT, false, detail) <= 22;
+        let lead = self.width_of(label, 15) + 9;
+        let one = self.text(500, 0, 320 - lead, 15, LIGHT, false, detail) <= 22;
         let h = if one {
-            30
+            26
         } else {
-            self.text(400, 0, 328, 15, LIGHT, false, detail) + 33
+            self.text(500, 0, 320, 15, LIGHT, false, detail) + 25
         };
-        self.round(10, y, 358, h, 9, TILE);
-        self.round(10, y + 8, 3, h - 16, 1, color);
-        self.line(23, y + 6, 328, 14, color, label);
-        if one {
-            self.text(23 + lead, y + 5, 328 - lead, 15, LIGHT, false, detail);
-        } else {
-            self.text(23, y + 25, 328, 15, LIGHT, false, detail);
-        }
-        y + h + 4
+        (label, glyph, if one { lead } else { 0 }, h)
     }
+    pub(super) unsafe fn insight_height(&self, name: &str, detail: &str) -> i32 {
+        self.insight_shape(name, detail).3
+    }
+    /// A hint: what it is about in colour, then the hint itself.
+    pub(super) unsafe fn insight(&self, y: i32, name: &str, detail: &str, color: u32) -> i32 {
+        let (label, glyph, lead, h) = self.insight_shape(name, detail);
+        let detail = &calm(detail);
+        let tone = (color & 0xff) << 16 | color & 0xff00 | color >> 16;
+        self.glyph(glyph, 16, y + 3, 18, tone);
+        self.line(42, y + 1, 320, 15, color, label);
+        let top = if lead > 0 { y + 1 } else { y + 20 };
+        self.text(42 + lead, top, 322 - lead, 15, LIGHT, false, detail);
+        y + h + 3
+    }
+    /// The build to work toward: portraits in gold carry it, blue ones help.
     pub(super) unsafe fn guide(
         &self,
         page: &Page,
@@ -316,33 +301,52 @@ impl Surface {
         } else {
             "Live build"
         };
-        self.fill(0, 0, ADVISOR_WIDTH, 44, BAR);
-        self.line(14, 9, 226, 18, LIGHT, &lead.name);
+        self.lamp(44);
+        let mut side = self.width_of(label, 13);
+        let tone = if flexible { DIM } else { MINT };
         let right = |y, color, t: &str| {
-            self.draw_text(246, y, 118, 13, color, true, t, DT_RIGHT | DT_SINGLELINE);
+            self.draw_text(222, y, 140, 13, color, true, t, DT_RIGHT | DT_SINGLELINE);
         };
-        right(4, if flexible { DIM } else { MINT }, label);
         if let Some((keys, total)) = lead.progress {
-            right(21, GOLD, &format!("★ {keys} of {total}"));
+            let count = format!("★ {keys} of {total}");
+            right(6, tone, label);
+            right(22, GOLD, &count);
+            side = side.max(self.width_of(&count, 13));
+        } else {
+            right(12, tone, label);
         }
-        let mut y = 49;
+        let room = 338 - side;
+        let size = if self.title_width(&lead.name, 21) > room {
+            17
+        } else {
+            21
+        };
+        self.title(16, 22, room, size, IVORY, &lead.name, DT_LEFT);
+        let mut y = 46;
         let (_, tactic) = lead.detail.split_once('\n').unwrap_or(("", &lead.detail));
-        let hint = self.text(400, 0, 352, 15, DIM, false, tactic);
-        if y + hint + rows * 62 + 9 <= available {
-            y += self.text(13, y, 352, 15, DIM, false, tactic) + 5;
+        let tactic = &calm(tactic);
+        let hint = self.text(500, 0, 346, 15, DIM, false, tactic);
+        if y + hint + rows * 50 + 9 <= available {
+            y += self.text(16, y, 346, 15, DIM, false, tactic) + 6;
         }
+        let role = |key: bool| if key { Metal::Gold } else { Metal::Sky };
         if n > 0 && available - y < rows * 42 {
             // Short windows still retain a hover target for every card.
             let w = 366 / n;
             let h = (available - y - 3).clamp(20, 78);
             for (i, (row, (_, key, _, live))) in targets.iter().enumerate() {
                 let x = 6 + i as i32 * w;
-                self.round(x, y, w - 3, h, 6, if *live { TEAL } else { TILE });
-                let color = if *key { GOLD } else { HUD_SKY };
-                if !show_art || h < 42 || !self.art(images, &row.art, x + 2, y + 1, w - 7, h - 5) {
-                    self.center(x, y + (h - 19) / 2, w - 3, 14, color, &row.name);
+                if *live {
+                    self.round(x, y, w - 3, h, 6, TEAL);
                 }
-                self.fill(x + 5, y + h - 3, w - 13, 2, color);
+                let color = if *key { GOLD } else { HUD_SKY };
+                let r = ((w - 9) as f32 / 2.).min((h - 6) as f32 / 2.44);
+                let at = (x as f32 + (w - 3) as f32 / 2., y as f32 + h as f32 / 2.);
+                if !show_art || h < 34 || images.face(&row.art).is_none() {
+                    self.center(x, y + (h - 19) / 2, w - 3, 14, color, &row.name);
+                } else {
+                    self.medal(images, &row.art, at, r, role(*key), None);
+                }
                 hits.push((
                     RECT {
                         left: x,
@@ -355,35 +359,26 @@ impl Surface {
             }
             return (y + h + 3, hits);
         }
-        let stride = ((available - y - 3) / rows.max(1)).clamp(40, 64);
+        let stride = ((available - y - 3) / rows.max(1)).clamp(40, 52);
         for (i, (row, (tier, key, loc, live))) in targets.iter().enumerate() {
             let x = 8 + (i as i32 % 2) * 183;
             let top = y + i as i32 / 2 * stride;
-            let h = stride - 4;
+            let h = stride - 3;
             let board = loc.starts_with("Board");
             let unavailable = loc.starts_with("Out");
-            let tone = if *key { GOLD } else { HUD_SKY };
-            self.round(
-                x,
-                top,
-                179,
-                h,
-                8,
-                if *live {
-                    TEAL
-                } else if board {
-                    RAISED
-                } else {
-                    TILE
-                },
-            );
-            let art = show_art
-                && h >= 54
-                && !row.art.is_empty()
-                && self.art(images, &row.art, x + 4, top + (h - 48) / 2, 34, 48);
-            let left = x + if art { 41 } else { 7 };
-            let w = x + 175 - left;
-            let title_h = self.text(400, 0, w, 14, LIGHT, true, &row.name);
+            // Within reach right now.
+            if *live {
+                self.round(x, top, 179, h, 9, TEAL);
+            }
+            let r = (h as f32 / 2. - 2.) / 1.22;
+            let left = if show_art && !row.art.is_empty() {
+                let at = (x as f32 + r + 5., top as f32 + h as f32 / 2.);
+                self.medal(images, &row.art, at, r, role(*key), None);
+                x + 2 * r as i32 + 13
+            } else {
+                x + 8
+            };
+            let w = x + 177 - left;
             let color = if unavailable {
                 DIM
             } else if *live {
@@ -391,13 +386,20 @@ impl Surface {
             } else {
                 LIGHT
             };
-            let lines = if title_h <= h - 18 { title_h } else { 18 };
-            let ty = top + (h - lines - 18) / 2;
-            if lines > 23 {
-                self.text(left, ty, w, 14, color, true, &row.name);
+            let mid = top + h / 2;
+            let size = (12..=14)
+                .rev()
+                .find(|&size| self.width_of(&row.name, size) <= w)
+                .unwrap_or(12);
+            // A very long name takes a second line and moves its place down.
+            let long = h >= 48 && self.width_of(&row.name, 12) > w;
+            let mid = if long {
+                self.text(left, top - 1, w, 12, color, true, &row.name);
+                mid + 7
             } else {
-                self.line(left, ty, w, 14, color, &row.name);
-            }
+                self.line(left, mid - 4 - size, w, size, color, &row.name);
+                mid
+            };
             let loc = if let TrackerRow::BuildCard { compact, .. } = &row.display {
                 compact
             } else {
@@ -408,27 +410,20 @@ impl Surface {
                 .replace("Upgrade 1 more tier", "Tier +1")
                 .replace(" more tiers", "")
                 .replace("Upgrade ", "Tier +");
-            let symbol = if *key { "★" } else { "◆" };
-            let tag = if *tier > 0 {
-                format!("{symbol} T{tier}")
+            let mut start = left;
+            if *tier > 0 {
+                let at = (left as f32 + 8., mid as f32 + 10.);
+                self.piece(Piece::Tier, at.0, at.1, 7.5, &tier.to_string());
+                start += 21;
+            }
+            let tone = if loc.ends_with("Triple") {
+                GOLD
+            } else if *live || board {
+                MINT
             } else {
-                symbol.into()
+                DIM
             };
-            self.line(left, ty + lines, 41, 13, tone, &tag);
-            self.line(
-                left + 42,
-                ty + lines,
-                w - 42,
-                13,
-                if loc.ends_with("Triple") {
-                    GOLD
-                } else if *live || board {
-                    MINT
-                } else {
-                    DIM
-                },
-                &loc,
-            );
+            self.line(start, mid + 1, left + w - start, 13, tone, &loc);
             hits.push((
                 RECT {
                     left: x,
@@ -442,21 +437,19 @@ impl Surface {
         y += rows * stride + 2;
         let summary = page.build_summary();
         if n % 2 == 1 {
-            let top = y - stride - 2;
-            let mid = top + (stride - 4) / 2;
-            self.round(191, top, 179, stride - 4, 8, BG);
+            let mid = y - 2 - stride / 2;
             if let Some((headline, budget)) = summary {
                 self.center(191, mid - 19, 179, 14, MINT, headline);
                 self.center(191, mid, 179, 13, DIM, budget);
             } else {
-                self.center(191, mid - 18, 179, 13, GOLD, "★  Key card");
-                self.center(191, mid, 179, 13, HUD_SKY, "◆  Support");
+                self.center(191, mid - 18, 179, 13, GOLD, "Gold: key card");
+                self.center(191, mid, 179, 13, HUD_SKY, "Blue: support");
             }
         } else if let Some((headline, budget)) = summary
             && y + 24 <= available
         {
-            self.line(12, y, 180, 14, MINT, headline);
-            self.line(194, y, 179, 14, DIM, budget);
+            self.line(16, y, 176, 14, MINT, headline);
+            self.line(194, y, 172, 14, DIM, budget);
             y += 24;
         }
         (y, hits)

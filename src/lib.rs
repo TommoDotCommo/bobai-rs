@@ -30,6 +30,7 @@ pub mod planner;
 pub mod regression;
 pub mod replacement;
 pub mod scorecard;
+pub mod second;
 pub mod setup;
 pub mod story;
 pub mod strategy;

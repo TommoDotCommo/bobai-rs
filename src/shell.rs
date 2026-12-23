@@ -21,7 +21,7 @@ pub(super) const ORDER: [usize; 12] = [
     HOME, LIVE, REPLAY, DRILLS, TABLE, SIMULATOR, CARDS, BUILDS, NOTES, OVERLAY, LINK, DATA,
 ];
 pub(super) const MENU: [&str; 13] = [
-    "Overview",
+    "Home",
     "Live game",
     "Replay",
     "Cards",
@@ -171,9 +171,13 @@ impl Desk {
         bar(ui, |ui| {
             ui.set_min_height(38.);
             ui.label(
-                Text::new(MENU[self.page])
-                    .font(display(if narrow { 22. } else { 25. }))
-                    .color(CREAM),
+                Text::new(if self.page == HOME {
+                    ""
+                } else {
+                    MENU[self.page]
+                })
+                .font(display(if narrow { 24. } else { 29. }))
+                .color(CREAM),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if narrow {
@@ -208,10 +212,10 @@ impl Desk {
         }
         egui::ComboBox::from_id_salt("games")
             .width(if narrow { 240. } else { 390. })
-            .selected_text(&self.records[next].0)
+            .selected_text(match_title(&self.records[next].0))
             .show_ui(ui, |ui| {
                 for (i, (name, _)) in self.records.iter().enumerate() {
-                    ui.selectable_value(&mut next, i, name);
+                    ui.selectable_value(&mut next, i, match_title(name));
                 }
             });
         if ui
@@ -234,14 +238,23 @@ impl Desk {
             .resizable(false)
             .show_separator_line(false)
             .exact_width(if narrow { 68. } else { 194. })
-            .frame(egui::Frame::new().fill(SIDE).inner_margin(14))
+            .frame(
+                egui::Frame::new()
+                    // The painting runs on behind the menu.
+                    .fill(if self.scenic() {
+                        Color::from_rgba_unmultiplied(20, 12, 34, 150)
+                    } else {
+                        SIDE
+                    })
+                    .inner_margin(14),
+            )
             .show(ctx, |ui| {
                 egui::TopBottomPanel::bottom("tracker")
                     .frame(egui::Frame::new())
                     .show_separator_line(false)
                     .show_inside(ui, |ui| self.tracker_card(ui, &status, action, narrow));
                 // Every page stays in sight, also in a short window.
-                let around = if narrow { 50. } else { 62. + 4. * 32. };
+                let around = if narrow { 50. } else { 66. + 3. * 20. };
                 let row = (ui.available_height() - around) / ORDER.len() as f32 - 3.;
                 let row = row.clamp(27., 38.);
                 egui::ScrollArea::vertical()
@@ -255,16 +268,16 @@ impl Desk {
                         }
                         ui.spacing_mut().item_spacing.y = 3.;
                         for i in ORDER {
-                            let section = match i {
-                                HOME => Some("Play"),
-                                DRILLS => Some("Train"),
-                                CARDS => Some("Library"),
-                                OVERLAY => Some("Setup"),
-                                _ => None,
-                            };
-                            if let Some(section) = section.filter(|_| !narrow) {
-                                ui.add_space(10.);
-                                ui.label(Text::new(format!("   {section}")).size(13.).color(MUTED));
+                            // Playing, training, looking things up, setting up.
+                            if matches!(i, DRILLS | CARDS | OVERLAY) && !narrow {
+                                let (r, _) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 14.),
+                                    Sense::hover(),
+                                );
+                                ui.painter().line_segment(
+                                    [r.left_center() + vec2(6., 0.), r.right_center()],
+                                    egui::Stroke::new(1.0_f32, EDGE_LINE),
+                                );
                             }
                             if nav(ui, i, MENU[i], i == page, row) {
                                 self.page = i;
@@ -430,7 +443,7 @@ impl Desk {
             add("Build", b.name.clone(), &b.tribe, Hit::Build(i), 1);
         }
         for (i, (name, _)) in self.records.iter().enumerate() {
-            add("Match", name.clone(), "", Hit::Match(i), 3);
+            add("Match", match_title(name), "", Hit::Match(i), 3);
         }
         // Too many to list before anything is typed.
         if !q.trim().is_empty() {
@@ -530,7 +543,7 @@ impl Desk {
                         }
                         for (i, (_, kind, text, hit)) in hits.iter().enumerate() {
                             let (r, res) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 36.),
+                                vec2(ui.available_width(), 44.),
                                 Sense::click(),
                             );
                             if (down || up) && i == pick {
@@ -544,10 +557,32 @@ impl Desk {
                             if i == pick {
                                 p.rect_filled(r, 7., LIFT);
                             }
+                            // Known by their portraits, the way they are in the game.
+                            let face = match hit {
+                                Hit::Card(id) => Some(id.as_str()),
+                                Hit::Build(i) => (self.cat.builds[*i].engines.iter())
+                                    .find_map(|n| minion(&self.cat, n))
+                                    .map(|d| d.card_id.as_str()),
+                                Hit::Match(i) => (self.records[*i].1.steps.iter())
+                                    .find_map(|s| s.state.hero_card_id.as_deref()),
+                                _ => None,
+                            };
+                            if let Some(id) = face {
+                                let c = pos2(r.left() + 27., r.center().y);
+                                self.art.medal(ui, id, c, vec2(15., 18.), false);
+                            } else if let Hit::Page(i) = hit {
+                                page_sign(
+                                    ui.painter(),
+                                    *i,
+                                    pos2(r.left() + 27., r.center().y),
+                                    MUTED,
+                                );
+                            }
+                            let p = ui.painter();
                             p.text(
-                                pos2(r.left() + 12., r.center().y),
+                                pos2(r.left() + 54., r.center().y),
                                 Align2::LEFT_CENTER,
-                                fit(ui, text, FontId::proportional(16.), r.width() - 100.),
+                                fit(ui, text, FontId::proportional(16.), r.width() - 150.),
                                 FontId::proportional(16.),
                                 CREAM,
                             );

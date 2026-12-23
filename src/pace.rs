@@ -53,6 +53,50 @@ pub fn averages(heroes: &Value) -> BTreeMap<i32, i32> {
         .map(|(turn, (stats, games))| (turn, (stats / games).round() as i32))
         .collect()
 }
+/// Players per turn behind an average Tier.
+const PLAYERS: i32 = 100;
+/// An upgrade is normal once about this share of good players has made it.
+const SHARE: f64 = 0.25;
+/// Health and Armor at which the next fight matters more than the next Tier.
+const LOW: i32 = 15;
+
+/// Average Tavern Tier for each turn of one curve in the feed.
+pub fn tiers(curve: &Value) -> BTreeMap<i32, f64> {
+    list(curve)
+        .filter(|row| num(&row["games"]) >= PLAYERS)
+        .filter_map(|row| Some((num(&row["t"]), row["tier"].as_f64()?)))
+        .filter(|(turn, tier)| *turn > 0 && (1.0..=7.0).contains(tier))
+        .collect()
+}
+/// The Tier players who finish well have on average by this turn.
+pub fn usual_tier(turn: i32, cat: &Catalog) -> Option<f64> {
+    // Long games are rare, and the pace is flat by then.
+    let last = || {
+        let (last, tier) = cat.tiers.last_key_value()?;
+        (turn > *last).then_some(tier)
+    };
+    cat.tiers.get(&turn).or_else(last).copied()
+}
+/// Tiers behind that pace, or zero.
+///
+/// This says when an upgrade is common, not that it wins. Someone about to die
+/// has other worries, so there it is zero too.
+pub fn behind(turn: i32, tier: i32, hp: i32, cat: &Catalog) -> f64 {
+    if hp <= LOW {
+        return 0.;
+    }
+    usual_tier(turn, cat).map_or(0., |usual| (usual - f64::from(tier)).max(0.))
+}
+pub fn tiers_behind(s: &State, cat: &Catalog) -> f64 {
+    if s.damage_cap > 0 && s.hp() <= s.damage_cap {
+        return 0.;
+    }
+    behind(s.turn, s.tavern_tier, s.hp(), cat)
+}
+/// Do players who finish well often have the next Tier by now?
+pub fn upgrade_is_normal(s: &State, cat: &Catalog) -> bool {
+    tiers_behind(s, cat) >= SHARE
+}
 pub fn stats(board: &[Card]) -> i64 {
     board
         .iter()
@@ -135,6 +179,37 @@ mod tests {
         s.alternate = false;
         s.mode = "solo".into();
         assert!(Pace::new(&s, &cat).is_none());
+    }
+    #[test]
+    fn upgrades_are_normal_once_enough_good_players_made_them() {
+        let curve = json!([
+            {"t": 4, "games": 287, "tier": 2.48},
+            {"t": 5, "games": 287, "tier": 3.03},
+            {"t": 11, "games": 200, "tier": 5.32},
+            {"t": 17, "games": 40, "tier": 6.0}
+        ]);
+        let mut cat = Catalog::default();
+        let at = |turn, tavern_tier, health| State {
+            turn,
+            tavern_tier,
+            health,
+            ..Default::default()
+        };
+        assert!(!upgrade_is_normal(&at(4, 2, 30), &cat));
+        cat.tiers = tiers(&curve);
+        assert_eq!(cat.tiers.len(), 3);
+        assert!(upgrade_is_normal(&at(4, 2, 30), &cat));
+        assert!(!upgrade_is_normal(&at(4, 3, 30), &cat));
+        assert!(!upgrade_is_normal(&at(5, 3, 30), &cat));
+        // Behind the pace is a reason to catch up.
+        assert!(upgrade_is_normal(&at(5, 1, 30), &cat));
+        assert!(upgrade_is_normal(&at(14, 5, 30), &cat));
+        assert!(!upgrade_is_normal(&at(14, 6, 30), &cat));
+        assert!(!upgrade_is_normal(&at(4, 2, 12), &cat));
+        assert!(!upgrade_is_normal(&at(7, 2, 30), &cat));
+        assert!((tiers_behind(&at(4, 2, 30), &cat) - 0.48).abs() < 1e-9);
+        assert_eq!(tiers_behind(&at(4, 3, 30), &cat), 0.);
+        assert_eq!(tiers_behind(&at(4, 2, 12), &cat), 0.);
     }
     #[test]
     fn a_little_below_the_average_is_usual() {
