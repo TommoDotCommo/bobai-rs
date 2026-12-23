@@ -28,7 +28,7 @@ To update, close the tray tracker and the Control Centre between games, then rep
 - Answers when you rest the pointer on a card, and names what you would leave undone at the end of a turn
 - Shows the next opponents with their last seen boards, and your own notes when their moment comes
 - Sets your board's stats beside the average for the turn
-- Simulates fights in 1v1 and four-board Duos when the boards are known
+- Simulates fights in 1v1 and four-board Duos, and estimates the next Duos fight from the boards you last saw
 - Picks purchases in the Timewarped Tavern so no Chronum is wasted
 - Tracks a pinned build, scouted opponents and the odds of finding key cards
 - Warns when you reach the turns where your own games usually slip
@@ -92,7 +92,7 @@ Duos Link is the one feature that shares game data. It sends your turn, hero, bo
 
 ## Limits
 
-BobAI only knows what the log reveals. Fight odds come from a simulator that approximates some effects and skips boards it cannot model. Scouted boards may have changed since you saw them. Comparisons of your own games describe patterns and cannot prove which choice was better.
+BobAI only knows what the log reveals. Fight odds come from a simulator that approximates some effects and skips boards it cannot model. Scouted boards have usually changed since you saw them, so odds before a fight are estimates. Comparisons of your own games describe patterns and cannot prove which choice was better.
 
 ## Build from source
 

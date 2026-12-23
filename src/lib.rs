@@ -9,6 +9,7 @@ pub mod compat;
 pub mod cues;
 pub mod data;
 pub mod decision;
+pub mod drift;
 pub mod drill;
 pub mod economy;
 pub mod endgame;

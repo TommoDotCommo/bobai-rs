@@ -4,6 +4,7 @@ How each part of BobAI works and where its estimates can be wrong. For installat
 
 - [Help on the table](#help-on-the-table)
 - [Notes, drills and the practice table](#notes-drills-and-the-practice-table)
+- [Odds before a Duos fight](#odds-before-a-duos-fight)
 - [Control centre](#control-centre)
 - [Opening shops and combat playback](#opening-shops-and-combat-playback)
 - [Discover and positioning reviews](#discover-and-positioning-reviews)
@@ -39,7 +40,7 @@ BobAI draws on the game table and reads only the Power log. It never clicks, and
 - **When BobAI speaks up.** *Right away* shows every move. *When I pause* stays quiet until you have done nothing for four seconds. *Last call only* leaves the whole turn to you. Ctrl+Shift+A changes it during a game.
 - **Last call.** Before the shop closes, one short line beside the End turn button names what is left: gold to spend, cards in hand, a free refresh or a better order. The time comes from the limit in the log. In a test on 81 recorded turns the line appeared every time, usually about 20 seconds before the end. The limit in the log can be off by some seconds, so treat it as a nudge.
 - **Point at a card.** Rest the pointer on a card in the shop or on your board for half a second. The answer says whether to buy, keep or sell it, and why. It uses the same advice as the panel. The game may enlarge the same card at that moment, and the two can overlap.
-- **Next fight.** Once there is nothing left to do, the advisor shows whom you face, with the last boards you saw. Gold text marks an old board.
+- **Next fight.** Once there is nothing left to do, the advisor shows whom you face, with the last boards you saw and your odds. *3 turns ago, now ~640* gives the age of a board and the Attack plus Health it has probably reached. Gold text marks an old board.
 - **Average board.** From turn 4 to 12, one line sets the Attack and Health of your whole board beside the average for that turn, such as *Board 310, average on turn 8: 222*. Once the turn is spent it adds Ahead, Usual size or Behind. The averages come from Firestone: all ratings, current patch, one player's board going into the fight, with Duos and Solo kept apart. A few huge boards lift them late. In 13 recorded Duos games, only about one board in four reached the average from turn 8, so Behind starts at half of it. The number says nothing about shields, poison or board order. The line stays away when it would cover the game's countdown.
 - **Rare cards.** A triple or a key card for your build lights up as the shop opens. A soft sound is available and off by default.
 - **After the game.** The advisor shows your place, the chance to win each fight, the turn the game changed and one thing for next time. Select Replay to open that game.
@@ -60,6 +61,19 @@ The **Practice table** is a Duos game in the Control Centre with a computer part
 - There are no trinkets, and only heroes and Timewarped cards the engine fully knows.
 - Cards are played from their text. When part of a text is not understood, the card carries a ≈ sign and the line below the table says what is missing.
 - Practice games are not saved and never count toward your statistics.
+
+## Odds before a Duos fight
+
+In Duos the other teams take turns, so you usually last saw the next one three turns ago. Boards grow about fivefold in that time. BobAI therefore estimates what each old board has become before it simulates the fight.
+
+- **Size.** Attack and Health grow like the public averages between the two turns. A single board can stray far from that, so each of the 800 simulated fights draws its own size. Rivals get 10% extra strength per turn for shields, Reborn and synergies that an old board does not show yet.
+- **Who does not grow.** A board that looked exactly the same twice belongs to a player who has left. That board and the boards of eliminated teams stay as they are. So does a partner's board shared through Duos Link, because it is up to date.
+- **Damage.** The rival's current Tavern Tier comes from the leaderboard.
+- **Where it counts.** The same boards are used for the next fight, lethal warnings, shop comparisons, keep or pass, positioning and the planner. Boards older than four turns are left out.
+
+In 48 decided rounds from seven recorded games, the squared error (Brier) was 0.18. Always saying 50% scores 0.25, and the old boards without growth scored 0.40. Fights called at 80% or more were won 11 times out of 13. Counting only rounds in which all four boards were revealed, over 13 games, it is weaker at about 0.22. The 10% for rivals was chosen on these same games, so new games may turn out less accurate. Take it as a tendency: nobody can know what a rival bought since.
+
+Solo still uses boards from the last two turns as they were seen, because no recorded Solo games have checked the growth yet.
 
 ## Control centre
 
@@ -84,7 +98,7 @@ Enchanted Lasso evaluates the remaining shop minions, counting each slot once. O
 
 Sneed’s New Shredder gives the highest-Health minion in hand extra value for a shielded summon. Golden Shredder considers two. Equal Health splits the planning credit. The simulator samples ties when the hand is known. BobAI withholds estimates for unknown Shredder hands.
 
-The live overlay and Control Centre follow PowerTaskList combat markers while the recorder continues reading GameState. In Duos, **First fight simulation** covers only the opening 1v1. **Second fight simulation** uses the next observed 1v1, including surviving minions in their current condition. Both stay visible when available, even if the log delivers them together. When a second duel wipes out both active boards, a reserve revealed at the hero attack counts toward team odds without adding a fictitious third duel. **Final fight simulation** estimates the entire team round only when all four current opening boards are available and supported. The live Duos odds panel stays blank during recruitment and never fills missing boards from previous turns.
+The live overlay and Control Centre follow PowerTaskList combat markers while the recorder continues reading GameState. In Duos, **First fight simulation** covers only the opening 1v1. **Second fight simulation** uses the next observed 1v1, including surviving minions in their current condition. Both stay visible when available, even if the log delivers them together. When a second duel wipes out both active boards, a reserve revealed at the hero attack counts toward team odds without adding a fictitious third duel. **Final fight simulation** estimates the entire team round only when all four current opening boards are available and supported. During combat, missing boards are never filled in from previous turns. For the odds while you shop, see [Odds before a Duos fight](#odds-before-a-duos-fight).
 
 ## Discover and positioning reviews
 
@@ -104,13 +118,13 @@ Combat supports Foe Reaper 4000, Blade Collector and Cave Hydra hitting adjacent
 
 During recruitment the advisor and Live game show board occupancy, total attack, health and Divine Shields. The bar compares your share of combined attack and health with one opponent scouted in the last two turns. This is a raw stat comparison. The win, tie and loss bar below uses simulated combat.
 
-The Shop tab compares affordable minions, skipping triples, full hands and unsupported effects. An empty slot assumes a play on the right. On a full board each eligible replacement is tested in place and the highest estimated win rate minus loss rate advances to verification. B1 through B7 refer to your board from left to right. Duos uses four recent supported boards when available. A 1v1 label identifies the fallback. The comparison ignores Battlecries, sale effects and future scaling. A change of at least five percentage points in the same direction across 48 and 400 trials appears on the card. Positive estimates also require no higher loss rate in the verification run. The main plan considers additional actions and longer-term value.
+The Shop tab compares affordable minions, skipping triples, full hands and unsupported effects. An empty slot assumes a play on the right. On a full board each eligible replacement is tested in place and the highest estimated win rate minus loss rate advances to verification. B1 through B7 refer to your board from left to right. Duos uses all four boards when they are known and supported. A 1v1 label identifies the fallback. The comparison ignores Battlecries, sale effects and future scaling. A change of at least five percentage points in the same direction across 48 and 400 trials appears on the card. Positive estimates also require no higher loss rate in the verification run. The main plan considers additional actions and longer-term value.
 
 Combat models Blade Collector and Cave Hydra hitting adjacent minions, Defense Mechanism shielding other minions when attacked, and Deflect-o-Bot gaining attack and a shield on successful modeled Mech summons.
 
 ## Endgame coaching
 
-From turn nine, candidate plans with recent scouting and known enemy tiers are scored for survival as well as win and loss chance. Duos requires all four boards for the survival adjustment. The planner uses 160 trials per candidate and subtracts up to eight points for elimination risk plus up to two for expected damage relative to current health. An active damage cap below current health removes the elimination penalty. The overlay calls out estimated lethal risk of 25% or more on the current board. Incomplete or older scouting can still show a matchup preview.
+From turn nine, candidate plans with usable scouting and known enemy tiers are scored for survival as well as win and loss chance. Duos requires all four boards for the survival adjustment. The planner uses 160 trials per candidate and subtracts up to eight points for elimination risk plus up to two for expected damage relative to current health. An active damage cap below current health removes the elimination penalty. The overlay calls out estimated lethal risk of 25% or more on the current board. Incomplete or older scouting can still show a matchup preview.
 
 Overview compares complete, resolved Duos openings from turn nine onward and links to the latest recorded loss where the enemy team had at least 25% more combined attack and health. During recruitment the LATE note checks the same gap against your current board, your partner and both opponents scouted within two turns, with at least four minions on each board. It points out an available lethal trade and warns about shields. A personal loss count appears after at least three matches with this gap and more losses than wins. These comparisons are descriptive. Temporary combat buffs, board changes and hidden effects can distort raw stats.
 
@@ -130,7 +144,7 @@ The advisor checks the active power so replacement powers and hero skins work. I
 
 PLAN counts distinct named core and support cards on your board. Commit requires two core cards or a core with two supporting cards. Committed builds need a larger gain to justify pivoting. Pivot checks use the same protected slots as normal sales.
 
-Builds shows recent growth for each upcoming rival with two sightings. From turn nine the overlay also shows these notes. Projections require at least four minions at both sightings, a latest sighting no more than two turns old and at least two-thirds lineup overlap by name. Temporary combat buffs can affect the trend. Simulations still use observed boards.
+Builds shows recent growth for each upcoming rival with two sightings. From turn nine the overlay also shows these notes. Projections require at least four minions at both sightings, a latest sighting no more than two turns old and at least two-thirds lineup overlap by name. Temporary combat buffs can affect the trend. These notes are separate from the growth used in the Duos odds.
 
 ## Board replacements and two-turn planning
 
@@ -150,7 +164,7 @@ Combat includes Timewarped Jazzer and Geomagus Roogug for modeled gem triggers. 
 
 ## Duos positioning and personal pace
 
-When ready to freeze or end the turn, BobAI checks moves to the first and last slots. Against a recent adjacent-damage threat it also tests interior destinations. B1 is leftmost and the destination is the final slot after moving the card. Up to three candidates get independent verification. Duos advice uses all four boards when both rivals and your partner were scouted in the last two turns. A 1v1 label identifies a single matchup. A suggested simulated move must improve estimated win or loss by at least eight percentage points in two fresh batches without increasing estimated loss. These are model estimates based on possibly stale scouting.
+When ready to freeze or end the turn, BobAI checks moves to the first and last slots. Against a recent adjacent-damage threat it also tests interior destinations. B1 is leftmost and the destination is the final slot after moving the card. Up to three candidates get independent verification. Duos advice uses all four boards when both rivals were seen in the last four turns and your partner in the last two. A 1v1 label identifies a single matchup. A suggested simulated move must improve estimated win or loss by at least eight percentage points in two fresh batches without increasing estimated loss. These are model estimates based on possibly stale scouting.
 
 In Replay, choose a turn with all four boards and open Test Duos positioning. Select a friendly board, a minion and a destination, then Compare orders. Each order gets 600 trials using the observed lead order and captured opening effects. Known unsupported effects and position-sensitive cards can prevent comparison. Changes leave the saved match intact.
 
@@ -203,7 +217,7 @@ Hover a scouted hero’s name in Lobby → Standings to see the last observed li
 
 - Drag a header by its grip to move a panel. Use the minus and plus controls to change its size. Panel bodies and badges pass clicks through to the game.
 - Stay visible is on by default. Switching apps leaves BobAI over the game area. Minimize Hearthstone or pause BobAI from the tray to hide it. To hide on app switches, turn off Stay visible under Overlay.
-- Focus opens with the recommended move. Look above the card name for its slot and cost. Numbered steps follow the move. A close alternative is a different starting move. During combat, read the fight title above the win, tie and loss percentages. Older scouting is flagged when a recruit estimate uses a board outside the previous two turns.
+- Focus opens with the recommended move. Look above the card name for its slot and cost. Numbered steps follow the move. A close alternative is a different starting move. During combat, read the fight title above the win, tie and loss percentages. While you shop, the odds name the turns in which the rivals were seen. They stay hidden when the scouting is too old to use.
 - Select Details in the advisor header for extra notes, board strength and enabled card metrics. Choose Focus to switch back. Compact (+/−) shows just the main action.
 - Hover a recommended card or a numbered follow-up step for full artwork when available. Cards, build targets and scouted lineups use smaller whole-card thumbnails.
 - Resource counters follow the right advisor. They sit above its header or directly below when there is no room above. Live Build shows the same commitment advice as the left guide, including key cards in hand.
@@ -222,7 +236,7 @@ Rust saves overlay-rust.json beside the cache directory and can import the origi
 
 The Shop tab ranks up to three opening moves. The planner searches three to seven actions ahead, keeping 10 to 18 candidate sequences at each step. It compares passing with playing, selling and buying. A buy-to-pass suggestion budgets one extra gold and assumes a standard portal. Confirm availability after purchase. A direct hand pass requires a passable card. Partner pairs can change between sightings. The planner uses partner sightings up to two turns old and lets you override the inferred build.
 
-Team previews run 160 to 800 deterministic trials with alternate opening orders. Larger batches run in parallel. Risk estimates use surviving minion tiers, the observed rival tavern tier and the logged damage cap when available. In Duos the estimate uses the higher rival tier and surviving stars on both opposing boards. Token stars and Duos damage are approximate. Selected opening effects are applied to the recruit board. Scouted boards may already include opening effects. Offline calibration can evaluate rival snapshots up to four turns old. Only sightings within two turns influence combat scoring. Team reviews use the first observed board per player in the recorded order. Survivors retain damage, summons and spent shields. Missing scripts, uncertain order and changes since scouting can shift the outcome. The planner scores expected pass value separately because the partner's subsequent play is unknown.
+Team previews run 160 to 800 deterministic trials with alternate opening orders. Larger batches run in parallel. Risk estimates use surviving minion tiers, the observed rival tavern tier and the logged damage cap when available. In Duos the estimate uses the higher rival tier and surviving stars on both opposing boards. Token stars and Duos damage are approximate. Selected opening effects are applied to the recruit board. Scouted boards may already include opening effects. Offline calibration can evaluate rival snapshots up to four turns old. Combat scoring uses sightings up to four turns old in Duos, grown to the current turn, and up to two turns old in Solo. Team reviews use the first observed board per player in the recorded order. Survivors retain damage, summons and spent shields. Missing scripts, uncertain order and changes since scouting can shift the outcome. The planner scores expected pass value separately because the partner's subsequent play is unknown.
 
 The Runs tab shows team odds alongside individual positioning suggestions. Replay summaries count recommended sequences including passes, decisions with team previews and fights with team estimates.
 
@@ -290,7 +304,7 @@ Timewarped Rylak supports adjacent Moon-Bacon Jazzers and Sanguine Champions, wi
 
 ## Keep or pass
 
-In Duos, Shop and Live game compare the current board with buying a shop minion for yourself or paying one extra gold to pass it. The panel needs the partner and both upcoming opponents seen in the last two turns, a legal purchase and enough gold for a standard portal. It skips suspected triples and unsupported effects. A full board requires a replaceable slot. Golden minions, pairs, build engines and lethal trades are protected.
+In Duos, Shop and Live game compare the current board with buying a shop minion for yourself or paying one extra gold to pass it. The panel needs the partner seen in the last two turns, both upcoming opponents in the last four, a legal purchase and enough gold for a standard portal. It skips suspected triples and unsupported effects. A full board requires a replaceable slot. Golden minions, pairs, build engines and lethal trades are protected.
 
 The comparison screens candidate positions with 48 trials, then runs 400 per option with mixed leads. It assumes an available portal and immediate play. It omits Battlecries, sale triggers and future scaling. Close pages stay behind the main advice when both win and loss differences are below five percentage points. Validation lists examples from the last recording check. Set BOBAI_PREVIEW_PASS alongside BOBAI_PREVIEW_DIR to preview a comparison from a suitable log.
 

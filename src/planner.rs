@@ -1,5 +1,6 @@
 //! Bounded recruit search. Unknown reveals terminate a line.
 use crate::{combat, model::*};
+use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::HashSet;
 #[derive(Clone, Debug, Default, Serialize)]
@@ -1504,7 +1505,7 @@ fn search(
         })
     });
     if let Some(enemy) = seen.filter(|e| {
-        (1..=2).contains(&(s.turn - e.turn))
+        e.usable(s.turn)
             && !e.board.is_empty()
             && combat::omitted(&s.board, &e.board).is_none()
             && combat::wave_blockers(e).next().is_none()
@@ -1514,7 +1515,7 @@ fn search(
             s.mode == "duos"
                 && s.next != s.next_partner
                 && [*ally, *other].iter().all(|v| {
-                    (1..=2).contains(&(s.turn - v.turn))
+                    v.usable(s.turn)
                         && !v.board.is_empty()
                         && combat::omitted(&v.board, &[]).is_none()
                 })
@@ -1528,7 +1529,8 @@ fn search(
                 && enemy.tier > 0
                 && (s.mode == "solo" || teams.is_some_and(|(_, other)| other.tier > 0));
             let n = if late { 160 } else { 80 };
-            for x in &mut lines {
+            // Every line meets the same boards and the same luck.
+            lines.par_iter_mut().for_each(|x| {
                 let st = &x.state;
                 let mut pass_forecast = None;
                 let team = teams.and_then(|(ally, other)| {
@@ -1588,7 +1590,7 @@ fn search(
                 if late {
                     x.score -= crate::endgame::survival_penalty(st, &estimate);
                 }
-            }
+            });
         }
         lines.sort_by(|a, b| b.score.total_cmp(&a.score));
     }

@@ -5,6 +5,7 @@ use crate::{
     model::*,
     planner::{Partner, fit, sale_guard, value},
 };
+use rayon::prelude::*;
 
 #[derive(Debug, PartialEq)]
 pub struct Swap {
@@ -135,7 +136,7 @@ pub fn analyze(s: &State, cat: &Catalog, enemy: &Seen, partner: &Partner) -> Com
         || s.hand.len() >= 10
         || s.alternate
         || !s.choices.is_empty()
-        || !(1..=2).contains(&(s.turn - enemy.turn))
+        || !enemy.usable(s.turn)
         || enemy.board.is_empty()
         || combat::omitted(&s.board, &enemy.board).is_some()
         || combat::wave_blockers(enemy).next().is_some()
@@ -147,7 +148,7 @@ pub fn analyze(s: &State, cat: &Catalog, enemy: &Seen, partner: &Partner) -> Com
             && s.next != s.next_partner
             && [*ally, *rival].iter().all(|v| {
                 !v.board.is_empty()
-                    && (1..=2).contains(&(s.turn - v.turn))
+                    && v.usable(s.turn)
                     && v.board.len() <= 7
                     && combat::wave_blockers(v).next().is_none()
             })
@@ -204,82 +205,78 @@ pub fn analyze(s: &State, cat: &Catalog, enemy: &Seen, partner: &Partner) -> Com
             ))
         }
     };
-    let mut base = None;
-    let mut verified = None;
-    for (shop, c) in s.shop.iter().enumerate().filter(|(_, c)| {
-        c.minion() && (0..100).contains(&c.cost) && c.cost <= s.gold && s.copies(c) < 2
-    }) {
-        let best = |board: &[Card], slots: &[Option<usize>], pass: bool| {
-            let mut top = None;
-            let mut score = i32::MIN;
-            for &slot in slots {
+    let offers: Vec<_> = (s.shop.iter().enumerate())
+        .filter(|(_, c)| {
+            c.minion() && (0..100).contains(&c.cost) && c.cost <= s.gold && s.copies(c) < 2
+        })
+        .collect();
+    if offers.is_empty() {
+        return result;
+    }
+    let (Some(start), Some(before)) = (odds(&s.board, None, 48), odds(&s.board, None, 400)) else {
+        return result;
+    };
+    // The first of the best slots, however the work was split up.
+    let best = |c: &Card, board: &[Card], slots: &[Option<usize>], pass: bool| {
+        slots
+            .par_iter()
+            .filter_map(|&slot| {
                 let next = place(board, c, slot);
                 if combat::omitted(&next, &[]).is_some() {
-                    continue;
+                    return None;
                 }
-                let Some(trial) = (if pass {
+                let trial = if pass {
                     odds(&s.board, Some(&next), 48)
                 } else {
                     odds(&next, None, 48)
-                }) else {
-                    continue;
-                };
-                let rank = trial[0] - trial[2];
-                if rank > score {
-                    score = rank;
-                    top = Some((slot, next, trial));
-                }
-            }
-            top
-        };
-        let Some((slot, board, trial)) = best(&s.board, &home, false) else {
-            continue;
-        };
-        let Some(start) = *base.get_or_insert_with(|| odds(&s.board, None, 48)) else {
-            continue;
-        };
+                }?;
+                Some((slot, next, trial))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .max_by_key(|(_, _, trial)| trial[0] - trial[2])
+    };
+    let compare = |&(shop, c): &(usize, &Card)| {
+        let (slot, board, trial) = best(c, &s.board, &home, false)?;
         let change = trial[0] - start[0];
         let pass = teams.and_then(|(ally, _)| {
             if s.next <= 0 || s.next_partner <= 0 || c.cost >= s.gold || !eligible_pass(c, ally) {
                 return None;
             }
-            best(&ally.board, &away, true)
+            best(c, &ally.board, &away, true)
         });
         if change.abs() < 5 && pass.is_none() {
-            continue;
+            return None;
         }
-        let Some(before) = *verified.get_or_insert_with(|| odds(&s.board, None, 400)) else {
-            continue;
-        };
-        let Some(after) = odds(&board, None, 400) else {
-            continue;
-        };
+        let after = odds(&board, None, 400)?;
         let delta = after[0] - before[0];
-        if change.abs() >= 5
+        let swap = (change.abs() >= 5
             && delta.abs() >= 5
             && change.signum() == delta.signum()
-            && (delta < 0 || after[2] <= before[2])
-        {
-            result.swaps.push(Swap {
+            && (delta < 0 || after[2] <= before[2]))
+            .then(|| Swap {
                 shop,
                 outgoing: slot,
                 team: teams.is_some(),
                 before,
                 after,
             });
-        }
-        if let Some((pass_slot, passed, _)) = pass
-            && let Some(pass) = odds(&s.board, Some(&passed), 400)
-        {
-            result.passes.push(PassTrial {
+        let pass = pass.and_then(|(pass_slot, passed, _)| {
+            Some(PassTrial {
                 shop,
                 keep_slot: slot,
                 pass_slot,
                 base: before,
                 keep: after,
-                pass,
-            });
-        }
+                pass: odds(&s.board, Some(&passed), 400)?,
+            })
+        });
+        Some((swap, pass))
+    };
+    for (swap, pass) in offers.par_iter().filter_map(compare).collect::<Vec<_>>() {
+        result.swaps.extend(swap);
+        result.passes.extend(pass);
     }
     result.swaps.sort_by_key(|r| std::cmp::Reverse(r.delta()));
     result

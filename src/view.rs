@@ -1,5 +1,6 @@
 use crate::{
     combat,
+    drift::OLDEST,
     log::{Parser, Seen},
     model::*,
     planner::*,
@@ -319,6 +320,8 @@ pub struct Rival {
     pub board: Vec<Card>,
     /// Turns since that board was seen. Empty when they are new.
     pub age: Option<i32>,
+    /// Attack plus Health it has probably grown to, if that is worth a mention.
+    pub likely: Option<i64>,
 }
 impl Rival {
     /// Boards change too much after two turns to plan around.
@@ -326,6 +329,13 @@ impl Rival {
         self.age.is_none_or(|n| n > 2)
     }
     pub fn seen(&self) -> String {
+        if let (Some(n), Some(stats)) = (self.age, self.likely) {
+            let ago = match n {
+                1 => "Last turn".into(),
+                n => format!("{n} turns ago"),
+            };
+            return format!("{ago}, now ~{}", about(stats));
+        }
         match self.age {
             None => "Not met yet".into(),
             Some(0) => "Seen this turn".into(),
@@ -333,6 +343,16 @@ impl Rival {
             Some(n) if n > 2 => format!("Old board · {n} turns ago"),
             Some(n) => format!("Seen {n} turns ago"),
         }
+    }
+}
+/// An estimate in two digits, so that it does not look measured.
+fn about(n: i64) -> String {
+    let step = 10_i64.pow(n.max(1).ilog10().saturating_sub(1));
+    let n = (n + step / 2) / step * step;
+    if n >= 10_000 {
+        format!("{}k", n / 1000)
+    } else {
+        n.to_string()
     }
 }
 impl View {
@@ -522,10 +542,7 @@ impl View {
         }
         if let Some(e) = combat::team_forecast(boards, cat, known, 800, s.hp(), s.damage_cap) {
             let odds = e.odds;
-            self.stale_odds = !known
-                && boards[1..]
-                    .iter()
-                    .any(|v| !(1..=2).contains(&(s.turn - v.turn)));
+            self.stale_odds = !known && boards[1..].iter().any(|v| !v.usable(s.turn));
             if !known && boards[2].tier > 0 && boards[3].tier > 0 {
                 self.risk(&e, s, !self.stale_odds);
             }
@@ -546,6 +563,11 @@ impl View {
                     }
                     label
                 }
+            } else if boards[2..].iter().any(|b| b.drift.is_some()) {
+                format!(
+                    "Estimate · rivals seen T{}/T{}, grown to T{}",
+                    boards[2].turn, boards[3].turn, s.turn
+                )
             } else {
                 format!(
                     "Duos · ally T{} · rivals T{}/T{} · mixed leads",
@@ -897,6 +919,10 @@ fn build_view(
                 tribe: obs.map_or_else(String::new, |seen| composition(&seen.board)),
                 board: obs.map_or_else(Vec::new, |seen| seen.board.clone()),
                 age: obs.map(|seen| s.turn - seen.turn),
+                likely: p
+                    .rival(&s, pid, cat)
+                    .filter(|b| b.usable(s.turn))
+                    .and_then(|b| b.likely()),
             });
         }
         let mut entry = row(
@@ -918,10 +944,10 @@ fn build_view(
     }
     v.tabs[0].insert(0, page("Standings · last seen", standings));
     v.rivals.sort_by_key(|r| r.partner);
-    let seen = p
-        .scouted
-        .get(&s.next)
-        .filter(|e| (1..=4).contains(&(s.turn - e.turn)));
+    let [next, other] = [s.next, s.next_partner].map(|id| p.rival(&s, id, cat));
+    let seen = next
+        .as_ref()
+        .filter(|e| (1..=OLDEST).contains(&(s.turn - e.turn)));
     let teammate = p
         .lobby(cat)
         .into_iter()
@@ -938,8 +964,9 @@ fn build_view(
         .filter(|(l, _)| !l.board.is_empty())
         .map(|(l, hero)| l.seen(&s, &hero.name));
     let live = live.map(|(l, _)| l);
-    let mut partner = Partner::new(&s, cat, live_board.as_ref().or(p.ally.as_ref()), manual)
-        .with_live(cat, live, manual);
+    // A shared board is up to date. One from the last fight has grown since.
+    let ally = live_board.or_else(|| p.partner(&s, cat));
+    let mut partner = Partner::new(&s, cat, ally.as_ref(), manual).with_live(cat, live, manual);
     if let Some(l) = live {
         let wanted = l.wanted();
         let mut text = format!("Live · {}g · hand {}/10", l.gold, l.hand.len());
@@ -967,7 +994,7 @@ fn build_view(
         v.tabs[1].push(page("Partner live", rows));
     }
     if s.next_partner > 0 && s.next_partner != s.next {
-        partner.rival = p.scouted.get(&s.next_partner)
+        partner.rival = other.as_ref()
     }
     let mut alternatives = vec![];
     let model = profile.map(|prof| &prof.models[usize::from(s.mode == "solo")]);
@@ -1242,7 +1269,7 @@ fn build_view(
         if (calibration || v.ready())
             && let (Some(ally), Some(enemy), Some(other)) = (partner.seen, seen, partner.rival)
             && s.next != s.next_partner
-            && (1..=4).contains(&(s.turn - other.turn))
+            && (1..=OLDEST).contains(&(s.turn - other.turn))
         {
             let us = Seen {
                 board: s.board.clone(),
@@ -1253,9 +1280,10 @@ fn build_view(
             };
             v.team([&us, ally, enemy, other], cat, false, &s);
         }
+        // Boards that already grew with the public averages need no second guess.
         if !v.stale_odds
             && v.odds.is_some()
-            && let Some(enemy) = seen
+            && let Some(enemy) = seen.filter(|e| e.drift.is_none())
         {
             let projected = |id, now: &Seen| {
                 p.prior
@@ -1645,10 +1673,11 @@ fn recruit(
     let mut order = None;
     let ready = matches!(first.kind, "END_TURN" | "FREEZE");
     if s.board.len() > 1 && !s.alternate && s.choices.is_empty() {
-        if let Some(e) = seen.filter(|e| s.turn - e.turn <= 2) {
-            let partners = partner.seen.zip(partner.rival).filter(|(_, other)| {
-                s.next != s.next_partner && (1..=2).contains(&(s.turn - other.turn))
-            });
+        if let Some(e) = seen.filter(|e| e.usable(s.turn)) {
+            let partners = partner
+                .seen
+                .zip(partner.rival)
+                .filter(|(_, other)| s.next != s.next_partner && other.usable(s.turn));
             order = p.position_hint(s, cat, e, partners);
         } else if ready && warnings.is_empty() && !combat::position_sensitive(&s.board, cat) {
             if let Some(i) = s.board.iter().position(|c| {
@@ -2779,6 +2808,76 @@ mod tests {
             }
         ));
         assert_eq!(pages[0].rows.last().unwrap().name, "Hero 2");
+    }
+    #[test]
+    fn old_boards_grow_into_an_estimate_and_are_named_as_such() {
+        let mut cat = Catalog::default();
+        cat.averages.insert(("duos".into(), 7), 100);
+        cat.averages.insert(("duos".into(), 10), 800);
+        let s = State {
+            turn: 10,
+            mode: "duos".into(),
+            health: 30,
+            ..Default::default()
+        };
+        let side = |turn, stats| Seen {
+            turn,
+            tier: 4,
+            board: vec![Card {
+                name: "Minion".into(),
+                attack: stats,
+                health: stats,
+                after_opening: turn < 10,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (us, ally) = (side(10, 60), side(9, 60));
+        let forecast = |grown: bool| {
+            let mut foe = side(7, 10);
+            if grown {
+                foe.drift = crate::drift::Drift::between(&cat, "duos", 7, 10);
+            }
+            let mut v = View::default();
+            v.team([&us, &ally, &foe, &foe], &cat, false, &s);
+            v
+        };
+        let old = forecast(false);
+        assert_eq!((old.stale_odds, old.odds), (true, Some([100, 0, 0])));
+        assert!(old.matchup.contains("mixed leads"));
+        let new = forecast(true);
+        assert!(!new.stale_odds && new.team_odds);
+        // Ten grows to about eighty, but nobody knows whether it is 40 or 160.
+        let [win, _, loss] = new.odds.unwrap();
+        assert!(win >= 10 && loss >= 40, "{win} {loss}");
+        assert_eq!(new.matchup, "Estimate · rivals seen T7/T7, grown to T10");
+        assert_eq!(new.odds, forecast(true).odds);
+        // A minion added for a comparison is new and does not grow.
+        let mut mixed = side(7, 1);
+        mixed.board[0].after_opening = false;
+        mixed.drift = crate::drift::Drift::between(&cat, "duos", 7, 10);
+        let odds =
+            crate::combat::team_forecast([&us, &ally, &mixed, &mixed], &cat, false, 80, 30, 0);
+        assert_eq!(odds.unwrap().odds, [100, 0, 0]);
+    }
+    #[test]
+    fn a_rival_line_tells_the_age_and_the_likely_size() {
+        let line = |age, likely| {
+            Rival {
+                age,
+                likely,
+                ..Default::default()
+            }
+            .seen()
+        };
+        assert_eq!(line(Some(3), Some(637)), "3 turns ago, now ~640");
+        assert_eq!(line(Some(1), Some(98)), "Last turn, now ~98");
+        assert_eq!(line(Some(3), None), "Old board · 3 turns ago");
+        assert_eq!(line(None, None), "Not met yet");
+        assert_eq!(
+            [0, 7, 104, 1_250, 9_960, 15_432].map(about),
+            ["0", "7", "100", "1300", "10k", "15k"]
+        );
     }
     #[test]
     fn duos_only_promotes_a_complete_current_simulation() {

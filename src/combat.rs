@@ -382,6 +382,8 @@ struct Side<'a> {
     tier: i32,
     /// A Timewarped minion is here, so their effects are worth a look.
     warped: bool,
+    /// Growth since this board was seen. Nothing for boards of this turn.
+    drift: Option<crate::drift::Drift>,
 }
 impl<'a> Side<'a> {
     fn new(board: &'a [Card], cat: &'a Catalog, g: Gems) -> Self {
@@ -427,6 +429,7 @@ impl<'a> Side<'a> {
             .find_map(|c| c.shredder_hand.as_deref())
             .unwrap_or_default();
         let mut side = Self {
+            drift: None,
             ledger: None,
             pools,
             deity: None,
@@ -507,9 +510,20 @@ impl<'a> Side<'a> {
             .map(|c| ((c.zone_position - 1).max(0) as usize, Unit::from(c, cat)));
         self.deity = s.deity;
         self.tier = s.tier;
+        self.drift = s.drift;
         self.whelp = s.whelp;
         self.power = s.power;
         self.secrets = traps(&s.secrets);
+    }
+    /// Gives an old board one of its likely sizes. A minion that was only added
+    /// for a comparison is new and stays as it is.
+    fn grow(&mut self, rng: &mut StdRng) {
+        let Some(drift) = self.drift else { return };
+        let scale = drift.scale(rng);
+        for u in self.units.iter_mut().filter(|u| u.opened) {
+            (u.a, u.h) = (scale(u.a), scale(u.h));
+            u.last_health = scale(u.last_health);
+        }
     }
     fn record(&self, kind: &'static str, detail: impl FnOnce() -> String) {
         if let Some(r) = self.recorder {
@@ -2872,6 +2886,7 @@ fn wave_estimate(
     }
     trials(samples, 0, 0, |rng, _| {
         let (mut us, mut them) = (base.clone(), rival.clone());
+        them.grow(rng);
         run_wave(&mut us, &mut them, rng);
         let both_alive = !us.units.is_empty() && !them.units.is_empty();
         // A simulation that hit its attack limit cannot prove a handoff.
@@ -2948,6 +2963,7 @@ pub(crate) fn solo_samples(
     let them = Side::from_seen(enemy, cat);
     trials(samples, s.hp(), s.damage_cap, |rng, _| {
         let (mut a, mut b) = (us.clone(), them.clone());
+        b.grow(rng);
         a.start(rng);
         a.bombs(&mut b, rng);
         fight(&mut a, &mut b, rng);
@@ -2984,6 +3000,9 @@ pub fn team_forecast(
     let sides = boards.map(|s| Side::from_seen(s, cat));
     Some(trials(samples, hp, cap, |rng, i| {
         let [mut us, mut ally, mut them, mut enemy] = sides.clone();
+        for old in [&mut ally, &mut them, &mut enemy] {
+            old.grow(rng);
+        }
         if !known_order {
             us.copy_partner(&ally, rng);
             ally.copy_partner(&us, rng);
@@ -3234,7 +3253,7 @@ pub(crate) fn live_position(
 ) -> Option<Placement> {
     let age = |b: &crate::log::Seen| s.turn - b.turn;
     let mut oldest = age(enemy);
-    if !(1..=2).contains(&oldest)
+    if !enemy.usable(s.turn)
         || us.board.len() < 2
         || enemy.board.is_empty()
         || s.alternate
@@ -3245,7 +3264,7 @@ pub(crate) fn live_position(
     if let Some((ally, rival)) = partners {
         if [ally, rival]
             .iter()
-            .any(|b| !(1..=2).contains(&age(b)) || b.board.is_empty())
+            .any(|b| !b.usable(s.turn) || b.board.is_empty())
         {
             return None;
         }
@@ -3288,6 +3307,7 @@ pub(crate) fn live_position(
         let b = Side::from_seen(enemy, cat);
         Some(trials(n, s.hp(), s.damage_cap, |rng, _| {
             let (mut a, mut b) = (a.clone(), b.clone());
+            b.grow(rng);
             run_wave(&mut a, &mut b, rng);
             (
                 !a.units.is_empty(),

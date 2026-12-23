@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.47 · Odds before a Duos fight
+
+- **Next fight.** Your Duos odds now show before almost every fight. They used to be hidden, because you usually last saw the next team three turns ago. BobAI now estimates how much each board has grown since and lets every simulated fight draw its own size. In seven recorded games the forecast was much closer to the results than the old boards were.
+- **Age and size.** Under each opponent you read how old the board is and what it has probably become, such as *3 turns ago, now ~640*.
+- **More Duos advice.** Lethal warnings, shop comparisons, keep or pass and positioning use the same estimate, so they appear far more often. The planner takes it into account too.
+- **Damage.** Expected damage uses the rival's current Tavern Tier.
+- Solo is unchanged.
+
 ## 0.46 · Your board against the average
 
 - **Average board.** From turn 4 to 12, the advisor sets your board's total Attack and Health beside the average for the turn, for Duos and Solo. Once the turn is spent it says whether you are ahead, of usual size or behind. Turn it off under Overlay.

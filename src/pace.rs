@@ -3,7 +3,7 @@ use crate::model::{Card, Catalog, State, list, num};
 use serde_json::Value;
 use std::{collections::BTreeMap, ops::RangeInclusive};
 
-/// Earlier boards are all alike. Later, hardly anyone reaches the average, because
+/// Turns with a line in the advisor. Earlier boards are all alike. Later, hardly anyone reaches the average, because
 /// a few giant boards carry it.
 const TURNS: RangeInclusive<i32> = 4..=12;
 /// Right after a patch the feed starts over.
@@ -49,7 +49,7 @@ pub fn averages(heroes: &Value) -> BTreeMap<i32, i32> {
     }
     turns
         .into_iter()
-        .filter(|(turn, (_, games))| TURNS.contains(turn) && *games >= GAMES)
+        .filter(|(_, (_, games))| *games >= GAMES)
         .map(|(turn, (stats, games))| (turn, (stats / games).round() as i32))
         .collect()
 }
@@ -62,6 +62,7 @@ pub fn stats(board: &[Card]) -> i64 {
 impl Pace {
     /// None without a public average for this mode and turn.
     pub fn new(s: &State, cat: &Catalog) -> Option<Self> {
+        TURNS.contains(&s.turn).then_some(())?;
         let average = *cat.averages.get(&(s.mode.clone(), s.turn))?;
         (!s.alternate).then(|| Self {
             turn: s.turn,
@@ -106,7 +107,10 @@ mod tests {
     }
     #[test]
     fn heroes_count_by_their_games_and_thin_turns_are_left_out() {
-        assert_eq!(averages(&feed()), BTreeMap::from([(8, 225), (9, 480)]));
+        assert_eq!(
+            averages(&feed()),
+            BTreeMap::from([(3, 15), (8, 225), (9, 480), (13, 4000)])
+        );
         assert!(averages(&Value::Null).is_empty());
     }
     #[test]

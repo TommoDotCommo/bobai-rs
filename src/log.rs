@@ -64,6 +64,10 @@ pub struct Seen {
     pub tier: i32,
     pub board: Vec<Card>,
     pub gems: Gems,
+    /// Set while planning for a fight that comes after this sighting. Recorded
+    /// boards never have it.
+    #[serde(skip)]
+    pub drift: Option<crate::drift::Drift>,
 }
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Wave {
@@ -1484,6 +1488,7 @@ impl Parser {
         let dummy = self.dummy();
         let turn = s.turn;
         let left = Seen {
+            drift: None,
             creation: None,
             reanimation: None,
             unopposed: reserve && !s.board.is_empty(),
@@ -1498,6 +1503,7 @@ impl Parser {
             board: s.board,
         };
         let right = Seen {
+            drift: None,
             creation: None,
             reanimation: None,
             unopposed: reserve && !s.opponent_board.is_empty(),
@@ -1684,6 +1690,48 @@ impl Parser {
             self.second = Some(wave.clone());
         }
         self.wave = Some(wave);
+    }
+    /// A rival's last seen board as it may stand in this turn's fight.
+    pub fn rival(&self, s: &State, id: i32, cat: &Catalog) -> Option<Seen> {
+        Some(self.expected(s, id, self.scouted.get(&id)?, cat))
+    }
+    /// The same for the partner, unless Duos Link shares the live board.
+    pub fn partner(&self, s: &State, cat: &Catalog) -> Option<Seen> {
+        Some(self.expected(s, s.partner, self.ally.as_ref()?, cat))
+    }
+    /// Solo keeps the board as it was, because no recorded Solo game has checked
+    /// the growth yet.
+    fn expected(&self, s: &State, id: i32, seen: &Seen, cat: &Catalog) -> Seen {
+        let mut b = seen.clone();
+        if s.mode != "duos" || s.turn <= b.turn {
+            return b;
+        }
+        // The newest one counts, as in the standings.
+        let hero = self.entities.values().rev().find(|e| {
+            e.s("CARDTYPE") == "HERO"
+                && matches!(e.s("ZONE"), "PLAY" | "SETASIDE")
+                && e.n("PLAYER_ID") == id
+                && e.yes("PLAYER_LEADERBOARD_PLACE")
+        });
+        // Everyone can see a rival's Tavern Tier on the leaderboard. It decides the
+        // damage. Notes about the partner name the turn their tier was seen.
+        if id != s.partner {
+            b.tier = b.tier.max(hero.map_or(0, |e| e.n("PLAYER_TECH_LEVEL")));
+        }
+        let out = hero.is_some_and(|e| e.hp() + e.n("ARMOR") <= 0);
+        let idle = (self.prior.get(&id)).is_some_and(|old| crate::drift::stopped(old, seen));
+        b.drift = if out || idle {
+            Some(crate::drift::Drift::STOPPED)
+        } else {
+            crate::drift::Drift::between(cat, &s.mode, b.turn, s.turn).map(|d| {
+                if id == s.partner {
+                    d
+                } else {
+                    d.against(s.turn - b.turn)
+                }
+            })
+        };
+        b
     }
     pub fn lobby(&self, cat: &Catalog) -> Vec<(i32, i32, Card, i32, i32, String)> {
         let mut rows = BTreeMap::new();
@@ -1909,6 +1957,82 @@ mod attack_tests {
         assert_eq!(p.secrets(5), vec!["TB_Bacon_Secrets_15"]);
         p.set(4, "ZONE", "GRAVEYARD", &cat);
         assert!(p.secrets(5).is_empty());
+    }
+    #[test]
+    fn a_rival_is_expected_to_have_grown_unless_nobody_plays() {
+        let mut cat = Catalog::default();
+        for (turn, stats) in [(6, 50), (7, 100), (8, 150), (9, 300), (10, 600)] {
+            for mode in ["duos", "solo"] {
+                cat.averages.insert((mode.into(), turn), stats);
+            }
+        }
+        let seen = |turn, attack| Seen {
+            turn,
+            tier: 3,
+            board: vec![Card {
+                card_id: "A".into(),
+                attack,
+                health: 10,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut p = Parser::default();
+        // Entity 1 is a hero the rival no longer plays.
+        for (key, id, player, health) in [
+            ("replaced", 1, "5", "0"),
+            ("partner", 2, "2", "20"),
+            ("rival", 5, "5", "20"),
+        ] {
+            let tags = [
+                ("CARDTYPE", "HERO"),
+                ("ZONE", "PLAY"),
+                ("PLAYER_ID", player),
+                ("PLAYER_LEADERBOARD_PLACE", "1"),
+                ("PLAYER_TECH_LEVEL", "5"),
+                ("HEALTH", health),
+            ];
+            let e = Entity {
+                id,
+                key: key.into(),
+                tags: HashMap::from(tags.map(|(k, v)| (k.into(), v.into()))),
+            };
+            p.entities.insert(id, e);
+        }
+        p.scouted.insert(5, seen(7, 20));
+        p.ally = Some(seen(9, 20));
+        let mut s = State {
+            mode: "duos".into(),
+            turn: 10,
+            partner: 2,
+            ..Default::default()
+        };
+        // The leaderboard shows the tier of today. Stats grow with the averages.
+        let b = p.rival(&s, 5, &cat).unwrap();
+        assert_eq!((b.tier, b.turn, b.board[0].attack), (5, 7, 20));
+        assert!(b.usable(10) && (100..150).contains(&b.likely().unwrap()));
+        let ally = p.partner(&s, &cat).unwrap();
+        assert_eq!(ally.tier, 3);
+        assert!((45..60).contains(&ally.likely().unwrap()));
+        assert!(p.rival(&s, 6, &cat).is_none());
+        // Without an average the old rule holds.
+        s.turn = 11;
+        assert!(!p.rival(&s, 5, &cat).unwrap().usable(11));
+        s.turn = 10;
+        s.mode = "solo".into();
+        let solo = p.rival(&s, 5, &cat).unwrap();
+        assert!(solo.drift.is_none() && !solo.usable(10) && solo.tier == 3);
+        s.mode = "duos".into();
+        // The same board twice means that the player has left.
+        p.prior.insert(5, seen(4, 20));
+        let left = p.rival(&s, 5, &cat).unwrap();
+        assert!(left.usable(10) && left.likely().is_none());
+        p.prior.clear();
+        assert!(p.rival(&s, 5, &cat).unwrap().likely().is_some());
+        p.set(5, "DAMAGE", "20", &cat);
+        assert!(p.rival(&s, 5, &cat).unwrap().likely().is_none());
+        // The recording itself stays as it was seen.
+        assert!(p.scouted[&5].drift.is_none() && p.scouted[&5].tier == 3);
     }
     #[test]
     fn phase_end_clears_both_fights() {

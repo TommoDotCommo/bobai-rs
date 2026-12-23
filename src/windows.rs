@@ -2827,7 +2827,8 @@ unsafe fn scenes(ui: &mut Ui, cat: &Catalog, v: &View, rect: &RECT, folder: &Pat
                 .take(6 - i)
                 .cloned()
                 .collect(),
-            age: Some([1, 4][i]),
+            age: Some([1, 3][i]),
+            likely: Some([430, 12_600][i]),
         })
         .collect();
     shoot("ready", &late, &s, true, None);

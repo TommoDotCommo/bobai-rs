@@ -172,14 +172,16 @@ impl Step {
         played: i32,
         target: i32,
     ) -> Self {
-        let mut partner = Partner::new(&s, cat, p.ally.as_ref(), None);
+        // The same boards as in the live view.
+        let ally = p.partner(&s, cat);
+        let [seen, other] = [s.next, s.next_partner].map(|id| p.rival(&s, id, cat));
+        let mut partner = Partner::new(&s, cat, ally.as_ref(), None);
         if s.next_partner != s.next {
-            partner.rival = p.scouted.get(&s.next_partner)
+            partner.rival = other.as_ref()
         }
-        let seen = p
-            .scouted
-            .get(&s.next)
-            .filter(|x| (1..=4).contains(&(s.turn - x.turn)));
+        let seen = seen
+            .as_ref()
+            .filter(|x| (1..=crate::drift::OLDEST).contains(&(s.turn - x.turn)));
         let moves = planner::advise(&s, cat, seen, &partner, &mut vec![]);
         let plan = moves.iter().map(|a| a.text.clone()).collect();
         let suggestion = moves.into_iter().next().unwrap_or_default();
