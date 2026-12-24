@@ -172,7 +172,7 @@ impl Desk {
                     (
                         &mut s.hotkeys,
                         "Hotkeys in Hearthstone",
-                        "Ctrl Shift with A, B, F, Left or Right. Press F1 for the list",
+                        "Ctrl Shift with A, B, F, W, Left or Right. Press F1 for the list",
                     ),
                     (
                         &mut hide,

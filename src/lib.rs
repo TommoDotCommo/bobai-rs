@@ -14,6 +14,7 @@ pub mod drill;
 pub mod economy;
 pub mod endgame;
 pub mod find;
+pub mod flags;
 pub mod game;
 pub mod history;
 pub mod ink;

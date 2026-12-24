@@ -33,6 +33,17 @@ pub(super) fn now() -> f64 {
             + t.wMilliseconds as f64 / 1000.
     }
 }
+/// The local date and time, down to the minute.
+pub(super) fn date() -> String {
+    unsafe {
+        let mut t = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+        format!(
+            "{}-{:02}-{:02} {:02}:{:02}",
+            t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute
+        )
+    }
+}
 /// A window that keeps its picture, so only its strength changes in a fade.
 struct Sprite {
     window: Window,

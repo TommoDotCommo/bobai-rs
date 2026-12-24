@@ -195,7 +195,7 @@ pub(super) fn backdrop(ctx: &egui::Context, up: f32, inside: bool, menu: f32) {
     let t = if inside {
         texture(ctx, "inside", include_bytes!("../assets/inside.jpg"), false)
     } else {
-        texture(ctx, "tavern", include_bytes!("../assets/tavern.png"), false)
+        texture(ctx, "tavern", include_bytes!("../assets/tavern.jpg"), false)
     };
     let r = Rect::from_min_max(pos2(0., bar - horizon(screen)), pos2(screen.right(), bar));
     let shape = r.aspect_ratio() / t.aspect_ratio();
@@ -219,6 +219,77 @@ pub(super) fn backdrop(ctx: &egui::Context, up: f32, inside: bool, menu: f32) {
     let top = Rect::from_min_max(pos2(menu, bar), pos2(r.right(), bar + 22.));
     counter(&p, top);
 }
+/// The shelf behind the title of a plain page, with the things that belong to it.
+/// `busy` is how much of its right side is covered by controls.
+pub(super) fn shelf(ctx: &egui::Context, page: usize, menu: f32, narrow: bool, busy: f32) {
+    let screen = ctx.screen_rect();
+    let p = ctx.layer_painter(egui::LayerId::background());
+    p.rect_filled(screen, 0., INK);
+    let board = shelf_board(narrow);
+    // The empty shelf repeats along the page.
+    let t = texture(ctx, "shelf", include_bytes!("../assets/shelf.jpg"), true);
+    let wall = Rect::from_min_max(pos2(menu, 0.), pos2(screen.right(), board));
+    let times = wall.width() / (board * t.aspect_ratio());
+    let part = Rect::from_min_max(pos2(0., 0.), pos2(times, 1.));
+    p.image(t.id(), wall, part, Color::WHITE);
+    let t = texture(
+        ctx,
+        "shelves",
+        include_bytes!("../assets/shelves.jpg"),
+        false,
+    );
+    let n = SHELVES.len() as f32;
+    let wide = board * t.aspect_ratio() * n;
+    let left = screen.right() - busy - wide;
+    if left > menu + 110. {
+        let row = SHELVES.iter().position(|p| *p == page).unwrap_or(11) as f32;
+        // A little inside its row, so that no neighbour shines through.
+        let e = 3. / t.size_vec2().y;
+        let mut m = egui::Mesh::with_texture(t.id());
+        // Both ends melt into the empty shelf.
+        for (x, alpha) in [(0., 0.), (0.09, 1.), (0.91, 1.), (1., 0.)] {
+            for (y, v) in [(0., row / n + e), (board, (row + 1.) / n - e)] {
+                m.vertices.push(egui::epaint::Vertex {
+                    pos: pos2(left + wide * x, y),
+                    uv: pos2(x, v),
+                    color: Color::WHITE.gamma_multiply(alpha),
+                });
+            }
+        }
+        for i in [0, 2, 4] {
+            m.add_triangle(i, i + 1, i + 2);
+            m.add_triangle(i + 1, i + 2, i + 3);
+        }
+        p.add(egui::Shape::mesh(m));
+    }
+    let edge = if narrow { 8. } else { 12. };
+    counter(
+        &p,
+        Rect::from_min_size(pos2(menu, board), vec2(screen.right() - menu, edge)),
+    );
+}
+/// How far down the shelf behind the title lies.
+pub(super) fn shelf_board(narrow: bool) -> f32 {
+    if narrow { 56. } else { 76. }
+}
+/// The painted shelves from top to bottom, by page. The last one is for a live game.
+const SHELVES: [usize; 12] = [
+    REPLAY, FLAGS, DRILLS, TABLE, SIMULATOR, CARDS, BUILDS, NOTES, OVERLAY, LINK, DATA, LIVE,
+];
+/// Some night behind MechaBob, so that he stands out from the copper around him.
+fn shade(p: &egui::Painter, foot: Pos2, high: f32) {
+    let c = foot - vec2(0., high * 0.5);
+    let around = p.with_clip_rect(Rect::from_min_max(
+        pos2(0., 0.),
+        pos2(f32::INFINITY, foot.y),
+    ));
+    glow(
+        &around,
+        c,
+        vec2(0.86, 0.8) * high,
+        Color::from_rgba_unmultiplied(9, 14, 28, 235),
+    );
+}
 /// Text on the painting, down to the bar. Returns the button that was pressed.
 pub(super) fn scene(
     ui: &mut Panel,
@@ -236,6 +307,7 @@ pub(super) fn scene(
     let high = ((bar - start.y) * 0.62).clamp(120., 230.);
     if area.width() > 640. {
         let foot = pos2(area.right() - high * BROAD * 0.5 - 6., bar + 1.);
+        shade(p, foot, high);
         bob(p, mood, foot, high);
     }
     let g = p.layout_no_wrap(title.into(), font, CREAM);
@@ -455,6 +527,7 @@ impl Desk {
             let high = stage.min((bar - start.y) * 0.62);
             let foot = pos2(area.right() - high * BROAD * 0.5 - 4., bar + 1.);
             let mood = Mood::finish(g.place, g.mode == "duos");
+            shade(ui.painter(), foot, high);
             bob(ui.painter(), mood, foot, high);
         }
         // The board that finished the game stands on the counter.
@@ -484,6 +557,7 @@ impl Desk {
         let second = if wide { total - gap - first } else { total };
         let mut left = |desk: &mut Self, ui: &mut Panel| {
             desk.lesson(ui);
+            desk.flags_hint(ui);
             if desk.records.is_empty() {
                 return;
             }

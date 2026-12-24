@@ -75,7 +75,7 @@ mod scout;
 #[path = "stage.rs"]
 mod stage;
 use hud::*;
-use mechabob::second::Second;
+use mechabob::{flags::Flag, second::Second};
 // Colours are 0xBBGGRR and match the Control Centre.
 /// Keep a picture's own transparency instead of blending it.
 const CLEAR: u32 = u32::MAX;
@@ -1044,6 +1044,11 @@ struct Ui {
     speaks: bool,
     /// A short word in the header after a shortcut.
     notice: Option<(String, Instant)>,
+    flags: mechabob::flags::Book,
+    /// The last move that was on screen, for a flag that comes a little late.
+    last: Option<mechabob::flags::Flag>,
+    /// Whether the advice on screen has a flag. Empty while there is none.
+    flagged: Option<bool>,
 }
 impl Ui {
     unsafe fn new(settings: Settings, images: Images) -> Self {
@@ -1085,6 +1090,37 @@ impl Ui {
             guides: guides::Guides::new(),
             speaks: true,
             notice: None,
+            flags: Default::default(),
+            last: None,
+            flagged: None,
+        }
+    }
+    /// Keeps the advice on screen for later, or lets go of it again.
+    fn flag(&mut self, v: &View) {
+        let shown = Flag::of(v, &guides::date()).filter(|_| self.speaks);
+        let late = shown.is_none();
+        let text = match shown.or_else(|| self.last.clone()) {
+            None => "Nothing to flag",
+            Some(flag) => match self.flags.toggle(flag) {
+                Ok(true) if late => "Last move flagged",
+                Ok(true) => "Flagged",
+                Ok(false) => "Flag removed",
+                Err(e) => {
+                    eprintln!("Flag not saved · {e}");
+                    "Flag not saved"
+                }
+            },
+        };
+        self.notice = Some((text.into(), Instant::now()));
+    }
+    fn look_for_flag(&mut self, v: &View) {
+        let s = v.build_state.as_ref().or(v.visit.as_ref());
+        self.flagged = s
+            .filter(|_| self.speaks && !v.plan.is_empty())
+            .map(|s| self.flags.at(s).is_some());
+        // Ending the turn is rarely the move that went wrong.
+        if self.flagged.is_some() && v.plan.iter().any(|a| a.kind != "END_TURN") {
+            self.last = Flag::of(v, &guides::date());
         }
     }
     unsafe fn hide(&mut self) {
@@ -1174,6 +1210,7 @@ impl Ui {
         self.hits.clear();
         self.scout_hits.clear();
         self.place(screen);
+        self.look_for_flag(v);
         if v.context.is_empty() {
             self.guide = None;
         } else if let Some(guide) = v.tabs[3].iter().find(|p| p.title == "Build guide") {
@@ -1185,7 +1222,7 @@ impl Ui {
         let head = Surface::new(ADVISOR_WIDTH, HEAD);
         let quiet = !self.speaks && (v.picking || !v.plan.is_empty());
         let notice = self.notice.as_ref().map(|(text, _)| text.as_str());
-        head.advisor_header(v, s, self.align.is_some(), quiet, notice);
+        head.advisor_header(v, s, self.align.is_some(), quiet, notice, self.flagged);
         self.right.show(&head, x, y, HEAD);
         // Attach resources to the draggable advisor, moving below the header
         // only when the saved position leaves no room above it.
@@ -2125,7 +2162,7 @@ impl Ui {
             ("Last call before the shop closes", &mut s.last_call),
             ("Flash triples and key cards", &mut s.flash),
             ("Sound for flashed cards", &mut s.sound),
-            ("Hotkeys · Ctrl+Shift+A, B, F, ← →", &mut s.hotkeys),
+            ("Hotkeys · Ctrl+Shift+A, B, F, W, ← →", &mut s.hotkeys),
         ];
         const SIZES: [i32; 6] = [80, 90, 100, 115, 130, 150];
         let mut items: Vec<_> = flags
@@ -2262,10 +2299,13 @@ impl Hotkeys {
     const NEXT: usize = 3;
     const PREVIOUS: usize = 4;
     const ASSIST: usize = 5;
-    const KEYS: [(usize, u32); 5] = [
+    /// W for wrong.
+    const FLAG: usize = 6;
+    const KEYS: [(usize, u32); 6] = [
         (Self::ASSIST, b'A' as u32),
         (Self::HIDE, b'B' as u32),
         (Self::FOCUS, b'F' as u32),
+        (Self::FLAG, b'W' as u32),
         (Self::NEXT, VK_RIGHT as u32),
         (Self::PREVIOUS, VK_LEFT as u32),
     ];
@@ -2330,6 +2370,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             return preview(&mut ui, &cat, &logs, Path::new(&folder), root);
         }
         ui.pin = load_pin(root, &cat);
+        ui.flags = mechabob::flags::Book::open(root);
         recover(cat.clone(), root, &logs);
         let mut paused = false;
         let supervised = env::args().nth(1).as_deref() == Some("game-worker");
@@ -2565,6 +2606,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                             let title = ui.settings.assist.title();
                             ui.notice = Some((title.into(), Instant::now()));
                         }
+                        Hotkeys::FLAG => ui.flag(&v),
                         key => ui.cycle(&v, key == Hotkeys::NEXT),
                     }
                     ui.settings.save(&cfg);
@@ -2645,6 +2687,12 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                                 // A Control Centre that is already open reads this too.
                                 let _ = fs::write(root.join(centre::DOOR), "replay");
                                 let _ = launch("centre");
+                            } else if !left
+                                && (170..205).contains(&x)
+                                && ui.flagged.is_some()
+                                && ui.align.is_none()
+                            {
+                                ui.flag(&v);
                             } else if !left && x >= 205 && ui.align.is_none() {
                                 ui.settings.focus = !ui.settings.focus;
                                 ui.settings.compact = false;
@@ -2730,6 +2778,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             }
             if last_check.elapsed() > Duration::from_millis(750) && drag.is_none() {
                 last_check = Instant::now();
+                dirty |= ui.flags.refresh();
                 let pin = load_pin(root, &cat);
                 if pin != ui.pin {
                     ui.pin = pin;
@@ -2751,6 +2800,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                     ui.guide = None;
                     ui.last_shop = None;
                     ui.browser.open = false;
+                    ui.last = None;
                     game_no = game;
                     if ui.manual.take().is_some() {
                         let _ = send.send(None);
@@ -2905,6 +2955,8 @@ unsafe fn scenes(ui: &mut Ui, cat: &Catalog, v: &View, rect: &RECT, folder: &Pat
         ui.speaks = speaks;
         ui.settings.motion = false;
         ui.refresh_pin(v, cat);
+        let flag = Flag::of(v, "").filter(|_| name == "flagged");
+        ui.flags.flags = flag.into_iter().collect();
         ui.paint(v, rect, true);
         let pointer = at.map(|spot| {
             let t = Table {
@@ -2938,6 +2990,7 @@ unsafe fn scenes(ui: &mut Ui, cat: &Catalog, v: &View, rect: &RECT, folder: &Pat
         ..Default::default()
     };
     shoot("move", v, &s, true, None);
+    shoot("flagged", v, &s, true, None);
     shoot("quiet", v, &s, false, None);
     let mut ahead = v.clone();
     ahead.second = Some(Second::Same);

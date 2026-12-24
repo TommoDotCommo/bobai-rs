@@ -25,7 +25,7 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: usize, l: isize) -> is
 }
 
 pub const PAUSE: u32 = WM_APP + 43;
-pub const CENTRE: &str = "MechaBob  •  Control centre";
+pub const CENTRE: &str = "MechaBob  •  Control Centre";
 
 pub fn singleton(name: &str) -> Result<bool> {
     unsafe {
@@ -52,7 +52,7 @@ pub fn focus_centre() -> bool {
         false
     }
 }
-/// Give the Control centre window the icons drawn for its title bar and taskbar
+/// Give the Control Centre window the icons drawn for its title bar and taskbar
 /// button. eframe would shrink one large picture for both.
 pub fn dress_centre() {
     unsafe {
@@ -82,7 +82,7 @@ unsafe fn open_centre(h: HWND) {
     {
         MessageBoxW(
             h,
-            wide(&format!("Could not open Control centre: {e}")).as_ptr(),
+            wide(&format!("Could not open Control Centre: {e}")).as_ptr(),
             wide("MechaBob").as_ptr(),
             MB_ICONERROR,
         );
@@ -220,7 +220,7 @@ pub fn run() -> Result<()> {
                 SetWindowTextW(h, wide(label).as_ptr());
                 icon.hIcon = if picture.is_null() { active } else { picture };
                 let tip = wide(&format!(
-                    "MechaBob · {label}\n{detail}\nClick for Control centre"
+                    "MechaBob · {label}\n{detail}\nClick for Control Centre"
                 ));
                 icon.szTip.fill(0);
                 icon.szTip[..tip.len()].copy_from_slice(&tip);
@@ -241,7 +241,7 @@ pub fn run() -> Result<()> {
                         GetCursorPos(&mut pt);
                         SetForegroundWindow(h);
                         let mut items =
-                            vec![format!("{label} · {detail}"), "Open Control centre".into()];
+                            vec![format!("{label} · {detail}"), "Open Control Centre".into()];
                         if failed {
                             items.push("Retry tracker".into());
                         } else if label == "Tracking" || paused {

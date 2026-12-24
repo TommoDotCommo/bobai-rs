@@ -780,13 +780,13 @@ pub(super) fn rope(p: &egui::Painter, r: Rect, left: f32, time: f64) {
 /// The edge of the bar: one plank across the page under a riveted brass rail.
 pub(super) fn counter(p: &egui::Painter, r: Rect) {
     fade(p, r, WOOD[1], WOOD[2]);
-    let rail = Rect::from_min_size(r.min, vec2(r.width(), 7.));
+    let rail = Rect::from_min_size(r.min, vec2(r.width(), (r.height() * 0.45).min(7.)));
     let (upper, lower) = rail.split_top_bottom_at_fraction(0.4);
     let bright = Color::from_rgb(255, 222, 134);
     fade(p, upper, Color::from_rgb(214, 146, 58), bright);
     fade(p, lower, bright, Color::from_rgb(138, 82, 30));
     let mut x = r.left() + 60.;
-    while x < r.right() {
+    while r.height() > 20. && x < r.right() {
         rivet(p, pos2(x, r.top() + 14.5), 2.6);
         x += 120.;
     }

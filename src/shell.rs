@@ -16,11 +16,12 @@ pub(super) const LINK: usize = 9;
 pub(super) const NOTES: usize = 10;
 pub(super) const DRILLS: usize = 11;
 pub(super) const TABLE: usize = 12;
+pub(super) const FLAGS: usize = 13;
 /// Page numbers are fixed. The menu lists them in this order.
-pub(super) const ORDER: [usize; 12] = [
-    HOME, LIVE, REPLAY, DRILLS, TABLE, SIMULATOR, CARDS, BUILDS, NOTES, OVERLAY, LINK, DATA,
+pub(super) const ORDER: [usize; 13] = [
+    HOME, LIVE, REPLAY, FLAGS, DRILLS, TABLE, SIMULATOR, CARDS, BUILDS, NOTES, OVERLAY, LINK, DATA,
 ];
-pub(super) const MENU: [&str; 13] = [
+pub(super) const MENU: [&str; 14] = [
     "Home",
     "Live game",
     "Replay",
@@ -34,6 +35,7 @@ pub(super) const MENU: [&str; 13] = [
     "Notes",
     "Drills",
     "Practice table",
+    "Flags",
 ];
 const KEYS: [(&str, &[(&str, &str)]); 4] = [
     (
@@ -70,6 +72,7 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
             ("Ctrl Shift A", "Choose when MechaBob speaks up"),
             ("Ctrl Shift B", "Hide or show MechaBob"),
             ("Ctrl Shift F", "Switch Focus and Details"),
+            ("Ctrl Shift W", "Flag the advice on screen as wrong"),
             ("Ctrl Shift ←  →", "Change tracker tab"),
         ],
     ),
@@ -252,6 +255,19 @@ impl Desk {
                     .inner_margin(14),
             )
             .show(ctx, |ui| {
+                let wall = ui.max_rect().expand(14.);
+                let p = ui.painter().with_clip_rect(wall);
+                if !self.scenic() {
+                    planks(&p, wall);
+                    p.rect_filled(wall, 0., Color::from_rgba_unmultiplied(10, 16, 32, 205));
+                }
+                let post = egui::Rect::from_min_max(wall.right_top() - vec2(3., 0.), wall.max);
+                sweep(
+                    &p,
+                    post,
+                    Color::from_rgb(232, 172, 82),
+                    Color::from_rgb(112, 66, 28),
+                );
                 egui::TopBottomPanel::bottom("tracker")
                     .frame(egui::Frame::new())
                     .show_separator_line(false)
@@ -279,7 +295,7 @@ impl Desk {
                                 );
                                 ui.painter().line_segment(
                                     [r.left_center() + vec2(6., 0.), r.right_center()],
-                                    egui::Stroke::new(1.0_f32, EDGE_LINE),
+                                    egui::Stroke::new(1.0_f32, COPPER.gamma_multiply(0.5)),
                                 );
                             }
                             if nav(ui, i, MENU[i], i == page, row) {
@@ -412,6 +428,7 @@ impl Desk {
         for i in ORDER {
             let extra = match i {
                 REPLAY => "match history games review",
+                FLAGS => "wrong advice better move bug report first games checklist",
                 SIMULATOR => "combat fight odds board code",
                 NOTES => "remember reminder tips",
                 DRILLS => "train quiz practice mistakes repeat",

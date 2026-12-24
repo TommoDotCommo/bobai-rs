@@ -127,7 +127,7 @@ fn run_app() -> Result<()> {
     );
     if matches!(cmd, "--help" | "help" | "-h") {
         println!(
-            "mechabob check | combat-check | combat-auto | engine-check [--details] | engine-play [GAMES] | engine-games [GAMES [PLAYER PLAYER]] | engine-boards [GAMES [PLAYER]] | engine-learn | insights | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
+            "mechabob check | combat-check | combat-auto | engine-check [--details] | engine-play [GAMES] | engine-games [GAMES [PLAYER PLAYER]] | engine-boards [GAMES [PLAYER]] | engine-learn | insights | flags | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
         );
         return Ok(());
     }
@@ -196,6 +196,37 @@ fn run_app() -> Result<()> {
                 "{} games reused · {} cases reproduced · {} unmatched · {} blocked · {} regressions",
                 c.reused, c.passed, c.unresolved, c.blocked, c.regressed
             );
+        }
+        "flags" => {
+            use mechabob::{flags, second};
+            let book = flags::Book::open(&root);
+            let rules = mechabob::game::rules::Rules::new(&cat);
+            for flag in &book.flags {
+                print!("{}", flag.report());
+                if let Some(a) = flag.today(&cat).first() {
+                    println!("MechaBob v{} without scouting: {}", flags::VERSION, a.text);
+                }
+                if second::fits(&flag.state) {
+                    let go = std::sync::atomic::AtomicBool::new(false);
+                    let plan = flag.actions();
+                    let x = second::consider(&flag.state, &flag.ally, &plan, &cat, &rules, &go);
+                    if let Some(a) = flags::Ahead::of(&x) {
+                        println!("Looking ahead v{}: {}", flags::VERSION, a.text());
+                    }
+                }
+                println!();
+            }
+            let t = flags::Tally::of(&book.flags);
+            println!(
+                "{} flags · {} with a better move · looking ahead found it in {} of {}",
+                book.flags.len(),
+                t.answered,
+                t.ahead,
+                t.judged
+            );
+            if !book.checks.is_empty() {
+                print!("\n{}", book.findings());
+            }
         }
         "engine-play" => {
             let rules = mechabob::game::rules::Rules::new(&cat);
@@ -664,7 +695,7 @@ fn main() -> Result<()> {
             MessageBoxW(
                 std::ptr::null_mut(),
                 message.as_ptr(),
-                windows_sys::w!("BobAI Rust"),
+                windows_sys::w!("MechaBob"),
                 MB_ICONERROR,
             );
         }

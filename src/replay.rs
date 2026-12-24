@@ -300,18 +300,35 @@ fn scrubber(
     });
 }
 /// What you did beside what MechaBob wanted.
-/// Returns true when the player wants to remember this decision.
-fn verdict(ui: &mut Panel, step: &mechabob::coach::Step, result: Option<&String>) -> bool {
+/// Returns whether the player wants to remember this decision, or to flag it.
+fn verdict(
+    ui: &mut Panel,
+    step: &mechabob::coach::Step,
+    result: Option<&String>,
+    flagged: bool,
+) -> [bool; 2] {
     let s = &step.state;
     ui.add_space(4.);
-    let remember = bar(ui, |ui| {
+    let asked = bar(ui, |ui| {
         resources(ui, s);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let remember = ui
                 .button("Remember this")
                 .on_hover_text("Write a note that comes back in the game at this moment")
                 .clicked();
-            if let Some(result) = result {
+            let flag = !step.suggested.is_empty() && {
+                let (name, tip) = if flagged {
+                    ("Flagged", "Open this flag")
+                } else {
+                    (
+                        "Flag advice",
+                        "MechaBob is wrong here. Say later what was better",
+                    )
+                };
+                ui.button(name).on_hover_text(tip).clicked()
+            };
+            // The chart above says it too, in case there is no room.
+            if let Some(result) = result.filter(|_| ui.available_width() > 130.) {
                 ui.add_space(6.);
                 ui.label(
                     Text::new(match result.as_str() {
@@ -324,7 +341,7 @@ fn verdict(ui: &mut Panel, step: &mechabob::coach::Step, result: Option<&String>
                     .color(result_color(result)),
                 );
             }
-            remember
+            [remember, flag]
         })
         .inner
     });
@@ -340,8 +357,10 @@ fn verdict(ui: &mut Panel, step: &mechabob::coach::Step, result: Option<&String>
         });
     } else {
         ui.columns(2, |cols| {
-            tag(&mut cols[0], "You");
-            styled(&mut cols[0], step.spoken(), 22., CREAM);
+            cols[0].vertical(|ui| {
+                tag(ui, "You");
+                styled(ui, step.spoken(), 22., CREAM);
+            });
             cols[1].horizontal(|ui| {
                 head(ui, Mood::Ready, 21.);
                 ui.vertical(|ui| {
@@ -359,7 +378,7 @@ fn verdict(ui: &mut Panel, step: &mechabob::coach::Step, result: Option<&String>
         styled(ui, &step.detail, 15.5, MUTED);
     }
     ui.add_space(6.);
-    remember
+    asked
 }
 /// A page with nothing to show yet, and the way forward.
 pub(super) fn empty(ui: &mut Panel, title: &str, text: &str, button: &str) -> bool {
@@ -435,6 +454,7 @@ impl Desk {
             return;
         }
         self.game = self.game.min(self.records.len() - 1);
+        self.sync_flags();
         self.preview_step();
         let (name, tape) = &self.records[self.game];
         if tape.steps.is_empty() {
@@ -453,7 +473,8 @@ impl Desk {
         );
         let step = &tape.steps[self.step];
         let s = &step.state;
-        let remember = verdict(ui, step, tape.fights.get(&s.turn));
+        let flagged = self.flags.has(s);
+        let [remember, flag] = verdict(ui, step, tape.fights.get(&s.turn), flagged);
         self.art.table(
             ui,
             s,
@@ -472,6 +493,9 @@ impl Desk {
         let name = name.clone();
         if remember {
             self.note_from(self.game, self.step);
+        }
+        if flag {
+            self.flag_step(self.game, self.step);
         }
         match self.tab {
             0 => self.decision_tab(ui, &name),

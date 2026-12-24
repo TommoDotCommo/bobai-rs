@@ -279,6 +279,9 @@ pub struct View {
     pub badges: Vec<Badge>,
     #[serde(skip)]
     pub build_state: Option<Box<State>>,
+    /// The Timewarped Tavern. Its cards lie elsewhere, so nothing is drawn on it.
+    #[serde(skip)]
+    pub visit: Option<Box<State>>,
     pub picking: bool,
     #[serde(skip)]
     pub tabs: [Vec<Page>; 6],
@@ -1341,8 +1344,13 @@ fn build_view(
     if matches!(s.phase.as_str(), "recruit" | "pick") {
         v.loose = crate::moment::loose_ends(&s, &v.plan);
     }
-    if !calibration && matches!(s.phase.as_str(), "recruit" | "pick") && !s.alternate {
-        v.build_state = Some(Box::new(s));
+    if !calibration && matches!(s.phase.as_str(), "recruit" | "pick") {
+        let place = if s.alternate {
+            &mut v.visit
+        } else {
+            &mut v.build_state
+        };
+        *place = Some(Box::new(s));
     }
     v
 }

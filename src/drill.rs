@@ -54,7 +54,7 @@ impl Move {
         Self::new(a.kind, a.target_entity_id)
     }
     /// Two copies of a card are the same choice.
-    fn like(self, other: Self, s: &State) -> bool {
+    pub(crate) fn like(self, other: Self, s: &State) -> bool {
         self.kind == other.kind
             && (self.card == other.card
                 || s.get(self.card)

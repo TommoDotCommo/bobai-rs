@@ -266,6 +266,7 @@ impl Surface {
         align: bool,
         quiet: bool,
         notice: Option<&str>,
+        flag: Option<bool>,
     ) {
         self.lamp(HEAD);
         if align {
@@ -304,7 +305,15 @@ impl Surface {
             } else {
                 ("Your move", IVORY)
             };
-            self.title(49, 21, 154, 21, color, title, DT_LEFT);
+            // The flag makes room for a word after a shortcut.
+            let flag = flag.filter(|_| notice.is_none());
+            let wide = if flag.is_some() { 124 } else { 154 };
+            let size = if title.len() > 15 { 18 } else { 21 };
+            self.title(49, 21, wide, size, color, title, DT_LEFT);
+            if let Some(on) = flag {
+                let tone = if on { ink::RARE } else { ASH };
+                self.glyph(Glyph::Flag, 178, 11, 20, tone);
+            }
             self.round(207, 7, 86, 28, 8, EDGE);
             self.round(208, 8, 84, 26, 7, RAISED);
             self.center(

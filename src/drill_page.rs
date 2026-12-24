@@ -89,6 +89,116 @@ fn progress(ui: &mut Panel, total: usize, done: &[Done], open: bool) {
         ui.painter().rect_filled(at, 4., color);
     }
 }
+/// The table with a button for every move that needs no card. Returns the move
+/// that was selected. A drill has larger cards and a key for each button. Elsewhere
+/// `known` is the kind of move MechaBob made, and its button glows.
+pub(super) fn ask(
+    ui: &mut Panel,
+    art: &mut Art,
+    s: &State,
+    title: &str,
+    [you, bob]: [&[i32]; 2],
+    known: Option<&str>,
+) -> Option<Move> {
+    let drill = known.is_none();
+    let options = drill::options(s);
+    let mut answer = None;
+    let whole = |kind| Move::new(kind, 0).filter(|m| options.contains(m));
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.), Sense::hover());
+    let p = ui.painter();
+    p.text(
+        r.left_top() + vec2(0., 18.),
+        egui::Align2::LEFT_CENTER,
+        title,
+        display(29.),
+        CREAM,
+    );
+    let shopping = s.choices.is_empty();
+    let help = p.layout(
+        if shopping {
+            "Select a card to buy it from the shop, sell it from your board or play it from your hand."
+        } else {
+            "Select the card you would take."
+        }
+        .into(),
+        egui::FontId::proportional(14.5),
+        MUTED,
+        (r.width() - 390.).max(180.),
+    );
+    p.galley(r.left_top() + vec2(1., 38.), help, MUTED);
+    // The same round buttons as on the practice table.
+    let mut signs = vec![
+        ("ROLL", "Refresh", "R", Sign::Refresh, None),
+        (
+            "LEVEL",
+            "Upgrade",
+            "U",
+            Sign::Upgrade,
+            s.tavern_upgrade_cost,
+        ),
+        ("FREEZE", "Freeze", "F", Sign::Freeze, None),
+    ];
+    if whole("POWER").is_some() {
+        signs.push(("POWER", "Hero Power", "P", Sign::Power, None));
+    }
+    let end = Rect::from_min_size(pos2(r.right() - 104., r.top() + 8.), vec2(104., 40.));
+    let mut x = end.left() - 48.;
+    for (kind, name, key, sign, price) in signs.into_iter().rev().filter(|_| shopping) {
+        let m = whole(kind);
+        let c = pos2(x, r.top() + 28.);
+        x -= 76.;
+        let area = Rect::from_center_size(c + vec2(0., 9.), vec2(72., 66.));
+        let res = ui.interact(area, ui.id().with(kind), Sense::click());
+        let hot = m.is_some() && res.hovered();
+        knob(
+            ui.painter(),
+            c,
+            23.,
+            sign,
+            price,
+            [m.is_some(), hot, known == Some(kind)],
+        );
+        ui.painter().text(
+            c + vec2(0., 36.),
+            egui::Align2::CENTER_CENTER,
+            name,
+            egui::FontId::proportional(13.),
+            if m.is_some() { CREAM } else { MUTED },
+        );
+        let res = if drill { res.on_hover_text(key) } else { res };
+        if res.clicked() && m.is_some() {
+            answer = m;
+        }
+    }
+    if shopping && let Some(m) = whole("END_TURN") {
+        let res = ui.put(end, primary("End turn").min_size(end.size()));
+        let res = if drill { res.on_hover_text("E") } else { res };
+        if res.clicked() {
+            answer = Some(m);
+        }
+    }
+    ui.advance_cursor_after_rect(r);
+    ui.add_space(2.);
+    let tall = if drill {
+        ui.clip_rect().bottom() - ui.cursor().top() - 34.
+    } else {
+        0.
+    };
+    if let Some(id) = art.table(ui, s, you, bob, tall) {
+        let has = |cards: &[Card]| cards.iter().any(|c| c.entity_id == id);
+        let kind = if has(&s.choices) {
+            "PICK"
+        } else if has(&s.shop) {
+            "BUY"
+        } else if has(&s.board) {
+            "SELL"
+        } else {
+            "PLAY"
+        };
+        answer = Move::new(kind, id);
+    }
+    answer
+}
 impl Desk {
     fn drill_start(&mut self) {
         let d = &mut self.drill;
@@ -363,7 +473,6 @@ impl Desk {
             ui.ctx().request_repaint();
         }
         ui.add_space(4.);
-        let options = drill::options(s);
         let mut next = false;
         let mut keep = false;
         let mut remember = false;
@@ -421,8 +530,10 @@ impl Desk {
                     .enumerate()
                     {
                         let ui = &mut cols[i.min(last)];
-                        ui.label(Text::new(format!("{label}{note}")).size(14.).color(MUTED));
-                        styled(ui, text, 17., CREAM);
+                        ui.vertical(|ui| {
+                            ui.label(Text::new(format!("{label}{note}")).size(14.).color(MUTED));
+                            styled(ui, text, 17., CREAM);
+                        });
                     }
                 });
                 ui.add_space(8.);
@@ -449,90 +560,7 @@ impl Desk {
                 comparison(ui, &a.comparison);
             }
         } else {
-            let whole = |kind| Move::new(kind, 0).filter(|m| options.contains(m));
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.), Sense::hover());
-            let p = ui.painter();
-            p.text(
-                r.left_top() + vec2(0., 18.),
-                egui::Align2::LEFT_CENTER,
-                "Your move?",
-                display(29.),
-                CREAM,
-            );
-            let shopping = s.choices.is_empty();
-            let help = p.layout(
-                if shopping {
-                    "Select a card to buy it from the shop, sell it from your board or play it from your hand."
-                } else {
-                    "Select the card you would take."
-                }
-                .into(),
-                egui::FontId::proportional(14.5),
-                MUTED,
-                (r.width() - 390.).max(180.),
-            );
-            p.galley(r.left_top() + vec2(1., 38.), help, MUTED);
-            // The same round buttons as on the practice table.
-            let mut signs = vec![
-                ("ROLL", "Refresh", "R", Sign::Refresh, None),
-                (
-                    "LEVEL",
-                    "Upgrade",
-                    "U",
-                    Sign::Upgrade,
-                    s.tavern_upgrade_cost,
-                ),
-                ("FREEZE", "Freeze", "F", Sign::Freeze, None),
-            ];
-            if whole("POWER").is_some() {
-                signs.push(("POWER", "Hero Power", "P", Sign::Power, None));
-            }
-            let end = Rect::from_min_size(pos2(r.right() - 104., r.top() + 8.), vec2(104., 40.));
-            let mut x = end.left() - 48.;
-            for (kind, name, key, sign, price) in signs.into_iter().rev().filter(|_| shopping) {
-                let m = whole(kind);
-                let c = pos2(x, r.top() + 28.);
-                x -= 76.;
-                let area = Rect::from_center_size(c + vec2(0., 9.), vec2(72., 66.));
-                let res = ui.interact(area, ui.id().with(kind), Sense::click());
-                let hot = m.is_some() && res.hovered();
-                knob(ui.painter(), c, 23., sign, price, [m.is_some(), hot, false]);
-                ui.painter().text(
-                    c + vec2(0., 36.),
-                    egui::Align2::CENTER_CENTER,
-                    name,
-                    egui::FontId::proportional(13.),
-                    if m.is_some() { CREAM } else { MUTED },
-                );
-                if res.on_hover_text(key).clicked() && m.is_some() {
-                    answer = m;
-                }
-            }
-            if shopping
-                && let Some(m) = whole("END_TURN")
-                && ui
-                    .put(end, primary("End turn").min_size(end.size()))
-                    .on_hover_text("E")
-                    .clicked()
-            {
-                answer = Some(m);
-            }
-            ui.advance_cursor_after_rect(r);
-            ui.add_space(2.);
-            let tall = ui.clip_rect().bottom() - ui.cursor().top() - 34.;
-            if let Some(id) = self.art.table(ui, s, &[], &[], tall) {
-                let has = |cards: &[Card]| cards.iter().any(|c| c.entity_id == id);
-                let kind = if has(&s.choices) {
-                    "PICK"
-                } else if has(&s.shop) {
-                    "BUY"
-                } else if has(&s.board) {
-                    "SELL"
-                } else {
-                    "PLAY"
-                };
-                answer = Move::new(kind, id);
-            }
+            answer = ask(ui, &mut self.art, s, "Your move?", [&[], &[]], None);
             if !step.ally.is_empty() {
                 section(ui, "Partner's board, last seen", |ui| {
                     self.art.row(ui, "Partner", "", &step.ally, |_| None);

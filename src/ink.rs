@@ -48,6 +48,7 @@ pub enum Glyph {
     Triple,
     /// Two players.
     Pair,
+    Flag,
 }
 
 fn mix(c: u32) -> [f32; 3] {
@@ -448,6 +449,10 @@ impl Ink {
                 self.solid(&[p(-8.6, 9.), p(-7.4, 4.2), p(-3.8, 7.8)], color);
                 self.line(&[p(5.6, -5.2), p(6.4, -6.)], 4.6 * k, color);
             }
+            Glyph::Flag => {
+                self.line(&[p(-5., -8.), p(-5., 8.6)], 2.2 * k, color);
+                self.solid(&[p(-5., -8.6), p(8., -4.), p(-5., 0.8)], color);
+            }
             Glyph::Star => {
                 let points: Vec<_> = (0..10)
                     .map(|i| {
@@ -548,7 +553,8 @@ impl Ink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: [Glyph; 16] = [
+    const ALL: [Glyph; 17] = [
+        Glyph::Flag,
         Glyph::Two,
         Glyph::Three,
         Glyph::Coin,

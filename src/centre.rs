@@ -4,6 +4,8 @@ use super::*;
 mod brass;
 #[path = "drill_page.rs"]
 mod drill_page;
+#[path = "flags_page.rs"]
+mod flags_page;
 #[path = "notes_page.rs"]
 mod notes_page;
 #[path = "overlay_page.rs"]
@@ -35,8 +37,8 @@ use mechabob::{
 };
 use progress::section;
 use shell::{
-    BUILDS, CARDS, CHECKS, DATA, DRILLS, HOME, LIVE, MENU, NOTES, OVERLAY, REPLAY, SIMULATOR,
-    TABLE, menu_width,
+    BUILDS, CARDS, CHECKS, DATA, DRILLS, FLAGS, HOME, LINK, LIVE, MENU, NOTES, OVERLAY, REPLAY,
+    SIMULATOR, TABLE, menu_width,
 };
 use std::os::windows::process::CommandExt;
 use tavern::*;
@@ -383,6 +385,7 @@ struct Desk {
     task: Option<(&'static str, mpsc::Receiver<String>)>,
     shell: shell::Shell,
     pad: notes_page::Pad,
+    flags: flags_page::Flags,
     drill: drill_page::Drill,
     table: practice_page::Table,
     /// Started with the first question.
@@ -503,6 +506,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
     let app = Desk {
         shell: shell::Shell::new(&settings),
         pad: notes_page::Pad::new(root),
+        flags: flags_page::Flags::new(root),
         drill: drill_page::Drill::new(root),
         table: Default::default(),
         thinker: None,
@@ -598,11 +602,14 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
             style.visuals.widgets.noninteractive.fg_stroke.color = Color::from_rgb(224, 229, 238);
             style.visuals.widgets.inactive.fg_stroke.color = CREAM;
             style.visuals.widgets.inactive.weak_bg_fill = LIFT;
+            style.visuals.widgets.inactive.bg_stroke =
+                egui::Stroke::new(1.0_f32, COPPER.gamma_multiply(0.6));
+            style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, HONEY);
             style
                 .text_styles
-                .insert(egui::TextStyle::Button, egui::FontId::proportional(15.));
+                .insert(egui::TextStyle::Button, display(15.));
             style.spacing.item_spacing = vec2(10., 7.);
-            style.spacing.button_padding = vec2(12., 8.);
+            style.spacing.button_padding = vec2(12., 5.);
             style
                 .text_styles
                 .insert(egui::TextStyle::Body, egui::FontId::proportional(16.));
@@ -680,6 +687,7 @@ impl Desk {
         self.profile = mechabob::endgame::Profile::learn(&self.records);
         self.lab = Lab::default();
         self.drill.reload();
+        self.flags.reload();
         self.step = 0;
         self.game = 0;
         self.art.textures.clear();
@@ -1114,8 +1122,15 @@ impl Desk {
                             ui.scroll_to_rect(r, Some(egui::Align::Center));
                         }
                         if selected || res.hovered() {
-                            ui.painter()
-                                .rect_filled(r, 8., if selected { LIFT } else { SURFACE });
+                            ui.painter().rect_filled(
+                                r,
+                                8.,
+                                if selected {
+                                    Color::from_rgb(74, 52, 36)
+                                } else {
+                                    SURFACE
+                                },
+                            );
                         }
                         if let Some(d) = b.engines.iter().find_map(|n| minion(&cat, n)) {
                             let at = egui::pos2(r.left() + 26., r.center().y);
@@ -1633,7 +1648,11 @@ impl Desk {
         let auto = self.root.join("updates-off");
         let mut enabled = !auto.exists();
         if ui
-            .checkbox(&mut enabled, "Check for updates daily at launch")
+            .checkbox(
+                &mut enabled,
+                Text::new("Check for updates daily at launch")
+                    .font(egui::FontId::proportional(15.)),
+            )
             .changed()
         {
             let result = if enabled {
@@ -1651,7 +1670,11 @@ impl Desk {
             .join(file);
         let mut boot = fs::read_to_string(&startup).is_ok_and(|t| t == script);
         if ui
-            .checkbox(&mut boot, "Start with Windows and wait for Hearthstone")
+            .checkbox(
+                &mut boot,
+                Text::new("Start with Windows and wait for Hearthstone")
+                    .font(egui::FontId::proportional(15.)),
+            )
             .changed()
         {
             let result = if boot {
@@ -1884,7 +1907,7 @@ impl eframe::App for Desk {
                 self.review_stamp = stamp;
             }
         }
-        if matches!(self.page, HOME | REPLAY | CHECKS | NOTES | DRILLS) {
+        if matches!(self.page, HOME | REPLAY | FLAGS | CHECKS | NOTES | DRILLS) {
             let stamp = fs::metadata(self.root.join("matches.sqlite3"))
                 .and_then(|m| m.modified())
                 .ok();
@@ -1909,20 +1932,30 @@ impl eframe::App for Desk {
         self.enter(ctx);
         let narrow = ctx.screen_rect().width() < 960.;
         self.sync_settings(ctx);
+        self.settle_flags();
         self.shortcuts(ctx);
         let scenic = self.scenic();
         if scenic {
             backdrop(ctx, self.scroll, self.page == LIVE, menu_width(narrow));
+        } else {
+            let page = if self.page == CHECKS { DATA } else { self.page };
+            let busy = if narrow { 100. } else { 140. };
+            let more = if narrow { 330. } else { 480. };
+            let busy = busy + if page == REPLAY { more } else { 0. };
+            shelf(ctx, page, menu_width(narrow), narrow, busy);
         }
         self.menu(ctx, narrow);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(if scenic { Color::TRANSPARENT } else { INK })
+                    .fill(Color::TRANSPARENT)
                     .inner_margin(if narrow { 14 } else { 22 }),
             )
             .show(ctx, |ui| {
                 self.header(ui, narrow);
+                if !scenic {
+                    ui.add_space(if narrow { 6. } else { 24. });
+                }
                 match self.page {
                     // These two scroll their own panes.
                     CARDS => return self.browse(ui),
@@ -1951,6 +1984,7 @@ impl eframe::App for Desk {
                         DATA => self.data_panel(ui),
                         CHECKS => self.validation(ui),
                         SIMULATOR => self.simulator_page(ui),
+                        FLAGS => self.flags_page(ui),
                         NOTES => self.notes_page(ui),
                         DRILLS => self.drill_page(ui),
                         TABLE => self.practice_page(ui),

@@ -770,6 +770,15 @@ pub(super) fn page_sign(p: &egui::Painter, i: usize, c: egui::Pos2, col: Color) 
                 frame(x, y, 5., 8.);
             }
         }
+        // A flag in the wind.
+        13 => {
+            line(-6., -9., -6., 9.);
+            p.add(Shape::convex_polygon(
+                vec![point(-6., -8.5), point(8., -4.), point(-6., 0.5)],
+                col,
+                Stroke::NONE,
+            ));
+        }
         _ => {
             p.circle_stroke(c, 9., st);
             line(-5., 0., -1., 4.);
