@@ -1,5 +1,6 @@
 //! Card table shared by every simulated game.
 use super::{
+    growth::{self, Growth},
     power,
     script::{self, *},
     state::{Player, Unit},
@@ -38,6 +39,8 @@ pub struct CardDef {
     pub needs: u16,
     /// Something it does needs a chosen card.
     pub aimed: bool,
+    /// What a minion does for the rest of its board.
+    pub growth: Growth,
     pub script: Script,
 }
 impl CardDef {
@@ -286,6 +289,7 @@ impl Rules {
                     warp: d.is_warp,
                     needs: tribes | named_types(&d.text),
                     aimed: aimed(&s),
+                    growth: Growth::default(),
                     script: s,
                 }
             })
@@ -333,7 +337,7 @@ impl Rules {
                 .map(|(n, _)| n as Id)
                 .collect()
         });
-        Self {
+        let mut out = Self {
             pools,
             words: RwLock::default(),
             cards,
@@ -341,6 +345,16 @@ impl Rules {
             warps,
             ids,
             names,
+        };
+        let known = growth::table();
+        out.like(|name| known.get(name).copied().unwrap_or_default());
+        out
+    }
+    /// Replaces what is known about every minion's part in a growing board.
+    pub(super) fn like(&mut self, of: impl Fn(&str) -> Growth) {
+        for d in self.cards.iter_mut().filter(|d| d.minion()) {
+            let g = of(&d.name);
+            d.growth = if d.golden { g.golden() } else { g }
         }
     }
     pub fn named(&self, name: &str) -> Option<Id> {

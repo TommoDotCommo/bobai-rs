@@ -19,7 +19,17 @@ impl Desk {
     pub(super) fn layout(&mut self, ui: &mut Panel) {
         let wide = ui.available_width() > 820.;
         let hide_solo = self.hide_solo();
-        ui.label(Text::new("Changes apply right away, also while you play.").color(MUTED));
+        let mut rehearse = false;
+        bar_wrapped(ui, |ui| {
+            ui.label(Text::new("Changes apply right away, also while you play.").color(MUTED));
+            rehearse = ui
+                .button("Try it in a rehearsal")
+                .on_hover_text("Plays your last game again with the overlay on top")
+                .clicked();
+        });
+        if rehearse {
+            self.rehearse_last();
+        }
         ui.add_space(2.);
         box_ui(ui, |ui| {
             ui.columns(if wide { 3 } else { 1 }, |cols| {
@@ -453,6 +463,8 @@ impl Desk {
                 s.tracker = shown.tracker;
                 s.advisor = shown.advisor;
                 s.unit = shown.unit;
+                // The new places belong to this window, not to the last game's.
+                s.game = shown.game;
             }
         });
     }

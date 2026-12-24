@@ -24,6 +24,10 @@ const NEXT: u128 = 140;
 
 /// Seconds since local midnight, the way the game log writes its times.
 pub(super) fn now() -> f64 {
+    // In a rehearsal the clock on the wall is the one of the recording.
+    if let Some(t) = stand_in::clock() {
+        return t;
+    }
     unsafe {
         let mut t = std::mem::zeroed();
         windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
@@ -345,16 +349,24 @@ impl Guides {
     }
     unsafe fn show_rare(&mut self, scene: &Scene, table: &Table, corner: POINT) {
         let s = scene.settings;
+        if scene.v.bare {
+            // Still the same cards. They only have no place right now.
+            for sprite in &mut self.rare {
+                sprite.clear();
+            }
+            return;
+        }
         let found = match &scene.v.build_state {
             Some(state) if s.flash && s.assist != Assist::Late => {
                 mechabob::cues::rare(state, scene.pin)
             }
             _ => vec![],
         };
-        let fresh = found.iter().any(|r| !self.known.contains(&r.entity));
+        let mut fresh = found.clone();
+        fresh.retain(|r| !self.known.contains(&r.entity));
         // Keep a card that is only being dragged out of the shop for a moment.
         self.known = found.iter().map(|r| r.entity).collect();
-        if fresh && s.sound {
+        if !fresh.is_empty() && s.sound {
             self.chime.play();
         }
         let r = &scene.screen;
@@ -380,7 +392,9 @@ impl Guides {
                     self.rare.len() - 1
                 }
             };
-            self.rare[free].decal(key, &decal, corner, true);
+            // A card that only moved, or that was covered for a moment, is no news.
+            let news = fresh.iter().any(|r| r.entity == v.entity);
+            self.rare[free].decal(key, &decal, corner, news);
         }
     }
     /// What is still undone, right beside the game's own countdown.
@@ -529,6 +543,7 @@ unsafe fn bubble(a: &Answer) -> (Surface, i32, i32) {
 }
 /// The painted part of a card, as straight RGBA.
 pub(super) fn crop(images: &mut Images, id: &str) -> Option<RgbaImage> {
+    let power = images.powers.contains(id);
     // The size it has on disk, whatever the size of the game.
     let full = images.read_on(id, design(256), design(388), CLEAR)?;
     let (w, h) = full.dimensions();
@@ -536,6 +551,8 @@ pub(super) fn crop(images: &mut Images, id: &str) -> Option<RgbaImage> {
     // A hero is a square painting without a frame.
     let [x, y, wide, high, base] = if w == h {
         [30, 4, 180, 242, 256]
+    } else if power {
+        [93, 75, 70, 86, 388]
     } else {
         [81, 42, 104, 140, 388]
     };

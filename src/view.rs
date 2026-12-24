@@ -6,7 +6,10 @@ use crate::{
     planner::*,
 };
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 #[derive(Default, Clone, Debug)]
 pub enum TrackerRow {
     #[default]
@@ -229,7 +232,7 @@ pub fn pin_target(page: &Page) -> Option<&str> {
 /// Marker row for the five-card Timewarped Tavern.
 pub const WARP_ZONE: usize = 5;
 pub const TABS: [&str; 6] = ["Lobby", "Shop", "Cards", "Builds", "Meta", "Runs"];
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Default, PartialEq, Serialize)]
 pub struct Badge {
     pub zone: usize,
     pub count: usize,
@@ -315,6 +318,128 @@ pub struct View {
     /// What looking ahead says about the plan, if the player wants to know.
     #[serde(skip)]
     pub second: Option<crate::second::Second>,
+    /// The game is still working on the last move.
+    #[serde(skip)]
+    pub between: bool,
+    /// The cards are not where the state says, so nothing may be drawn on them.
+    #[serde(skip)]
+    pub bare: bool,
+}
+/// Keeps the advice in place while the game works on a move.
+///
+/// Hearthstone takes about half a second to answer, and until then nobody knows
+/// what can be done next. An empty panel after every single move only flickers.
+#[derive(Default)]
+pub struct Hold {
+    last: Option<(u32, View)>,
+    since: Option<Instant>,
+}
+impl Hold {
+    /// After this long something else is going on.
+    pub const LONGEST: Duration = Duration::from_millis(1500);
+    /// What to show instead of this view, if it has nothing to say yet.
+    pub fn instead(&mut self, game: u32, v: &View, now: Instant) -> Option<View> {
+        if !v.between {
+            return None;
+        }
+        let since = *self.since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= Self::LONGEST {
+            self.last = None;
+        }
+        let (_, last) = self.last.as_ref().filter(|(g, _)| *g == game)?;
+        // Cards on the table are moving. Marks would point at the wrong ones.
+        let mut held = View {
+            clock: v.clock,
+            between: true,
+            ..last.clone()
+        };
+        held.unmark();
+        Some(held)
+    }
+    /// Remembers what the player sees now.
+    pub fn keep(&mut self, game: u32, v: &View) {
+        if v.between {
+            return;
+        }
+        self.since = None;
+        self.last = (!v.plan.is_empty()).then(|| (game, v.clone()));
+    }
+    pub fn waiting(&self) -> bool {
+        self.last.is_some() && self.since.is_some()
+    }
+    /// The old advice has stood for too long. Time to look again.
+    pub fn stale(&self, now: Instant) -> bool {
+        let long = |t| now.saturating_duration_since(t) >= Self::LONGEST;
+        self.last.is_some() && self.since.is_some_and(long)
+    }
+}
+/// The most dangerous minions of the opponent, where they stand on screen now.
+pub fn threats(p: &Parser, cat: &Catalog) -> Vec<Badge> {
+    let table = p.screen().snapshot(cat).filter(|s| s.phase == "combat");
+    let board = table.map_or_else(Vec::new, |s| s.opponent_board);
+    let mut threats: Vec<_> = board
+        .iter()
+        .filter(|c| {
+            c.health > 0
+                && (c.attack >= 10
+                    || c.venomous
+                    || c.poisonous
+                    || c.windfury
+                    || combat::splash_attacker(c)
+                    || c.name == "Leeroy the Reckless")
+        })
+        .collect();
+    threats.sort_by_key(|c| std::cmp::Reverse((c.venomous || c.poisonous, c.windfury, c.attack)));
+    let mut v = View::default();
+    for c in threats.into_iter().take(2) {
+        let label = if combat::splash_attacker(c) {
+            "CLEAVE".into()
+        } else if c.venomous || c.poisonous {
+            "POISON".into()
+        } else if c.windfury {
+            "WIND ×2".into()
+        } else if c.name == "Leeroy the Reckless" {
+            "LEEROY".into()
+        } else {
+            format!("{} ATK", c.attack)
+        };
+        v.badge(0, board.len(), c, label, "enemy".into());
+    }
+    v.badges
+}
+/// Moves the marks of a fight along with the minions they belong to.
+///
+/// Working out the whole panel again would simulate the same fight again.
+#[derive(Default)]
+pub struct Follow {
+    view: Option<(u32, View)>,
+    seen: u64,
+    last: Option<Instant>,
+}
+impl Follow {
+    const OFTEN: Duration = Duration::from_millis(150);
+    /// Remembers what the panel says about this fight.
+    pub fn keep(&mut self, game: u32, v: &View) {
+        self.view = v.in_combat.then(|| (game, v.clone()));
+    }
+    pub fn waiting(&self, p: &Parser) -> bool {
+        self.view.is_some() && self.seen != p.screen().changes
+    }
+    /// The same panel with its marks in new places, if they moved.
+    pub fn moved(&mut self, p: &Parser, cat: &Catalog, now: Instant) -> Option<View> {
+        let (_, v) = self.view.as_mut().filter(|(game, _)| *game == p.games)?;
+        let changes = p.screen().changes;
+        let early = |t: Instant| now.saturating_duration_since(t) < Self::OFTEN;
+        if changes == self.seen || self.last.is_some_and(early) {
+            return None;
+        }
+        (self.seen, self.last) = (changes, Some(now));
+        let badges = threats(p, cat);
+        (badges != v.badges).then(|| {
+            v.badges = badges;
+            v.clone()
+        })
+    }
 }
 /// Who the next fight is against, and how fresh our picture of them is.
 #[derive(Clone, Debug, Default)]
@@ -385,6 +510,13 @@ impl View {
         if !v.is_empty() {
             self.notes.push((label.into(), v))
         }
+    }
+    /// Takes every mark off the cards.
+    fn unmark(&mut self) {
+        self.bare = true;
+        self.cues.clear();
+        self.badges.clear();
+        self.answers.clear();
     }
     fn badge(
         &mut self,
@@ -795,7 +927,12 @@ pub fn live_view(
     manual: Option<usize>,
     profile: Option<&crate::endgame::Profile>,
 ) -> View {
-    build_view(p, cat, idle, manual, profile, false)
+    let mut v = build_view(p, cat, idle, manual, profile, false);
+    if p.early() {
+        // The advice is there early. Its cards are not on the table yet.
+        v.unmark();
+    }
+    v
 }
 /// Keep hypothetical scouting forecasts available to offline calibration only.
 pub fn calibration_view(p: &Parser, cat: &Catalog) -> View {
@@ -903,7 +1040,8 @@ fn build_view(
     }
     let mut standings = vec![];
     v.clock = p.clock;
-    for (place, pid, c, t, hp, role) in p.lobby(cat) {
+    v.between = s.phase == "unknown" && s.turn > 0;
+    for (place, pid, c, t, hp, role) in p.screen().lobby(cat) {
         let obs = if role == "Ally" {
             p.ally.as_ref()
         } else {
@@ -913,8 +1051,13 @@ fn build_view(
         let tribe = if let Some(seen) = obs {
             v.tabs[0].push(board_page(seen));
             format!("{} · T{}", composition(&seen.board), seen.turn)
-        } else if role == "You" && s.phase == "recruit" {
-            composition(&s.board)
+        } else if role == "You" {
+            // The board of a fight can be the partner's.
+            if s.phase == "combat" {
+                "In the fight".into()
+            } else {
+                composition(&s.board)
+            }
         } else {
             "Unseen".into()
         };
@@ -1187,40 +1330,7 @@ fn build_view(
                     .unwrap_or_else(|| "Waiting for the opening boards".into());
             }
         }
-        let mut threats: Vec<_> = s
-            .opponent_board
-            .iter()
-            .filter(|c| {
-                c.health > 0
-                    && (c.attack >= 10
-                        || c.venomous
-                        || c.poisonous
-                        || c.windfury
-                        || combat::splash_attacker(c)
-                        || c.name == "Leeroy the Reckless")
-            })
-            .collect();
-        threats
-            .sort_by_key(|c| std::cmp::Reverse((c.venomous || c.poisonous, c.windfury, c.attack)));
-        for c in threats.into_iter().take(2) {
-            v.badge(
-                0,
-                s.opponent_board.len(),
-                c,
-                if combat::splash_attacker(c) {
-                    "CLEAVE".into()
-                } else if c.venomous || c.poisonous {
-                    "POISON".into()
-                } else if c.windfury {
-                    "WIND ×2".into()
-                } else if c.name == "Leeroy the Reckless" {
-                    "LEEROY".into()
-                } else {
-                    format!("{} ATK", c.attack)
-                },
-                "enemy".into(),
-            )
-        }
+        v.badges.extend(threats(p, cat));
     } else if s.phase == "recruit" {
         (v.strength, v.share) = board_meter(&s.board, seen.filter(|e| s.turn - e.turn <= 2));
         v.pace = crate::pace::Pace::new(&s, cat);
@@ -1354,7 +1464,7 @@ fn build_view(
     }
     v
 }
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Outlook {
     pub now: String,
     pub later: String,

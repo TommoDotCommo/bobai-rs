@@ -25,6 +25,8 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: usize, l: isize) -> is
 }
 
 pub const PAUSE: u32 = WM_APP + 43;
+/// Asks a tracker without a running game to stop.
+const QUIT: u32 = WM_APP + 46;
 pub const CENTRE: &str = "MechaBob  •  Control Centre";
 
 pub fn singleton(name: &str) -> Result<bool> {
@@ -100,6 +102,41 @@ pub fn status() -> String {
     let n = unsafe { GetWindowTextW(h, buf.as_mut_ptr(), 64) };
     String::from_utf16_lossy(&buf[..n as usize])
 }
+/// Whether Hearthstone is open.
+pub fn playing() -> bool {
+    unsafe { !FindWindowW(null(), wide("Hearthstone").as_ptr()).is_null() }
+}
+/// How long an update waits for a tracker that is still saving a game.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// Stop the tracker and wait until its program has ended.
+pub fn stop() -> bool {
+    let h = host();
+    if h.is_null() {
+        return true;
+    }
+    unsafe {
+        let mut id = 0;
+        GetWindowThreadProcessId(h, &mut id);
+        ended(id, PATIENCE, || {
+            PostMessageW(h, QUIT, 0, 0);
+        })
+    }
+}
+/// Wait for a program to end. `ask` runs once it can be watched.
+pub fn ended(id: u32, limit: Duration, ask: impl FnOnce()) -> bool {
+    unsafe {
+        let program = OpenProcess(PROCESS_SYNCHRONIZE, 0, id);
+        // Otherwise it is there, but not ours to watch.
+        let gone = program.is_null() && GetLastError() == ERROR_INVALID_PARAMETER;
+        ask();
+        if program.is_null() {
+            return gone;
+        }
+        let done = WaitForSingleObject(program, limit.as_millis() as u32) == WAIT_OBJECT_0;
+        CloseHandle(program);
+        done
+    }
+}
 pub fn control() {
     let h = host();
     if h.is_null() {
@@ -166,6 +203,7 @@ pub fn run() -> Result<()> {
         let mut stopping = false;
         let mut failed = false;
         let mut told = false;
+        let mut leaving: Option<Instant> = None;
         let mut msg: MSG = std::mem::zeroed();
         loop {
             let playing = !FindWindowW(null(), game.as_ptr()).is_null();
@@ -182,6 +220,11 @@ pub fn run() -> Result<()> {
             }
             if !playing {
                 failed = false;
+            }
+            // A game that is still being saved comes first. Whoever asked has given
+            // up after a while, and then the tracker stays.
+            if worker.is_none() && leaving.is_some_and(|t| t.elapsed() < PATIENCE) {
+                break;
             }
             if playing && worker.is_none() && !failed {
                 match Command::new(env::current_exe()?.with_file_name("mechabob-overlay.exe"))
@@ -229,6 +272,9 @@ pub fn run() -> Result<()> {
             }
             if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                 break;
+            }
+            if msg.message == QUIT {
+                leaving = Some(Instant::now());
             }
             let mut toggle = msg.message == PAUSE;
             if msg.message == CLICK {

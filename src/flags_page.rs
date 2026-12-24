@@ -488,6 +488,16 @@ impl Desk {
                     .clicked();
             }
         });
+        ui.add_space(4.);
+        let mut rehearse = false;
+        bar_wrapped(ui, |ui| {
+            let text = "No time for a game? A rehearsal plays your last one again with the overlay on top. Only a real game shows whether the marks fit and Hearthstone stays smooth.";
+            rehearse = ui
+                .button("Rehearse the last game")
+                .on_hover_text("In its own window. Nothing you change there is saved, except flags")
+                .clicked();
+            ui.label(Text::new(text).color(MUTED));
+        });
         ui.add_space(6.);
         paper(ui, |ui| {
             for (i, item) in CHECKS.iter().enumerate() {
@@ -553,6 +563,9 @@ impl Desk {
         }
         if changed {
             self.keep_flags();
+        }
+        if rehearse {
+            self.rehearse_last();
         }
     }
 }

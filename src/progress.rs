@@ -14,7 +14,7 @@ pub(super) struct Progress {
     job: Option<(usize, mpsc::Receiver<Vec<Fight>>)>,
     pub(super) duos_only: bool,
     pub(super) logging: Option<bool>,
-    update: Option<String>,
+    pub(super) update: Option<String>,
     link: link::Config,
     checked: Instant,
     link_status: Option<String>,
@@ -264,7 +264,8 @@ impl Desk {
     pub(super) fn hide_solo(&self) -> bool {
         self.settings.hide_solo.unwrap_or(self.progress.duos_only)
     }
-    /// Problems worth fixing before the next game.
+    /// Problems worth fixing before the next game, and a new version. They sit
+    /// below the tavern, whose picture has a fixed height.
     pub(super) fn notices(&mut self, ui: &mut Panel) {
         if self.progress.logging == Some(false) {
             box_ui(ui, |ui| {
@@ -285,15 +286,7 @@ impl Desk {
                 }
             });
         }
-        if let Some(tag) = &self.progress.update {
-            box_ui(ui, |ui| {
-                bar_wrapped(ui, |ui| {
-                    styled(ui, format!("MechaBob {tag} is available"), 17., CREAM);
-                    ui.hyperlink_to("Open the download page", setup::RELEASES);
-                    ui.small(format!("You have v{}", env!("CARGO_PKG_VERSION")));
-                });
-            });
-        }
+        self.update_card(ui);
     }
     pub(super) fn open_step(&mut self, game: usize, step: usize) {
         self.game = game;

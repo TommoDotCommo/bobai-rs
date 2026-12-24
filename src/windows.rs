@@ -7,8 +7,11 @@ pub mod centre;
 #[path = "tray.rs"]
 pub mod tray;
 pub fn launch(mode: &str) -> std::io::Result<()> {
+    launch_with(&[mode.as_ref()])
+}
+fn launch_with(args: &[&std::ffi::OsStr]) -> std::io::Result<()> {
     std::process::Command::new(env::current_exe()?.with_file_name("mechabob-overlay.exe"))
-        .arg(mode)
+        .args(args)
         .spawn()
         .map(|_| ())
 }
@@ -74,6 +77,8 @@ mod runs;
 mod scout;
 #[path = "stage.rs"]
 mod stage;
+#[path = "stand_in.rs"]
+mod stand_in;
 use hud::*;
 use mechabob::{flags::Flag, second::Second};
 // Colours are 0xBBGGRR and match the Control Centre.
@@ -98,13 +103,16 @@ const ADVISOR_TOP: i32 = 84;
 /// Between the name of the tavern and the list of players.
 const TRACKER_TOP: i32 = 98;
 // Panels are designed for a 1080p game. One design unit covers this many pixels.
-static UNIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+// Every drawing thread has its own size to draw at.
+thread_local! {
+    static UNIT: std::cell::Cell<i32> = const { std::cell::Cell::new(100) };
+}
 static OPACITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(248);
 fn unit() -> f64 {
-    UNIT.load(std::sync::atomic::Ordering::Relaxed) as f64 / 100.
+    f64::from(UNIT.get()) / 100.
 }
 fn set_unit(percent: i32) {
-    UNIT.store(percent.max(1) as u32, std::sync::atomic::Ordering::Relaxed);
+    UNIT.set(percent.max(1));
 }
 /// Follow the game's height, then apply the player's own size preference.
 fn unit_for(height: i32, size: i32) -> i32 {
@@ -336,6 +344,8 @@ impl Surface {
 struct Images {
     folder: PathBuf,
     files: HashMap<String, (String, String)>,
+    /// Hero powers have a round painting in another place.
+    powers: std::collections::HashSet<String>,
     cache: HashMap<(String, i32, i32, u32), Option<RgbaImage>>,
     /// The painted part of cards and heroes, for portraits.
     faces: HashMap<String, RgbaImage>,
@@ -350,6 +360,7 @@ impl Images {
         let folder = root.join("full-cards");
         let _ = fs::create_dir_all(&folder);
         let mut files = HashMap::new();
+        let mut powers = std::collections::HashSet::new();
         // Never use arbitrary log text in a URL or file path. Invalidate old
         // renders when the card definition changes, even within a patch.
         for d in cat.cards.values() {
@@ -378,6 +389,9 @@ impl Images {
             let kind = if hero { "jpg" } else { "png" };
             let local = format!("{id}-{:016x}.{kind}", h.finish());
             files.insert(id.clone(), (public, local));
+            if d.card_type == "HERO_POWER" {
+                powers.insert(id.clone());
+            }
         }
         let (queue, jobs) = mpsc::sync_channel::<String>(128);
         let (done, ready) = mpsc::channel();
@@ -445,6 +459,7 @@ impl Images {
         Self {
             folder,
             files,
+            powers,
             cache: HashMap::new(),
             faces: HashMap::new(),
             queue,
@@ -543,6 +558,15 @@ impl Images {
             .as_ref()
     }
 }
+/// The tray looks for the overlay by this name. A rehearsal has another one, so
+/// that it never passes for the overlay of a real game.
+fn class() -> &'static str {
+    if stand_in::clock().is_some() {
+        "MechaBobRehearsalUI"
+    } else {
+        "BobAiRustUI"
+    }
+}
 struct Window(HWND, &'static str);
 impl Window {
     unsafe fn new(title: &'static str, pass: bool) -> Self {
@@ -553,7 +577,7 @@ impl Window {
             | if pass { WS_EX_TRANSPARENT } else { 0 };
         let hwnd = CreateWindowExW(
             ex,
-            wide("BobAiRustUI").as_ptr(),
+            wide(class()).as_ptr(),
             wide(title).as_ptr(),
             WS_POPUP,
             0,
@@ -784,6 +808,8 @@ struct Settings {
     opacity: i32,
     /// Pixels per 100 design units when the positions were saved.
     unit: i32,
+    /// The game window they belong to: left, top, right and bottom.
+    game: [i32; 4],
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -830,6 +856,7 @@ impl Default for Settings {
             size: 100,
             opacity: 95,
             unit: 100,
+            game: [0; 4],
         }
     }
 }
@@ -848,8 +875,15 @@ impl Settings {
     /// Move saved panels for a new drawing scale without applying it.
     fn place(&mut self, r: &RECT, next: i32) {
         let px = |v: i32| (v as f64 * next as f64 / 100.).round() as i32;
-        let old = std::mem::replace(&mut self.unit, next).max(1);
         let height = r.bottom - r.top;
+        // A game that is starting shows a tiny window first.
+        if height < 200 {
+            return;
+        }
+        let old = std::mem::replace(&mut self.unit, next).max(1);
+        let now = [r.left, r.top, r.right, r.bottom];
+        let before = std::mem::replace(&mut self.game, now);
+        let moved = before != now && before != [0; 4];
         // The advisor used to start lower, where it hid the game's countdown.
         if self.advisor == [r.right - px(ADVISOR_WIDTH + 16), r.top + height / 6] {
             self.advisor = [-1, -1];
@@ -859,7 +893,13 @@ impl Settings {
             (&mut self.tracker, TRACKER_WIDTH, true),
         ] {
             let was = w * old / 100;
-            if old != next && pos[1] != -1 && pos[0] + was / 2 > (r.left + r.right) / 2 {
+            if pos[1] == -1 {
+                // Never moved: it goes to its usual place below.
+            } else if moved {
+                let scale = f64::from(next) / f64::from(old);
+                *pos = mechabob::table::carry(*pos, [was, px(w)], before, now, scale);
+                pos[1] = pos[1].min(r.bottom - px(70));
+            } else if old != next && pos[0] + was / 2 > (r.left + r.right) / 2 {
                 pos[0] += was - px(w);
             }
             if pos[1] == -1
@@ -1049,6 +1089,8 @@ struct Ui {
     last: Option<mechabob::flags::Flag>,
     /// Whether the advice on screen has a flag. Empty while there is none.
     flagged: Option<bool>,
+    /// A recorded game plays again. Nothing about it goes into the records.
+    rehearsal: bool,
 }
 impl Ui {
     unsafe fn new(settings: Settings, images: Images) -> Self {
@@ -1093,11 +1135,18 @@ impl Ui {
             flags: Default::default(),
             last: None,
             flagged: None,
+            rehearsal: false,
+        }
+    }
+    /// What is changed in a rehearsal stays there.
+    fn store(&self, path: &Path) {
+        if !self.rehearsal {
+            self.settings.save(path);
         }
     }
     /// Keeps the advice on screen for later, or lets go of it again.
     fn flag(&mut self, v: &View) {
-        let shown = Flag::of(v, &guides::date()).filter(|_| self.speaks);
+        let shown = self.position(v).filter(|_| self.speaks);
         let late = shown.is_none();
         let text = match shown.or_else(|| self.last.clone()) {
             None => "Nothing to flag",
@@ -1113,6 +1162,13 @@ impl Ui {
         };
         self.notice = Some((text.into(), Instant::now()));
     }
+    fn position(&self, v: &View) -> Option<Flag> {
+        let flag = Flag::of(v, &guides::date())?;
+        Some(Flag {
+            rehearsal: self.rehearsal,
+            ..flag
+        })
+    }
     fn look_for_flag(&mut self, v: &View) {
         let s = v.build_state.as_ref().or(v.visit.as_ref());
         self.flagged = s
@@ -1120,7 +1176,7 @@ impl Ui {
             .map(|s| self.flags.at(s).is_some());
         // Ending the turn is rarely the move that went wrong.
         if self.flagged.is_some() && v.plan.iter().any(|a| a.kind != "END_TURN") {
-            self.last = Flag::of(v, &guides::date());
+            self.last = self.position(v);
         }
     }
     unsafe fn hide(&mut self) {
@@ -1162,10 +1218,8 @@ impl Ui {
                 .or(self.last_shop.as_deref())
                 .map(|s| pinned_guide(s, cat, b))
         });
-        self.pin_badges = v
-            .build_state
-            .as_ref()
-            .map(|s| build_badges(s, cat, build, &v.badges));
+        let marked = v.build_state.as_ref().filter(|_| !v.bare);
+        self.pin_badges = marked.map(|s| build_badges(s, cat, build, &v.badges));
         self.browser.key_offers.clear();
         if let Some(s) = &v.build_state {
             let offers = if s.phase == "pick" {
@@ -1200,7 +1254,10 @@ impl Ui {
             return Ok(());
         };
         let next = (self.pin.as_ref() != Some(&build.name)).then(|| build.name.clone());
-        save_pin(root, next.as_deref())?;
+        // A rehearsal leaves the build for the next real game alone.
+        if !self.rehearsal {
+            save_pin(root, next.as_deref())?;
+        }
         self.pin = next;
         self.refresh_pin(v, cat);
         Ok(())
@@ -2181,7 +2238,11 @@ impl Ui {
                 "Panel size…",
                 "Reset layout",
                 "Control Centre",
-                "Exit MechaBob",
+                if self.rehearsal {
+                    "Close the rehearsal"
+                } else {
+                    "Exit MechaBob"
+                },
             ]
             .map(String::from),
         );
@@ -2334,23 +2395,60 @@ impl Drop for Hotkeys {
         unsafe { self.set(false) }
     }
 }
+/// Play a recorded game again with the overlay on top.
+pub fn rehearse(
+    cat: Catalog,
+    game: mechabob::rehearsal::Game,
+    turn: i32,
+    root: &Path,
+) -> Result<()> {
+    run_with(cat, PathBuf::new(), root, Some((game, turn)))
+}
 pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
+    run_with(cat, logs, root, None)
+}
+fn run_with(
+    cat: Catalog,
+    logs: PathBuf,
+    root: &Path,
+    game: Option<(mechabob::rehearsal::Game, i32)>,
+) -> Result<()> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let name = if env::var_os("BOBAI_PREVIEW_DIR").is_some() {
             "Local\\BobAI.Preview"
+        } else if game.is_some() {
+            "Local\\BobAI.Rehearsal"
         } else {
             "Local\\BobAI.Rust"
         };
-        let lock = CreateMutexW(null(), 0, wide(name).as_ptr());
-        if lock.is_null() {
-            anyhow::bail!("Could not create instance lock")
-        }
-        if GetLastError() == ERROR_ALREADY_EXISTS {
+        let mut tries = 0;
+        let lock = loop {
+            let lock = CreateMutexW(null(), 0, wide(name).as_ptr());
+            if lock.is_null() {
+                anyhow::bail!("Could not create instance lock")
+            }
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                break lock;
+            }
             CloseHandle(lock);
-            return Ok(());
-        }
-        let class = wide("BobAiRustUI");
+            // Another game to rehearse takes the place of the one that is open.
+            if game.is_none() || tries == 50 {
+                return Ok(());
+            }
+            if tries == 0 {
+                stand_in::close();
+            }
+            tries += 1;
+            thread::sleep(Duration::from_millis(100));
+        };
+        let cat = Arc::new(cat);
+        let stand_in = game
+            .map(|(game, turn)| stand_in::Show::open(game, turn, cat.clone(), root))
+            .transpose()?;
+        let rehearsal = stand_in.is_some();
+        let logs = stand_in.as_ref().map_or(logs, |s| s.log.clone());
+        let class = wide(class());
         let mut wc: WNDCLASSW = std::mem::zeroed();
         wc.lpfnWndProc = Some(proc);
         wc.lpszClassName = class.as_ptr();
@@ -2361,7 +2459,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
         ensure!(RegisterClassW(&wc) != 0, "Cannot register overlay window");
         let cfg = root.with_file_name("overlay-rust.json");
         let mut ui = Ui::new(Settings::load(&cfg), Images::new(root, &cat));
-        let cat = Arc::new(cat);
+        ui.rehearsal = rehearsal;
         let library = library(&cat);
         let duos_only = mechabob::history::History::open(root)
             .and_then(|db| db.recent())
@@ -2371,7 +2469,9 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
         }
         ui.pin = load_pin(root, &cat);
         ui.flags = mechabob::flags::Book::open(root);
-        recover(cat.clone(), root, &logs);
+        if !rehearsal {
+            recover(cat.clone(), root, &logs);
+        }
         let mut paused = false;
         let supervised = env::args().nth(1).as_deref() == Some("game-worker");
         let mut supervisor_check = Instant::now();
@@ -2394,12 +2494,14 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             let mut story = None;
             let mut history = (0, 0, 0);
             let mut force = true;
-            let mut link = mechabob::link::Runner::new(&cache);
+            // A partner must never see a board from a rehearsal.
+            let mut link = (!rehearsal).then(|| mechabob::link::Runner::new(&cache));
             let mut book = mechabob::notes::Book::open(&cache);
             let mut recall = mechabob::notes::Recall::default();
             let mut read = Instant::now();
             let mut pace = mechabob::log::Pace::default();
-            let mut fighting = false;
+            let mut hold = mechabob::view::Hold::default();
+            let mut follow = mechabob::view::Follow::default();
             let mut thinker: Option<mechabob::second::Thinker> = None;
             loop {
                 if second.load(Ordering::Relaxed) != thinker.is_some() {
@@ -2409,7 +2511,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                     force = true;
                 }
                 force |= thinker.as_mut().is_some_and(|t| t.poll());
-                let partner = link.poll(&worker);
+                let partner = link.as_mut().and_then(|l| l.poll(&worker));
                 if partner.as_ref().map(|l| l.version)
                     != tail.parser.linked.as_ref().map(|l| l.version)
                 {
@@ -2426,7 +2528,9 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                 }
                 let polled = tail.poll(&logs, &worker);
                 let changed = polled.as_ref().is_ok_and(|c| *c);
-                let ready = pace.ready(changed, fighting, Instant::now());
+                let now = Instant::now();
+                let ready = pace.ready(changed, tail.parser.fighting(), now);
+                force |= hold.stale(now);
                 match polled {
                     Ok(_) if ready || force => {
                         let p = &tail.parser;
@@ -2437,7 +2541,16 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                             manual,
                             Some(&profile),
                         );
-                        if link.active() {
+                        if let Some(held) = hold.instead(p.games, &v, now) {
+                            if tx.send((p.games, held)).is_err() {
+                                break;
+                            }
+                            wake(main_thread);
+                            force = false;
+                            thread::sleep(mechabob::log::Pace::LOOK);
+                            continue;
+                        }
+                        if let Some(link) = link.as_ref().filter(|l| l.active()) {
                             link.send(shared(&v, tail.idle, &cache, &worker));
                         }
                         let key = (
@@ -2446,8 +2559,10 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                             p.completed.last().map(|r| (r.start.clone(), r.place)),
                         );
                         if synced.as_ref() != Some(&key) {
+                            // The game is in the history already.
+                            let games: &[_] = if rehearsal { &[] } else { &p.completed };
                             let result = db.as_mut().map_err(|e| e.to_string()).and_then(|db| {
-                                db.save(tail.path(), &p.completed)
+                                db.save(tail.path(), games)
                                     .and_then(|_| {
                                         if db.take_review_request() {
                                             schedule_review(&cache);
@@ -2545,7 +2660,8 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                         if !reviews_page.rows.is_empty() {
                             v.tabs[5].push(reviews_page.clone())
                         }
-                        fighting = v.in_combat;
+                        hold.keep(p.games, &v);
+                        follow.keep(p.games, &v);
                         if tx.send((p.games, v)).is_err() {
                             break;
                         }
@@ -2558,6 +2674,14 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                         let _ = tx.send((0, v));
                         wake(main_thread);
                         force = true
+                    }
+                    Ok(_) => {
+                        if let Some(v) = follow.moved(&tail.parser, &worker, now) {
+                            if tx.send((tail.parser.games, v)).is_err() {
+                                break;
+                            }
+                            wake(main_thread);
+                        }
                     }
                     _ => {}
                 }
@@ -2609,7 +2733,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                         Hotkeys::FLAG => ui.flag(&v),
                         key => ui.cycle(&v, key == Hotkeys::NEXT),
                     }
-                    ui.settings.save(&cfg);
+                    ui.store(&cfg);
                     dirty = true;
                     continue;
                 }
@@ -2700,7 +2824,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                                 SetCapture(msg.hwnd);
                                 drag = Some((left, grip[0], grip[1]))
                             }
-                            ui.settings.save(&cfg);
+                            ui.store(&cfg);
                             dirty = true
                         }
                         WM_MOUSEMOVE => {
@@ -2717,7 +2841,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                         WM_LBUTTONUP => {
                             ReleaseCapture();
                             drag = None;
-                            ui.settings.save(&cfg)
+                            ui.store(&cfg)
                         }
                         WM_RBUTTONUP => {
                             let was = ui.manual;
@@ -2725,7 +2849,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                             if was != ui.manual {
                                 let _ = send.send(ui.manual);
                             }
-                            ui.settings.save(&cfg);
+                            ui.store(&cfg);
                             dirty = true
                         }
                         WM_MOUSEWHEEL => {
@@ -2740,7 +2864,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                                 };
                                 let t = &mut ui.settings.row_mut(i)[k];
                                 *t = (*t + delta * 4).clamp(40, 960);
-                                ui.settings.save(&cfg)
+                                ui.store(&cfg)
                             } else if left && ui.browser.open {
                                 ui.browser.step(delta);
                             } else if !left {
@@ -2780,7 +2904,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                 last_check = Instant::now();
                 dirty |= ui.flags.refresh();
                 let pin = load_pin(root, &cat);
-                if pin != ui.pin {
+                if pin != ui.pin && !rehearsal {
                     ui.pin = pin;
                     ui.refresh_pin(&v, &cat);
                     dirty = true;
@@ -2857,7 +2981,13 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                 ui.refresh_pin(&v, &cat);
                 dirty = true;
             }
-            let game = FindWindowW(null(), wide("Hearthstone").as_ptr());
+            if stand_in.as_ref().is_some_and(|s| s.ended()) {
+                break;
+            }
+            let game = match &stand_in {
+                Some(s) => s.window(),
+                None => FindWindowW(null(), wide("Hearthstone").as_ptr()),
+            };
             let front = !game.is_null() && GetForegroundWindow() == game;
             hotkeys.set(front && ui.settings.hotkeys);
             let show = !paused
@@ -2883,7 +3013,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                 dirty = true
             }
             if show {
-                let rect = bounds(game);
+                let rect = (stand_in.as_ref()).map_or_else(|| bounds(game), |s| s.bounds());
                 let r = [rect.left, rect.top, rect.right, rect.bottom];
                 if r != old_rect {
                     dirty = true;

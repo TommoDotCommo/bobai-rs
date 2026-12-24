@@ -10,6 +10,8 @@ How each part of MechaBob works, and where its estimates can be wrong. For insta
 - [The tracker](#the-tracker)
 - [Moving and resizing](#moving-and-resizing)
 - [Flagging a wrong move](#flagging-a-wrong-move)
+- [Rehearsal](#rehearsal)
+- [Updating](#updating)
 
 **Control Centre**
 
@@ -123,6 +125,41 @@ When the advice looks wrong, select the flag in the advisor's header or press **
 
 A flag keeps your whole position: shop, board, hand, partner and the plan MechaBob had. After the game, open [Flags](#flags-and-first-games) to say what would have been better. You can also flag any decision in Replay.
 
+## Rehearsal
+
+A rehearsal plays one of your own games again, with the real overlay on top. Use it to get to know MechaBob, to arrange the panels or to try the shortcuts without a match.
+
+![A recorded turn in the rehearsal window with the overlay on top and the controls below](images/rehearsal.png)
+
+Open it from one of three places:
+
+- **Replay → Rehearse** plays the chosen match from the turn you are looking at.
+- **Overlay → Try it in a rehearsal** and **Flags → First games → Rehearse the last game** play your last game from the start.
+
+| Control | Keys | Action |
+| --- | --- | --- |
+| Pause or go on | Space | The overlay stays, so you can look around |
+| Previous or next shop | Left / Right | Jumps from turn to turn |
+| 1× to 8× | 1 to 4 | Speed. *1×* is as fast as it was played |
+| Line at the bottom | | Drag it to any moment |
+
+- The panels, rings, answers under the pointer and shortcuts work as in a match. The window draws a plain table with the cards where Hearthstone usually puts them. You cannot play cards in it.
+- **What is saved.** Only flags, marked as coming from a rehearsal. Changed settings are forgotten when the window closes, and the game does not count again in your statistics.
+- **What it cannot show.** Whether the rings sit exactly on Hearthstone's own cards, and whether the game stays smooth. Only a real match can tell.
+- **Which games.** Hearthstone keeps the logs of its last few sessions. *Rehearse* stays grey for older matches.
+
+## Updating
+
+MechaBob looks for a new version once a day at launch. When there is one, Home shows it, and *Look for a new version* under **Data** checks at once. Nothing is downloaded until you select **Update now**.
+
+1. MechaBob downloads the release from its GitHub page and compares it with the published checksum.
+2. He starts the new programs once to see that they run on your computer.
+3. The tracker and the Control Centre close, the files are swapped, and both open again.
+
+The button stays grey while Hearthstone is open, so that no game is lost. If a step fails, the old version stays in place and the card says why. Your games, notes and settings are in another folder and are not touched.
+
+Versions up to v0.51 have no such button. Replace both files by hand once, as described in the [README](../README.md#install).
+
 ## Pages
 
 | Page | Contents |
@@ -139,7 +176,7 @@ A flag keeps your whole position: shop, board, hand, partner and the plan MechaB
 | Notes | Your own reminders |
 | Overlay | Every overlay setting and the positions of panels and card rows |
 | Duos Link | Shares your hand, Gold and plan with your partner |
-| Data | Imports, updates, start with Windows and the [accuracy checks](#accuracy-checks) |
+| Data | Imports, [updates](#updating), start with Windows and the [accuracy checks](#accuracy-checks) |
 
 Ctrl+K searches cards, builds, matches and pages. F1 lists all shortcuts. Narrow windows show the menu as icons.
 
@@ -198,7 +235,7 @@ MechaBob keeps the latest 200 flags in `flags.json`. They hold positions and you
 
 ### First games
 
-A checklist of nine things that only a real game can show, such as whether the rings sit on the right cards and whether Hearthstone stays smooth. Tick *Works* or *Problem* and add a note. **Copy the results** turns the list into text.
+A checklist of nine things that only a real game can show, such as whether the rings sit on the right cards and whether Hearthstone stays smooth. A [rehearsal](#rehearsal) helps with some of them, but not with these two. Tick *Works* or *Problem* and add a note. **Copy the results** turns the list into text.
 
 ## Notes and drills
 
@@ -236,19 +273,20 @@ MechaBob builds sequences of three to seven actions from your position and keeps
 
 ## Second opinion
 
-Off until you turn it on under **Overlay**. The normal advice weighs the end of this turn. The second opinion plays your position forward in the practice engine instead: this turn and the next, with random shops that are the same for every move it compares.
+Off until you turn it on under **Overlay**. The normal advice weighs the end of this turn. The second opinion plays your position forward in the practice engine instead: this turn and the next, with random shops that are the same for every move it compares. What each minion does for the rest of a board it learned from simulated games.
 
 When another move leaves you with a clearly stronger board, it appears under the advice, such as *Looking ahead · board +14%*. Otherwise the line says that it agrees or finds nothing better. It never changes the normal advice.
 
 | Measured | Result |
 | --- | --- |
-| Average place in 160 simulated Duos games against the normal advice | 1.63, where 2.50 is even and 1.50 the best possible |
-| Another move than the normal advice, in 2,167 recorded decisions | 9% |
-| Time for 95% of the answers, on four processor cores | Under a fifth of a second |
+| Average place in 160 simulated Duos games against the normal advice | 1.59, where 2.50 is even and 1.50 the best possible |
+| Another move than the normal advice, in 2,167 recorded decisions | 12% |
+| Time for 95% of the answers, on four processor cores | About a quarter of a second |
 
 Keep in mind:
 
 - Those games ran on the same engine that looks ahead, so a real game may gain less.
+- Strong late builds are beyond it. It took over 13 recorded games on turns 8 to 11. Its boards had as many stats as the recorded ones one turn later, 88% after two turns and 69% after three. Most of that gap comes from builds that take off on turns 8 to 10.
 - It plays against a copy of your own board.
 - It works only in Duos and outside the Timewarped Tavern.
 - People choose its moves less often than MechaBob's. Treat it as an idea to check.

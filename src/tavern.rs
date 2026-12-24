@@ -550,6 +550,7 @@ impl Desk {
         }
         ui.advance_cursor_after_rect(area);
         ui.add_space(20.);
+        self.notices(ui);
         let total = ui.available_width();
         let gap = 40.;
         let wide = total > 760.;
@@ -687,6 +688,7 @@ impl Desk {
             "Advice beside the game, and a replay of every decision after it.",
             &[],
         );
+        self.notices(ui);
         checklist(
             ui,
             &[

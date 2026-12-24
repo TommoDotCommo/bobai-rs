@@ -5,6 +5,7 @@
 //! `Planner` plays its moves out in its head first.
 use super::{
     engine::*,
+    growth,
     lobby::{Table, seen},
     play::{self, Dice},
     power,
@@ -52,21 +53,30 @@ const LATE: i32 = 11;
 const CHEAP: i32 = 5;
 /// From this turn on the last Gold buys a refresh as well.
 const LAST_ROLL: i32 = 8;
-/// What one Gold is worth in points. One point is one Attack or Health.
-const GOLD: f64 = 2.;
+// The weights below were tuned in simulated games against `Greedy` as it was
+// before. One point is one Attack or Health.
+/// What one Gold is worth.
+const GOLD: f64 = 1.2;
 /// A strong board gains little from one more small minion, and much from what a
 /// refresh may find. So one Gold is worth at least this share of the board.
-const SHARE: f64 = 0.04;
+const SHARE: f64 = 0.03;
 /// The last Gold of a turn buys no minion and is lost, so it keeps its low price.
 const SPARE: i32 = 2;
 /// The usual price of a minion.
 const PRICE: i32 = 3;
 /// Minions compared when a full board has to make room.
 const ROOM: usize = 2;
-/// Points per tier for every effect that works as long as its minion stays.
-const ENGINE: f64 = 2.;
+/// Points per tier for what a minion does as long as it stays: once a turn,
+/// whenever something else happens, in a fight for good, and more of the same
+/// for the effects of others.
+const EACH_TURN: f64 = 3.1;
+const OFTEN: f64 = 1.6;
+const FOUGHT: f64 = 1.1;
+const DOUBLED: f64 = 1.1;
 /// How many future turns an end-of-turn effect counts for.
-const AHEAD: f64 = 3.;
+const AHEAD: f64 = 1.6;
+/// From this turn on, the planner compares where to play a card.
+const AIM_FROM: i32 = 6;
 
 /// Dice for guessing what comes next. Every card is equally likely.
 #[derive(Clone)]
@@ -108,7 +118,7 @@ impl Greedy {
             let gold = p.wallet();
             coin * f64::from((gold - SPARE).max(0))
                 + GOLD * f64::from(gold.min(SPARE))
-                + coin / GOLD * f64::from(p.free)
+                + coin / 2. * f64::from(p.free)
         };
         let now = board + rest + purse(p);
         let mut later = p.clone();
@@ -137,6 +147,20 @@ impl Greedy {
             out.extend(row.map(|(n, _)| Act::Play(u.uid, 0, n + 1)))
         }
         out
+    }
+    /// The most promising ways to play one card from hand.
+    fn aims(&mut self, rules: &Rules, p: &Player, uid: i32, most: usize) -> Vec<Option<Act>> {
+        let Some(u) = p.hand.iter().find(|u| u.uid == uid) else {
+            return vec![];
+        };
+        let mut row: Vec<(f64, Act)> = (Self::ways(rules, p, u).into_iter())
+            .filter_map(|act| {
+                let next = self.after(rules, p, act)?;
+                Some((self.value(rules, &next), act))
+            })
+            .collect();
+        row.sort_by(|a, b| b.0.total_cmp(&a.0));
+        row.iter().take(most).map(|x| Some(x.1)).collect()
     }
     /// The best way to play one card from hand, and the position it leads to.
     fn best_play(&mut self, rules: &Rules, p: &Player, uid: i32) -> Option<(Act, Player, f64)> {
@@ -347,6 +371,8 @@ pub struct Plan {
     pub tries: usize,
     /// Purchases compared with levelling, refreshing and waiting.
     pub width: usize,
+    /// Targets compared for one card. With one, `Greedy` picks it.
+    pub aims: usize,
 }
 impl Default for Plan {
     /// Many futures of one more turn found better moves in recorded games than
@@ -356,6 +382,7 @@ impl Default for Plan {
             ahead: 1,
             tries: 12,
             width: 14,
+            aims: 4,
         }
     }
 }
@@ -532,7 +559,17 @@ impl Brain for Planner<'_> {
             return self.choose(rules, me, picks);
         }
         let easy = self.greedy.act(rules, me, partner);
-        if let Some(Act::Play(..) | Act::Pass(_)) = easy {
+        if let Some(Act::Play(uid, ..)) = easy {
+            // Where a card goes can matter more than which one it is.
+            if me.turn >= AIM_FROM && self.plan.aims > 1 {
+                let from = self.greedy.aims(rules, me, uid, self.plan.aims);
+                if from.len() > 1 {
+                    return self.choose(rules, me, from).or(easy);
+                }
+            }
+            return easy;
+        }
+        if let Some(Act::Pass(_)) = easy {
             return easy;
         }
         // Who makes room is worth a closer look.
@@ -593,20 +630,23 @@ pub(super) fn worth(rules: &Rules, p: &Player, u: &Unit) -> f64 {
     let triple = if u.golden || copies < 2 {
         0.
     } else {
-        3. + tier
+        0.2 * tier
     };
+    let others = p.board.iter().filter(|o| o.uid != u.uid);
+    let others: f64 = others.map(|o| f64::from(o.a + o.h)).sum();
     a + h
-        + has(SHIELD) * a
-        + has(REBORN) * (1. + a / 2.)
+        + has(SHIELD) * 2. * a
+        + has(REBORN) * (1. + 0.7 * a)
         + has(WINDFURY) * a / 2.
-        + has(VENOMOUS) * (6. + 3. * tier)
-        + has(DEATHRATTLE) * tier
-        + ENGINE * lasting(d) * tier
-        + 2. * tier
-        + friends as f64
+        + has(VENOMOUS) * (6. + 2. * tier)
+        + has(DEATHRATTLE) * 1.2 * tier
+        + lasting(d) * tier
+        + 2.25 * tier
+        + 0.7 * friends as f64
+        + others * d.growth.share(p.turn, friends)
         + triple
 }
-/// Effects a minion keeps giving while it stays on the board.
+/// Points per tier for the effects a minion has while it stays on the board.
 fn lasting(d: &CardDef) -> f64 {
     let s = &d.script;
     let often = |w: &When| {
@@ -618,14 +658,18 @@ fn lasting(d: &CardDef) -> f64 {
     let p = &s.passive;
     let doubles = p.battlecries.max(p.turn_ends).max(p.spells).max(0);
     let other = p.spell_power != (0, 0) || p.extra_spells > 0 || p.free_passes > 0;
-    let mut n = s.on.iter().filter(|x| often(&x.0)).count() + s.fight.len();
-    n += doubles as usize + usize::from(other);
-    n as f64
+    let events = s.on.iter().filter(|x| often(&x.0)).map(|x| match x.0 {
+        When::TurnStart | When::TurnEnd => EACH_TURN,
+        _ => OFTEN,
+    });
+    events.sum::<f64>()
+        + FOUGHT * s.fight.len() as f64
+        + DOUBLED * f64::from(doubles + i32::from(other))
 }
 /// A rough value of a whole position between actions.
 pub(super) fn points(rules: &Rules, p: &Player) -> f64 {
     let (board, rest) = parts(rules, p);
-    board + rest + GOLD * f64::from(p.wallet()) + f64::from(p.free)
+    board + rest + GOLD * (f64::from(p.wallet()) + f64::from(p.free) / 2.)
 }
 /// The same without Gold and free refreshes, and with the board on its own.
 fn parts(rules: &Rules, p: &Player) -> (f64, f64) {
@@ -636,7 +680,7 @@ fn parts(rules: &Rules, p: &Player) -> (f64, f64) {
         .iter()
         .map(|u| {
             if rules.get(u.id).minion() {
-                0.6 * worth(rules, p, u)
+                0.2 * worth(rules, p, u)
             } else {
                 // Holding a spell is worth less than nearly any use of it.
                 0.5
@@ -661,10 +705,10 @@ fn parts(rules: &Rules, p: &Player) -> (f64, f64) {
         .sum::<f64>();
     let rest = hand
         + 0.5 * waiting
-        + 2. * lasting
-        + 2. * f64::from(p.gold_next + 3 * p.gold_max)
+        + (2.2 + 0.4 * growth::late(p.turn)) * lasting
+        + 2.5 * f64::from(p.gold_next + 3 * p.gold_max)
         + if p.choices.is_empty() { 0. } else { 8. }
         + if p.second.is_some() { 14. } else { 0. }
-        + 0.5 * f64::from(p.hp + p.armor);
+        + 0.7 * f64::from(p.hp + p.armor);
     (board, rest)
 }

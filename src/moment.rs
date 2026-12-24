@@ -34,7 +34,7 @@ pub fn stamp(line: &str) -> Option<f64> {
     Some(h * 3600. + m * 60. + s)
 }
 /// Seconds from one time of day to a later one, across midnight if needed.
-fn since(from: f64, now: f64) -> f64 {
+pub(crate) fn since(from: f64, now: f64) -> f64 {
     (now - from + DAY / 2.).rem_euclid(DAY) - DAY / 2.
 }
 impl Clock {

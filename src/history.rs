@@ -164,6 +164,11 @@ fn enrich_tape(saved: &mut serde_json::Value, t: &crate::coach::Tape) -> bool {
     }
     changed
 }
+/// Every match with its decisions, newest first.
+const RECORDED: &str = "FROM matches
+    LEFT JOIN detailed USING(session,started) LEFT JOIN recordings USING(session,started)
+    WHERE detailed.tape IS NOT NULL OR recordings.tape IS NOT NULL
+    ORDER BY session DESC,started DESC LIMIT 60";
 pub struct History(Connection, bool);
 impl History {
     pub fn open(cache: &Path) -> Result<Self> {
@@ -352,6 +357,14 @@ impl History {
         anyhow::ensure!(failures.is_empty(), "{}", failures.join(", "));
         Ok(count)
     }
+    /// The session and the time of every match, in the order of `recordings`.
+    pub fn origins(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .0
+            .prepare(&format!("SELECT session,started {RECORDED}"))?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
     pub fn recordings(&self) -> Result<Vec<(String, crate::coach::Tape)>> {
         self.read_recordings(|raw| serde_json::from_str(raw))
     }
@@ -401,9 +414,9 @@ impl History {
         &self,
         decode: impl Fn(&str) -> serde_json::Result<crate::coach::Tape>,
     ) -> Result<Vec<(String, crate::coach::Tape)>> {
-        let mut stmt=self.0.prepare("SELECT started,hero,place,COALESCE(detailed.tape,recordings.tape),session FROM matches
-        LEFT JOIN detailed USING(session,started) LEFT JOIN recordings USING(session,started)
-        WHERE detailed.tape IS NOT NULL OR recordings.tape IS NOT NULL ORDER BY session DESC,started DESC LIMIT 60")?;
+        let mut stmt = self.0.prepare(&format!(
+            "SELECT started,hero,place,COALESCE(detailed.tape,recordings.tape),session {RECORDED}"
+        ))?;
         let mut rows = stmt.query([])?;
         let mut games = vec![];
         while let Some(r) = rows.next()? {
@@ -481,6 +494,37 @@ mod tests {
         assert_eq!(games[0].start, "2026-12-01 14:00:00");
     }
 
+    #[test]
+    fn origins_come_in_the_order_of_the_recordings() {
+        let mut db = History::init(Connection::open_in_memory().unwrap()).unwrap();
+        for (session, start, turns) in [
+            ("Hearthstone_2026_12_01_13_00_00", "13:05:04.002", 1),
+            ("Hearthstone_2026_12_02_13_00_00", "14:00:00.000", 3),
+            ("Hearthstone_2026_12_02_13_00_00", "15:00:00.000", 2),
+            // A match without decisions has no replay and no place in the list.
+            ("Hearthstone_2026_12_03_13_00_00", "14:00:00.000", 0),
+        ] {
+            let mut r = Finish {
+                start: start.into(),
+                place: 1,
+                ..Default::default()
+            };
+            r.tape.steps = vec![Default::default(); turns];
+            db.save(&Path::new(session).join("Power.log"), &[r])
+                .unwrap();
+        }
+        let origins = db.origins().unwrap();
+        let steps = |t: &crate::coach::Tape| t.steps.len();
+        let turns: Vec<_> = db
+            .recordings()
+            .unwrap()
+            .iter()
+            .map(|r| steps(&r.1))
+            .collect();
+        assert_eq!(turns, [2, 3, 1]);
+        let short: Vec<_> = origins.iter().map(|(s, t)| (&s[20..22], &t[..2])).collect();
+        assert_eq!(short, [("02", "15"), ("02", "14"), ("01", "13")]);
+    }
     #[test]
     fn unopposed_board_can_complete_an_existing_recording() {
         let mut db = History::init(Connection::open_in_memory().unwrap()).unwrap();

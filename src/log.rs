@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Entity {
     id: i32,
     key: String,
@@ -99,7 +99,8 @@ pub struct Parser {
     game: i32,
     kind: String,
     current: i32,
-    ready: bool,
+    /// The game has said what can be done now.
+    pub(crate) ready: bool,
     picking: bool,
     choices: Vec<i32>,
     usable: HashMap<i32, i32>,
@@ -117,6 +118,12 @@ pub struct Parser {
     // Server state can be a whole combat ahead of the on-screen animation.
     playback: Option<State>,
     animating: bool,
+    /// The first shop is ready, but the player still watches the heroes arrive.
+    arriving: bool,
+    /// The server has made an offer, and the game still works on something else.
+    offering: bool,
+    /// The same fight as the game acts it out, one blow at a time.
+    acted: Option<Box<Parser>>,
     opening: Option<Wave>,
     second: Option<Wave>,
     wave_key: (i32, i32, i32),
@@ -151,6 +158,29 @@ impl Parser {
         }
         self.snapshot(cat)
     }
+    /// The cards to choose from are known, but not on the table yet.
+    pub fn early(&self) -> bool {
+        self.arriving || self.offering
+    }
+    /// The table on screen. Its health and its minions change when the player
+    /// sees it, not when the server has decided the fight.
+    pub fn screen(&self) -> &Parser {
+        self.acted.as_deref().unwrap_or(self)
+    }
+    /// A copy that follows a fight on screen. The dead stay behind.
+    fn follower(&self) -> Self {
+        let there = |e: &&Entity| !matches!(e.s("ZONE"), "GRAVEYARD" | "REMOVEDFROMGAME");
+        let entities = self.entities.values().filter(there);
+        Self {
+            entities: entities.map(|e| (e.id, e.clone())).collect(),
+            players: self.players.clone(),
+            names: self.names.clone(),
+            combat_aliases: self.combat_aliases.clone(),
+            game: self.game,
+            kind: self.kind.clone(),
+            ..Default::default()
+        }
+    }
     pub fn displayed_wave(&self) -> Option<&Wave> {
         self.opening.as_ref()
     }
@@ -160,6 +190,7 @@ impl Parser {
     fn clear_playback(&mut self) {
         self.animating = false;
         self.playback = None;
+        self.acted = None;
         self.opening = None;
         self.second = None;
     }
@@ -167,13 +198,28 @@ impl Parser {
     /// copy of GameState entity mutations or change recording boundaries.
     pub fn feed_live(&mut self, line: &str, cat: &Catalog) {
         const PHASE: &str = "TAG_CHANGE Entity=GameEntity tag=BACON_IN_COMBAT_PHASE value=";
-        if let Some((_, msg)) = line.split_once("PowerTaskList.DebugPrintPower() - ") {
+        const VISIT: &str = "TAG_CHANGE Entity=GameEntity tag=BACON_ALT_TAVERN_IN_PROGRESS value=1";
+        const FIRST: &str = "TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_ACTION";
+        if let Some((time, msg)) = line.split_once("PowerTaskList.DebugPrintPower() - ") {
+            if self.arriving && msg.trim() == FIRST {
+                self.arriving = false;
+                self.changes += 1;
+            }
+            if let Some(acted) = self.acted.as_mut().filter(|_| self.animating) {
+                let line = format!("{time}GameState.DebugPrintPower() - {msg}");
+                acted.feed(&line, cat);
+            }
             if let Some(val) = msg.trim().strip_prefix(PHASE) {
                 self.animating = val.trim() == "1";
                 if !self.animating {
                     self.clear_playback();
                     self.open_clock(line);
                 }
+                self.changes += 1;
+            } else if self.animating && msg.trim().starts_with(VISIT) {
+                // The Timewarped Tavern opens before the fight is over for the
+                // server, and the player chooses there for up to half a minute.
+                self.clear_playback();
                 self.changes += 1;
             } else if self.animating
                 && let Some((label, result)) = msg
@@ -191,16 +237,35 @@ impl Parser {
             }
             return;
         }
+        if let Some((_, msg)) = line.split_once("ChoiceCardMgr.WaitThenShowChoices() - ") {
+            let wait = msg.contains(" WAIT ");
+            if wait || msg.trim_end().ends_with(" BEGIN") {
+                self.changes += u64::from(self.offering != wait);
+                self.offering = wait;
+            }
+            return;
+        }
+        if line.contains("GameState.SendChoices()") {
+            self.offering = false;
+        }
         let waiting = self.opening.is_none();
         self.feed(line, cat);
         self.follow_clock(line);
+        if line.trim_end().ends_with(FIRST) {
+            self.arriving = self.turn() == 1;
+        }
         if line.contains("GameState.SendOption()") {
+            self.arriving = false;
             self.clear_playback();
         } else if line.contains("GameState.DebugPrintPower()") {
             if line.contains(PHASE) && line.trim_end().ends_with("value=1") {
                 self.playback = self.snapshot(cat).filter(|s| s.phase == "combat");
+                self.acted = Some(Box::new(self.follower()));
                 self.opening = None;
                 self.second = None;
+            } else if line.contains(PHASE) && !self.animating {
+                // Nobody acted this fight out.
+                self.acted = None;
             } else if waiting
                 && line.contains("BLOCK_START BlockType=ATTACK")
                 && let Some(w) = self.opening.as_ref()
@@ -214,13 +279,13 @@ impl Parser {
             }
         }
     }
-    fn open_clock(&mut self, line: &str) {
+    pub(crate) fn open_clock(&mut self, line: &str) {
         let limit = self.local().map_or(0, |(_, p)| p.n("TIMEOUT"));
         if let Some(at) = crate::moment::stamp(line) {
             self.clock.open(at, limit);
         }
     }
-    fn follow_clock(&mut self, line: &str) {
+    pub(crate) fn follow_clock(&mut self, line: &str) {
         const VISIT: &str = "Entity=GameEntity tag=BACON_ALT_TAVERN_IN_PROGRESS value=";
         if line.contains("GameState.Send") {
             if let Some(at) = crate::moment::stamp(line) {
@@ -235,6 +300,12 @@ impl Parser {
         } else if let Some((_, val)) = line.split_once(VISIT) {
             self.clock.visit(val.trim() == "1");
         }
+    }
+    /// The player is watching a fight.
+    pub fn fighting(&self) -> bool {
+        let phase =
+            |g: &Entity| g.yes("BACON_IN_COMBAT_PHASE") && !g.yes("BACON_ALT_TAVERN_IN_PROGRESS");
+        self.animating || self.entities.get(&self.game).is_some_and(phase)
     }
     pub fn decision_count(&self) -> usize {
         self.tape.steps.len()

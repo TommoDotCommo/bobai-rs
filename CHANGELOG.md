@@ -2,6 +2,34 @@
 
 The newest version comes first. Up to 0.48 the app was called BobAI, and entries use the names of pages and programs from their time. The [guide](docs/GUIDE.md) describes the current version.
 
+## 0.52 · Dress rehearsal
+
+### New
+
+- **Rehearsal.** Play one of your own games again in a window that looks like the game table, with the real overlay on top. Pause, jump to any turn or let it run up to eight times as fast. Everything works as in a match, flags included, and nothing but flags is saved. Open it with *Rehearse* on the Replay page, or from Overlay and the First games checklist.
+- **Update inside the app.** When a new version is out, select *Update now* on Home. MechaBob downloads it, checks it, closes and opens again. It waits until Hearthstone is closed, and if anything goes wrong the old version stays. This works from this version on, so replace the files by hand one last time.
+
+### Second opinion
+
+- **Better cards.** It learned from about 96,000 simulated games what each minion does for the rest of the board, which no card text says.
+- **Better targets.** From turn 6 it plays a card on several targets in its head before it names one.
+- **What it gains.** In 80 simulated games against the version in 0.51 it finished 2.21 on average, where 2.50 is even. Against the normal advice it finished 1.59 in 160 games (before 1.63, and 1.50 is the best possible).
+- **What it does not.** Late boards are still smaller than those of a player whose build comes together on turns 8 to 10. The guide has the numbers. It stays off by default and only for Duos.
+- **Practice table.** Quick and Thoughtful opponents learned the same and play better. Thoughtful ones answer sooner.
+
+### Fixed
+
+Watching whole games in the rehearsal brought up mistakes that no single picture shows.
+
+- **Timewarped Tavern.** The overlay never gave advice during a visit in a live game. Now it does.
+- **Full hand.** With more than ten cards in hand, the advice stopped until the hand was smaller.
+- **No more blinking.** The advisor went blank for about half a second after every move.
+- **Fights.** The marks on dangerous enemies follow the right minion when others die or join. The standings no longer give the result away while the fight is still on screen, and your Health no longer reads *Unseen*.
+- **On time.** Rings for the first shop and for an offer wait until the cards are on the table.
+- **Hero Power.** Its picture shows the power instead of the coin with its price.
+- **Windowed play.** The panels keep their place on the table when you move or resize the Hearthstone window.
+- **Home.** Notices no longer push the text onto the tavern picture.
+
 ## 0.51.1 · A title in brass
 
 - **New lettering.** The name in the menu is made of riveted brass, painted like the rest of the bar. The blue ice letter is gone, and the "o" in Bob is one of his goggle lenses.

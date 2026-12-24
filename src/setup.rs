@@ -141,7 +141,7 @@ pub struct Release {
     #[serde(rename = "tag_name")]
     pub tag: String,
 }
-fn parts(v: &str) -> Option<[u32; 3]> {
+pub(crate) fn parts(v: &str) -> Option<[u32; 3]> {
     let mut n = v.trim().trim_start_matches(['v', 'V']).splitn(3, '.');
     let mut next = || n.next().map_or(Some(0), |x| x.parse().ok());
     Some([next()?, next()?, next()?])

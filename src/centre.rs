@@ -26,6 +26,8 @@ mod stages;
 mod tavern;
 #[path = "token.rs"]
 mod token;
+#[path = "updating.rs"]
+mod updating;
 #[path = "centre_ui.rs"]
 mod widgets;
 use brass::*;
@@ -352,6 +354,7 @@ fn score_ui(ui: &mut Panel, card: &mechabob::scorecard::Scorecard) -> Option<usi
 }
 struct Desk {
     progress: progress::Progress,
+    updating: updating::Updating,
     simulator: simulator::Simulator,
     /// How far the first page is scrolled. The painting follows.
     scroll: f32,
@@ -366,6 +369,11 @@ struct Desk {
     art: Art,
     games: Vec<Finish>,
     records: Vec<(String, Tape)>,
+    /// Where each of these matches was recorded.
+    origins: Vec<(String, String)>,
+    logs: PathBuf,
+    /// The log of the chosen match, looked up once.
+    kept: Option<(usize, Option<PathBuf>)>,
     page: usize,
     game: usize,
     step: usize,
@@ -411,6 +419,8 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
     let db = History::open(root)?;
     let games = db.recent()?;
     let records = db.recordings()?;
+    let origins = db.origins()?;
+    let folder = logs.clone();
     let profile = mechabob::endgame::Profile::learn(&records);
     let mut live_profile = profile.clone();
     let (tx, live) = mpsc::sync_channel(1);
@@ -512,6 +522,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
         thinker: None,
         tab: 0,
         progress: progress::Progress::new(root, &games),
+        updating: updating::Updating::new(root),
         simulator: Default::default(),
         scroll: 0.,
         positions: HashMap::new(),
@@ -524,6 +535,9 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
         root: root.into(),
         games,
         records,
+        origins,
+        logs: folder,
+        kept: None,
         live,
         art,
         page: 0,
@@ -567,7 +581,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
             .with_min_inner_size([800., 540.]),
         ..Default::default()
     };
-    eframe::run_native(
+    let shown = eframe::run_native(
         tray::CENTRE,
         options,
         Box::new(move |cc| {
@@ -619,8 +633,9 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
             cc.egui_ctx.set_style(style);
             Ok(Box::new(app))
         }),
-    )
-    .map_err(|e| anyhow::anyhow!(e.to_string()))
+    );
+    updating::finish();
+    shown.map_err(|e| anyhow::anyhow!(e.to_string()))
 }
 fn comparison(ui: &mut Panel, c: &mechabob::decision::Comparison) {
     if c.choices.is_empty() {
@@ -680,6 +695,8 @@ impl Desk {
         let db = History::open(&self.root)?;
         self.games = db.recent()?;
         self.records = db.recordings()?;
+        self.origins = db.origins()?;
+        self.kept = None;
         self.positions.clear();
         self.progress.reload(&self.root, &self.games);
         self.sandbox = Default::default();
@@ -693,6 +710,38 @@ impl Desk {
         self.art.textures.clear();
         self.art.images.cache.clear();
         Ok(())
+    }
+    /// The log of the chosen match, while Hearthstone still keeps it.
+    fn log_kept(&mut self) -> bool {
+        if self.kept.as_ref().is_none_or(|k| k.0 != self.game) {
+            let origin = self.origins.get(self.game);
+            let path = origin.and_then(|o| mechabob::rehearsal::kept(&self.logs, &o.0));
+            self.kept = Some((self.game, path));
+        }
+        self.kept.as_ref().is_some_and(|k| k.1.is_some())
+    }
+    /// Opens the chosen match at the turn on the page.
+    fn rehearse_match(&mut self) {
+        let path = self.kept.as_ref().and_then(|k| k.1.clone());
+        let started = self.origins.get(self.game).map(|o| o.1.clone());
+        let (Some(path), Some(started)) = (path, started) else {
+            return;
+        };
+        let steps = &self.records[self.game].1.steps;
+        let turn = steps.get(self.step).map_or(0, |x| x.state.turn);
+        self.rehearse(&[path.as_ref(), started.as_ref(), turn.to_string().as_ref()]);
+    }
+    /// Opens the last game that Hearthstone has a log of.
+    fn rehearse_last(&mut self) {
+        let logs = self.logs.clone();
+        self.rehearse(&[logs.as_ref()]);
+    }
+    fn rehearse(&mut self, what: &[&std::ffi::OsStr]) {
+        let args = [&["rehearse".as_ref()], what].concat();
+        self.status = match launch_with(&args) {
+            Ok(()) => "Opening the rehearsal…".into(),
+            Err(e) => format!("Could not open the rehearsal · {e}"),
+        };
     }
     fn job(&mut self, cmd: &'static str) {
         if self.task.is_some() {
@@ -715,7 +764,6 @@ impl Desk {
         });
     }
     fn overview(&mut self, ui: &mut Panel) {
-        self.notices(ui);
         self.home(ui);
         if let Ok(error) = fs::read_to_string(self.root.join("recovery-error.txt"))
             && !error.is_empty()
@@ -1609,6 +1657,7 @@ impl Desk {
             ],
         );
         ui.add_space(8.);
+        group(ui, |ui| self.update_section(ui));
         heading(ui, "Local data");
         ui.small(self.root.display().to_string());
         ui.horizontal_wrapped(|ui| {
@@ -1896,6 +1945,9 @@ impl eframe::App for Desk {
             self.capture = capture;
         }
         self.progress.poll(&self.root);
+        if self.updating.poll() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         if self.page == CHECKS {
             let stamp = fs::metadata(self.root.join("combat-review.json"))
                 .and_then(|m| m.modified())

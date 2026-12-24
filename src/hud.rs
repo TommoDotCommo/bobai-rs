@@ -155,7 +155,8 @@ impl Surface {
                     27.
                 }
                 "HAND" => {
-                    let full = matches!(value, "9/10" | "10/10");
+                    let cards = value.split('/').next().and_then(|n| n.parse().ok());
+                    let full = cards.is_some_and(|n: i32| n >= 9);
                     icon(Glyph::Hand, 21, if full { ink::LOSE } else { ASH });
                     text(25, 16, if full { RED } else { LIGHT })
                 }

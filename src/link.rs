@@ -131,7 +131,8 @@ impl Share {
             build: build.map(str::to_owned),
             plan: plan.map_or_else(String::new, |a| a.text.clone()),
             board: s.board.iter().map(board_code::slim).collect(),
-            hand: s.hand.iter().map(board_code::slim).collect(),
+            // A partner refuses more cards than a hand can usually hold.
+            hand: s.hand.iter().take(10).map(board_code::slim).collect(),
         })
     }
     /// Rebuild cards locally and refuse anything out of range.
@@ -688,6 +689,11 @@ mod tests {
         let mut s = state(6);
         s.board = vec![s.board[0].clone(); 8];
         assert!(Share::new(&s, None, None).unwrap().accept(&cat).is_err());
+        // Cards can arrive in a full hand. The partner still gets the first ten.
+        let mut s = state(6);
+        s.hand = vec![s.hand[0].clone(); 12];
+        let share = Share::new(&s, None, None).unwrap();
+        assert_eq!(share.accept(&cat).unwrap().hand.len(), 10);
         let mut share = Share::new(&state(6), None, None).unwrap();
         share.plan = format!("Buy\n{}", "x".repeat(500));
         assert_eq!(share.accept(&cat).unwrap().plan.len(), 90);

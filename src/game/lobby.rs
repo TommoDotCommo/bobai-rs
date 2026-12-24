@@ -165,13 +165,17 @@ pub struct Team {
     met: [i32; TEAMS + 1],
 }
 /// A player's numbers at the start of a fight.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shape {
     pub seat: usize,
     pub tier: i32,
     pub minions: usize,
     /// Attack plus Health of the whole board.
     pub stats: i64,
+    /// Its cards, and which of them are golden.
+    pub cards: Vec<(Id, bool)>,
+    /// The logarithm of its rough fighting strength.
+    pub might: f64,
 }
 /// What a team knows about the lobby as its turn begins, and more: `might` is
 /// hidden in a real game, so only training may use it.
@@ -736,6 +740,8 @@ impl<'a> Lobby<'a> {
                     .iter()
                     .map(|u| i64::from(u.a) + i64::from(u.h))
                     .sum(),
+                cards: p.board.iter().map(|u| (u.id, u.golden)).collect(),
+                might: might(self.rules, p).ln(),
             })
         }
         self.out.shapes.push(shapes);

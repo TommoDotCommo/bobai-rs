@@ -62,6 +62,7 @@ target/release/mechabob doctor
 | `engine-check [--details]` | Replays recorded turns in the practice engine |
 | `engine-games [GAMES [PLAYER PLAYER]]` | Lets computer players play each other |
 | `engine-boards [GAMES [PLAYER]]` | Compares simulated boards with recorded ones |
+| `engine-growth [ROUNDS [GAMES]]` | Learns how much each minion helps a board grow and prints it as JSON for `data/growth.json`. Takes about a quarter of an hour on eleven cores |
 | `engine-play [GAMES]` | Random games, to find crashes and illegal positions |
 | `engine-learn` | Plays for `training/learn.py`, which trains a network by self-play |
 
@@ -74,6 +75,17 @@ target/release/mechabob doctor
 | `refresh-turns` | Downloads only the Solo shop statistics |
 | `audit PATH` | Checks older JSONL recordings against today's advice |
 | `jsonl FILE` | The same, with output per record |
+
+**Windows only**
+
+| Command | What it does |
+| --- | --- |
+| `centre` | Opens the Control Centre |
+| `overlay [LOG]` | Shows the overlay without the tray |
+| `rehearse [LOG [START [TURN]]]` | Plays a recorded game in a window with the overlay on top. Without a log it takes the last game |
+| `after PID [COMMAND]` | Waits until that process has ended, then runs the command. The updater uses it to restart |
+
+`version` prints the version, and `rehearsal-check [LOGS]` reads whole games the way the rehearsal does, on Linux too. It reports how long the advice took, when the panel was empty and where it differed from the screen.
 
 The schemas of the JSON formats are in [contracts](../contracts).
 
@@ -109,6 +121,8 @@ Both parts of the interface can draw themselves into PNG files. These variables 
 | `BOBAI_PREVIEW_WARP=1` | The Timewarped Tavern |
 | `BOBAI_PREVIEW_PASS=1` | A keep or pass comparison, if the log has one |
 
+**Rehearsal.** `BOBAI_PREVIEW_PLACE=x,y,width,height` opens the window of `mechabob.exe rehearse` at a fixed place without taking the focus.
+
 **Control Centre.** Set `BOBAI_CENTRE_TEST` to a folder and run `mechabob.exe centre`. It saves a picture of every page and closes.
 
 | Variable | Does |
@@ -117,7 +131,18 @@ Both parts of the interface can draw themselves into PNG files. These variables 
 | `BOBAI_TEST_SMALL=1` | Uses a small window |
 | `BOBAI_TEST_SCROLL=400` | Scrolls each page down |
 | `BOBAI_TEST_DECISION=95` | Opens a certain decision in Replay |
+| `BOBAI_TEST_UPDATE=load` | Shows a download in progress. `fail` shows a failed one, `done` the message after an update |
 | `BOBAI_TEST_INPUT='Ctrl+K\|=shield\|Enter'` | Presses keys, types after `=`, clicks after `@x,y` and drags after `~x,y,x,y` |
+
+## Releases
+
+The updater in every installed copy depends on how a release is put together:
+
+- The tag is `vX.Y.Z`, the same as the version in `Cargo.toml`.
+- `MechaBob-vX.Y.Z-windows-x64.zip` holds `mechabob.exe` and `mechabob-overlay.exe` at its top level, without a folder around them.
+- `SHA256SUMS.txt` lists the checksum of that ZIP, as `sha256sum` writes it.
+
+Before you publish, unpack the ZIP and run `mechabob.exe version`. The updater does the same and refuses a program that does not answer.
 
 ## Where things are
 
@@ -130,9 +155,11 @@ Both parts of the interface can draw themselves into PNG files. These variables 
 | `src/combat.rs`, `src/combat/` | The fight simulator |
 | `src/game/` | The practice engine and its computer players |
 | `src/windows.rs`, `src/hud.rs`, `src/guides.rs` | The overlay |
+| `src/rehearsal.rs`, `src/stand_in.rs` | The rehearsal: a recorded log played again, and its window |
 | `src/centre.rs`, `src/shell.rs`, `src/*_page.rs` | The Control Centre |
+| `src/update.rs`, `src/updating.rs` | The updater and its card in the Control Centre |
 | `src/history.rs`, `src/coach.rs` | Saved games and reviews |
-| `data/` | Build guides, card effects and roles, some from bgtracker under [its licence](../data/bgtracker-LICENSE.txt) |
+| `data/` | Build guides, card effects and roles, what simulated games taught about minions (`growth.json`), some from bgtracker under [its licence](../data/bgtracker-LICENSE.txt) |
 | `tests/` | Tests with recorded and made-up positions |
 
 Folder names, window classes and variables still say `BobAI`, the app's name up to v0.48. They stay that way so that settings, recordings and Duos Link keep working.

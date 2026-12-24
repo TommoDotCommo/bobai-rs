@@ -218,8 +218,9 @@ impl<'a> Practice<'a> {
                     Skill::Thoughtful => {
                         // Seven of them think after every turn, so none may take long.
                         let plan = Plan {
-                            tries: 6,
+                            tries: 3,
                             width: 5,
+                            aims: 1,
                             ..Default::default()
                         };
                         Box::new(Planner::new(cat, plan, seed))

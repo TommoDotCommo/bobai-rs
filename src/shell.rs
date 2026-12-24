@@ -235,6 +235,15 @@ impl Desk {
             self.game = next;
             self.step = 0;
         }
+        let kept = self.log_kept();
+        let button = ui.add_enabled(kept, egui::Button::new("Rehearse"));
+        if button
+            .on_hover_text("Play this game again from this turn, with the overlay on top")
+            .on_disabled_hover_text("Hearthstone has removed the log of this game")
+            .clicked()
+        {
+            self.rehearse_match();
+        }
     }
     pub(super) fn menu(&mut self, ctx: &egui::Context, narrow: bool) {
         let status = tray::status();

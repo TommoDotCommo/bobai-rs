@@ -119,16 +119,35 @@ fn replay(path: &Path, cat: &Catalog, verbose: bool) -> Result<Value> {
         json!({"pass_lines":pass_lines,"team_reviews":team_reviews,"team_previews":team_previews,"games":parser.games,"decisions":timings.len(),"p95_us":p95,"actions":counts,"choices":picks,"fights":reviewed,"finishes":parser.results}),
     )
 }
+/// The command line, and the program that has to end first.
+///
+/// An update starts the new version while the old window still closes.
+fn asked(mut args: Vec<String>) -> (Vec<String>, Option<u32>) {
+    if args.len() < 2 || args[0] != "after" {
+        return (args, None);
+    }
+    let old = args.drain(..2).nth(1).and_then(|id| id.parse().ok());
+    (args, old)
+}
 fn run_app() -> Result<()> {
-    let args: Vec<_> = env::args().skip(1).collect();
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    let (args, old) = asked(env::args().skip(1).collect());
+    #[cfg(windows)]
+    if let Some(old) = old {
+        windows::tray::ended(old, std::time::Duration::from_secs(15), || ());
+    }
     let cmd = args.first().map_or(
         if cfg!(windows) { "centre" } else { "check" },
         String::as_str,
     );
     if matches!(cmd, "--help" | "help" | "-h") {
         println!(
-            "mechabob check | combat-check | combat-auto | engine-check [--details] | engine-play [GAMES] | engine-games [GAMES [PLAYER PLAYER]] | engine-boards [GAMES [PLAYER]] | engine-learn | insights | flags | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
+            "mechabob version | check | combat-check | combat-auto | engine-check [--details] | engine-play [GAMES] | engine-games [GAMES [PLAYER PLAYER]] | engine-boards [GAMES [PLAYER]] | engine-growth [ROUNDS [GAMES]] | engine-learn | insights | flags | recheck | watch | overlay | centre | coach | replay LOG | rehearse [LOG [TIME [TURN]]] | rehearsal-check LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
         );
+        return Ok(());
+    }
+    if cmd == "version" {
+        println!("{}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     #[cfg(windows)]
@@ -185,6 +204,17 @@ fn run_app() -> Result<()> {
         "centre" => windows::centre::open(cat, &root, logs)?,
         #[cfg(windows)]
         "game-worker" | "wait-game" => windows::run(cat, logs, &root)?,
+        "rehearse" => {
+            let game = mechabob::rehearsal::find(&logs, args.get(2).map(String::as_str))?;
+            let turn = args.get(3).and_then(|t| t.parse().ok()).unwrap_or(0);
+            #[cfg(windows)]
+            windows::rehearse(cat, game, turn, &root)?;
+            #[cfg(not(windows))]
+            anyhow::bail!(
+                "{} from turn {turn} can only be played on Windows",
+                game.session()
+            );
+        }
         "combat-check" | "combat-auto" => {
             let r = mechabob::regression::run(&root, &cat, cmd == "combat-check")?;
             println!("{}", r.summary());
@@ -247,6 +277,16 @@ fn run_app() -> Result<()> {
         "engine-learn" => {
             let rules = mechabob::game::rules::Rules::new(&cat);
             mechabob::game::learn::serve(&rules, &cat)?
+        }
+        "engine-growth" => {
+            let number =
+                |n: usize, usual| args.get(n).and_then(|v| v.parse().ok()).unwrap_or(usual);
+            let (rounds, games) = (number(1, 8), number(2, 12_000));
+            let tell = |line| eprintln!("{line}");
+            print!(
+                "{}",
+                mechabob::game::growth::learn(&cat, rounds, games, tell)
+            )
         }
         "engine-boards" => {
             use mechabob::game::{
@@ -626,6 +666,120 @@ fn run_app() -> Result<()> {
                 )
             }
         }
+        "rehearsal-check" => {
+            for game in mechabob::rehearsal::games(&logs)? {
+                let r = mechabob::rehearsal::check(&game, &cat)?;
+                let mut took: Vec<_> = (r.looks.iter())
+                    .filter(|l| l.phase != "combat")
+                    .map(|l| l.took * 1000.)
+                    .collect();
+                took.sort_by(f64::total_cmp);
+                let at = |q: f64| {
+                    took.get((took.len() as f64 * q) as usize)
+                        .copied()
+                        .unwrap_or(0.)
+                };
+                println!(
+                    "{} {} · {:.0} min · {} turns · {} looks · half {:.0} ms, 95% {:.0} ms, 99% {:.0} ms, slowest {:.0} ms",
+                    game.session(),
+                    game.started,
+                    game.length / 60.,
+                    game.turns(),
+                    r.looks.len(),
+                    at(0.5),
+                    at(0.95),
+                    at(0.99),
+                    took.last().unwrap_or(&0.)
+                );
+                let mut slow: Vec<_> = r.looks.iter().filter(|l| l.phase != "combat").collect();
+                slow.sort_by(|a, b| b.took.total_cmp(&a.took));
+                for l in slow.iter().take(6) {
+                    println!(
+                        "  slow {:.0} ms at {:.0}s turn {} {} {}",
+                        l.took * 1000.,
+                        l.at,
+                        l.turn,
+                        l.phase,
+                        l.advice
+                    );
+                }
+                println!(
+                    "  openings {}",
+                    r.openings
+                        .iter()
+                        .map(|(t, s)| format!("{t}:{s:.2}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+                println!("  silent {:?}", r.silent);
+                if let Some(w) = env::var("LOOKS").ok().and_then(|w| {
+                    let (a, b) = w.split_once('-')?;
+                    Some(a.parse::<f64>().ok()?..b.parse::<f64>().ok()?)
+                }) {
+                    for l in r.looks.iter().filter(|l| w.contains(&l.at)) {
+                        println!(
+                            "  look {:.2} turn {} {} took {:.0} delay {:.0} · {}",
+                            l.at,
+                            l.turn,
+                            l.phase,
+                            l.took * 1000.,
+                            l.delay * 1000.,
+                            l.advice
+                        );
+                    }
+                }
+                for a in r.apart.iter().filter(|x| x.long > 0.4) {
+                    println!(
+                        "  apart {:.1}s from {:.0}s: panel {} · screen {}",
+                        a.long, a.at, a.panel, a.screen
+                    );
+                }
+                for fight in [false, true] {
+                    for empty in [true, false] {
+                        let mut long: Vec<_> = r
+                            .amiss
+                            .iter()
+                            .filter(|a| a.fight == fight && a.empty == empty)
+                            .map(|a| a.long)
+                            .collect();
+                        long.sort_by(f64::total_cmp);
+                        let half = long.get(long.len() / 2).unwrap_or(&0.);
+                        println!(
+                            "  marks {} in the {}: {} times, {:.0}s together, half {half:.2}s, longest {:.1}s",
+                            if empty {
+                                "on nothing"
+                            } else {
+                                "on another card"
+                            },
+                            if fight { "fight" } else { "shop" },
+                            long.len(),
+                            long.iter().sum::<f64>(),
+                            long.last().unwrap_or(&0.)
+                        );
+                    }
+                }
+                if env::var_os("AMISS").is_some() {
+                    for a in r.amiss.iter().filter(|a| a.long > 0.3) {
+                        println!(
+                            "  amiss {:.1}s at {:.1}s turn {} fight {} empty {}",
+                            a.long, a.at, a.turn, a.fight, a.empty
+                        );
+                    }
+                }
+                println!(
+                    "  blinks {} for {:.1}s",
+                    r.blinks.len(),
+                    r.blinks.iter().sum::<f64>()
+                );
+                println!("  restless {}", r.restless.len());
+                for (l, before) in r.restless.iter().take(12) {
+                    println!(
+                        "    {:.1}s turn {} {}: {} -> {}",
+                        l.at, l.turn, l.phase, before, l.advice
+                    );
+                }
+            }
+        }
         "doctor" => println!(
             "{} cards, {} hero stats, {} guides, {} builds\nCache {}\nLatest log {:?}",
             cat.cards.len(),
@@ -667,10 +821,9 @@ fn run_app() -> Result<()> {
 
 fn main() -> Result<()> {
     let result = run_app();
-    if matches!(
-        env::args().nth(1).as_deref(),
-        Some("combat-auto" | "combat-check")
-    ) {
+    let cmd = asked(env::args().skip(1).collect()).0.into_iter().next();
+    let cmd = cmd.as_deref();
+    if matches!(cmd, Some("combat-auto" | "combat-check")) {
         let path = data::cache().join("combat-check-error.txt");
         match &result {
             Ok(()) => {
@@ -683,14 +836,15 @@ fn main() -> Result<()> {
     }
     #[cfg(windows)]
     if let Err(err) = &result
-        && (env::args().len() == 1 || env::args().nth(1).as_deref() == Some("centre"))
+        && matches!(cmd, None | Some("centre" | "rehearse"))
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
-        let message: Vec<_> = format!(
-            "{err:#}\n\nFor missing data, run mechabob.exe refresh in the Rust install directory.\0"
-        )
-        .encode_utf16()
-        .collect();
+        let help = if cmd == Some("rehearse") {
+            ""
+        } else {
+            "\n\nFor missing data, run mechabob.exe refresh in the Rust install directory."
+        };
+        let message: Vec<_> = format!("{err:#}{help}\0").encode_utf16().collect();
         unsafe {
             MessageBoxW(
                 std::ptr::null_mut(),
@@ -701,4 +855,20 @@ fn main() -> Result<()> {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_update_names_the_program_to_wait_for() {
+        let split = |line: &str| asked(line.split(' ').map(String::from).collect());
+        assert_eq!(
+            split("after 1234 centre"),
+            (vec!["centre".into()], Some(1234))
+        );
+        assert_eq!(split("after ? centre").1, None);
+        assert_eq!(split("replay after").0, ["replay", "after"]);
+    }
 }

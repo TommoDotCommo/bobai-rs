@@ -1181,6 +1181,7 @@ fn planning_looks_past_this_turn() {
         ahead,
         tries: 8,
         width: 8,
+        aims: 1,
     };
     let me = p.clone();
     let mate = player();
@@ -1304,6 +1305,55 @@ fn quick_players_spend_their_last_gold_late() {
     assert_eq!(bot.act(&rules, &p, &mate), Some(Act::Roll));
 }
 #[test]
+fn planning_compares_where_a_card_goes() {
+    // Stats on a Reborn minion count most now. The host passes its own on every turn.
+    let mut cat = catalog();
+    let host =
+        "At the end of your turn, give this minion's stats to the left-most minion in your hand.";
+    for d in [
+        def("BG_HOST", "Host", "MINION", 2, 2, host),
+        def("BG_WALL", "Wall", "MINION", 4, 4, ""),
+        def("BG_SEED", "Seed", "MINION", 1, 1, ""),
+        def(
+            "BG_GIFT",
+            "Gift",
+            "BATTLEGROUND_SPELL",
+            0,
+            0,
+            "Give a minion +12/+12.",
+        ),
+    ] {
+        cat.cards.insert(d.card_id.clone(), d);
+    }
+    // Nothing else is for sale.
+    for d in cat.cards.values_mut() {
+        (d.is_pool_minion, d.is_pool_spell) = (false, false)
+    }
+    let rules = Rules::new(&cat);
+    let mut p = player();
+    (p.gold, p.upgrade) = (0, None);
+    p.board = vec![unit(&rules, "BG_HOST", 1), unit(&rules, "BG_BLANK", 2)];
+    p.board[1].kw |= mechabob::game::script::REBORN;
+    p.board
+        .extend((3..8).map(|uid| unit(&rules, "BG_WALL", uid)));
+    p.hand = vec![unit(&rules, "BG_SEED", 8), unit(&rules, "BG_GIFT", 9)];
+    let mut aim = |aims, turn| {
+        p.turn = turn;
+        let plan = Plan {
+            aims,
+            ..Default::default()
+        };
+        match Planner::new(&cat, plan, 1).act(&rules, &p, &player()) {
+            Some(Act::Play(9, aim, _)) => aim,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(aim(1, 8), 2);
+    assert_eq!(aim(4, 8), 1);
+    // Early turns stay quick.
+    assert_eq!(aim(4, 3), 2);
+}
+#[test]
 fn planners_finish_games_and_repeat_them() {
     let cat = catalog();
     let rules = Rules::new(&cat);
@@ -1311,6 +1361,7 @@ fn planners_finish_games_and_repeat_them() {
         ahead: 1,
         tries: 1,
         width: 2,
+        aims: 1,
     };
     let game = || {
         series(&rules, &cat, 1, 5, |seat, seed| -> Box<dyn Brain + '_> {

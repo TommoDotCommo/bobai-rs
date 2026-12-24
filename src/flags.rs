@@ -121,6 +121,9 @@ pub struct Flag {
     /// The move the player would rather be told.
     pub better: Option<(String, i32)>,
     pub note: String,
+    /// Set while a recorded game played again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rehearsal: bool,
 }
 /// The same table. Moving minions around does not make it another one.
 fn same(a: &State, b: &State) -> bool {
@@ -238,7 +241,12 @@ impl Flag {
     /// Everything needed to look into it, as text to paste.
     pub fn report(&self) -> String {
         let s = &self.state;
-        let mut out = format!("MechaBob v{}, flagged {}\n", self.version, self.when);
+        let place = if self.rehearsal {
+            " in a rehearsal"
+        } else {
+            ""
+        };
+        let mut out = format!("MechaBob v{}, flagged {}{place}\n", self.version, self.when);
         let mode = if s.mode == "duos" { "Duos" } else { "Solo" };
         let hero = s.hero.as_deref().unwrap_or("no hero yet");
         out += &format!(
@@ -535,6 +543,22 @@ mod tests {
         // The Timewarped Tavern counts too.
         v.visit = v.build_state.take();
         assert_eq!(Flag::of(&v, "").unwrap().plan[0].text, "Buy Pup");
+    }
+    #[test]
+    fn a_flag_from_a_rehearsal_says_so() {
+        let mut f = flag();
+        assert!(!f.report().contains("rehearsal"));
+        assert!(!serde_json::to_string(&f).unwrap().contains("rehearsal"));
+        f.rehearsal = true;
+        assert!(
+            f.report()
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with("in a rehearsal")
+        );
+        let kept: Flag = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+        assert!(kept.rehearsal);
     }
     #[test]
     fn a_second_press_takes_the_flag_back() {

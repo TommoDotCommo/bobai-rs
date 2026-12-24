@@ -53,6 +53,21 @@ fn sale_funds_replacement_without_speculative_resale() {
     );
 }
 #[test]
+fn a_hand_with_more_than_ten_cards_still_gets_advice() {
+    let cat = Catalog::default();
+    let mut s = state();
+    let place = |i| Card {
+        zone_position: i,
+        ..unit(20 + i, "Spare", 2)
+    };
+    s.hand = (1..=12).map(place).collect();
+    assert!(s.valid());
+    let p = planner::plan(&s, &cat, None);
+    assert_eq!(p[0].kind, "PLAY");
+    s.hand = (1..=15).map(place).collect();
+    assert!(!s.valid());
+}
+#[test]
 fn refresh_competes_with_buy_and_freeze_protects_triples() {
     let cat = Catalog::default();
     let mut s = state();

@@ -91,6 +91,22 @@ impl Table<'_> {
     }
 }
 
+/// Keep a panel at the same place on the game when its window moves or changes
+/// size: as far from the nearer side, and from the top. Windows are given as
+/// left, top, right and bottom; `widths` is the panel's before and after.
+pub fn carry(at: [i32; 2], widths: [i32; 2], from: [i32; 4], to: [i32; 4], scale: f64) -> [i32; 2] {
+    let grown = |v: i32| (f64::from(v) * scale).round() as i32;
+    let right = at[0] + widths[0] / 2 > (from[0] + from[2]) / 2;
+    [
+        if right {
+            to[2] - grown(from[2] - at[0] - widths[0]) - widths[1]
+        } else {
+            to[0] + grown(at[0] - from[0])
+        },
+        to[1] + grown(at[1] - from[1]),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +131,25 @@ mod tests {
                 "{a} {b} vs {x} {y}"
             );
         }
+    }
+    #[test]
+    fn panels_follow_the_game_window() {
+        let full = [0, 0, 2560, 1440];
+        let window = [100, 50, 1080, 770];
+        // One on the left and one on the right, each 20 pixels from its side.
+        let left = carry([20, 100], [400, 200], full, window, 0.5);
+        assert_eq!(left, [110, 100]);
+        let right = carry([2140, 100], [400, 200], full, window, 0.5);
+        assert_eq!(right, [1080 - 10 - 200, 100]);
+        // And back again.
+        assert_eq!(carry(left, [200, 400], window, full, 2.), [20, 100]);
+        assert_eq!(carry(right, [200, 400], window, full, 2.), [2140, 100]);
+        // To a second screen of the same size.
+        let second = [2560, 0, 5120, 1440];
+        assert_eq!(
+            carry([2140, 100], [400, 400], full, second, 1.),
+            [4700, 100]
+        );
     }
     #[test]
     fn the_table_stays_centred_on_wide_and_tall_windows() {

@@ -32,7 +32,7 @@ You need Windows (x64) and Hearthstone in windowed or borderless mode.
 
 MechaBob downloads its card data on first launch. If Hearthstone's Power logging is off, Home offers to turn it on. Restart Hearthstone afterwards.
 
-**To update**, close the tray tracker and the Control Centre between games, then replace both files. Your games and settings stay.
+**To update**, select *Update now* on Home when it says that a new version is out. MechaBob downloads it, closes and opens again. Your games and settings stay. Versions up to v0.51 cannot do this yet: close the tray tracker and the Control Centre between games, then replace both files.
 
 ## What it does
 
@@ -54,6 +54,7 @@ MechaBob downloads its card data on first launch. If Hearthstone's Power logging
 
 - **Home** recaps your session, picks one lesson from your last game and checks who was right when you ignored the advice
 - **Replay** puts your move beside MechaBob's for every decision, charts fight odds and jumps to disagreements and mistakes
+- **Rehearsal** plays a recorded game again with the overlay on top, so you can try everything without a match
 - **Flags** collects the moves you flagged, asks what would have been better and compares that with the second opinion
 - **Drills** ask about decisions from your own games and bring back the ones you missed
 - **Practice table** is a full Duos game against computer players, with moves you can take back and turns you can play again
@@ -103,7 +104,7 @@ In the Control Centre:
 
 ## Privacy
 
-Match history, recordings, notes, flags, drill results and the personal model stay on your computer. MechaBob downloads public card data, statistics and artwork, and checks GitHub for new releases. Those requests contain no match data or player names.
+Match history, recordings, notes, flags, drill results and the personal model stay on your computer. MechaBob downloads public card data, statistics and artwork, and checks GitHub for new releases. An update is downloaded only when you ask for it. Those requests contain no match data or player names.
 
 Duos Link is the one feature that shares game data. It sends your turn, hero, board, hand, Gold, Tier, build and next suggestion directly to your partner, encrypted with your shared code. There is no MechaBob server.
 

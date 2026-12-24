@@ -314,7 +314,8 @@ impl State {
     pub fn valid(&self) -> bool {
         self.board.len() <= 7
             && self.shop.len() <= 7
-            && self.hand.len() <= 10
+            // Some cards arrive although the hand is full.
+            && self.hand.len() <= 14
             && [&self.board, &self.shop, &self.hand].iter().all(|r| {
                 r.iter()
                     .enumerate()
