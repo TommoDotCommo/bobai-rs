@@ -2,6 +2,10 @@
 
 The newest version comes first. Up to 0.48 the app was called BobAI, and entries use the names of pages and programs from their time. The [guide](docs/GUIDE.md) describes the current version.
 
+## 0.51.1 · A title in brass
+
+- **New lettering.** The name in the menu is made of riveted brass, painted like the rest of the bar. The blue ice letter is gone, and the "o" in Bob is one of his goggle lenses.
+
 ## 0.51 · Flag a wrong move
 
 ### Flags and docs

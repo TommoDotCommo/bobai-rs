@@ -82,11 +82,11 @@ pub(super) fn brand_icon(ui: &Panel, center: Pos2, size: f32) {
 pub(super) fn brand(ui: &mut Panel) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 65.), Sense::hover());
     let p = ui.painter();
-    let c = r.left_center() + vec2(23., -2.);
-    brand_icon(ui, c, 48.);
-    wordmark(p, c + vec2(28., -8.), 116.);
+    let c = r.left_center() + vec2(21., -2.);
+    brand_icon(ui, c, 46.);
+    wordmark(p, c + vec2(25., -8.), 121.);
     p.text(
-        c + vec2(33., 15.),
+        c + vec2(30., 14.),
         Align2::LEFT_CENTER,
         "Battlegrounds",
         FontId::proportional(12.5),
