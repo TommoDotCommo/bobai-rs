@@ -1,7 +1,7 @@
 //! The frame around every page: header, menu, quick search, messages and shortcuts.
 use super::*;
-use bobai::find;
-use egui::{Align, Align2, FontId, Key, Layout, Modifiers, Sense, pos2};
+use egui::{Align, Align2, FontId, Key, Layout, Modifiers, Sense, Stroke, pos2};
+use mechabob::find;
 
 pub(super) const HOME: usize = 0;
 pub(super) const LIVE: usize = 1;
@@ -60,15 +60,15 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
             ("R  U  F", "Refresh, upgrade or freeze"),
             ("1–7", "Buy or pick that card"),
             ("Enter", "Next question or end turn"),
-            ("Space", "Ask BobAI at the practice table"),
+            ("Space", "Ask MechaBob at the practice table"),
             ("Ctrl Z", "Take back a move at the practice table"),
         ],
     ),
     (
         "In Hearthstone",
         &[
-            ("Ctrl Shift A", "Choose when BobAI speaks up"),
-            ("Ctrl Shift B", "Hide or show BobAI"),
+            ("Ctrl Shift A", "Choose when MechaBob speaks up"),
+            ("Ctrl Shift B", "Hide or show MechaBob"),
             ("Ctrl Shift F", "Switch Focus and Details"),
             ("Ctrl Shift ←  →", "Change tracker tab"),
         ],
@@ -122,7 +122,7 @@ pub(super) fn job_name(cmd: &str) -> &'static str {
     match cmd {
         "import" => "Importing Hearthstone logs…",
         "refresh" => "Downloading card and build data…",
-        "insights" => "Comparing your choices with BobAI's…",
+        "insights" => "Comparing your choices with MechaBob's…",
         "combat-check" => "Checking saved combats…",
         "validate" => "Replaying your recordings…",
         _ => "Working…",
@@ -137,6 +137,9 @@ fn tracker_action(status: &str) -> Option<&'static str> {
         "Overlay paused" => Some("Show overlay"),
         _ => None,
     }
+}
+pub(super) fn menu_width(narrow: bool) -> f32 {
+    if narrow { 68. } else { 194. }
 }
 impl Desk {
     /// Apply changes as they are made, and follow the ones made in the overlay.
@@ -237,12 +240,12 @@ impl Desk {
         egui::SidePanel::left("nav")
             .resizable(false)
             .show_separator_line(false)
-            .exact_width(if narrow { 68. } else { 194. })
+            .exact_width(menu_width(narrow))
             .frame(
                 egui::Frame::new()
                     // The painting runs on behind the menu.
                     .fill(if self.scenic() {
-                        Color::from_rgba_unmultiplied(20, 12, 34, 150)
+                        Color::from_rgba_unmultiplied(11, 17, 33, 165)
                     } else {
                         SIDE
                     })
@@ -293,35 +296,37 @@ impl Desk {
         action: Option<&'static str>,
         narrow: bool,
     ) {
-        let color = match status {
-            "Tracking" => AQUA,
-            "Tracker error" => ROSE,
-            _ => MUTED,
+        let mood = match status {
+            "Tracking" => Mood::Ready,
+            "Tracker error" => Mood::Sorry,
+            "Starting" | "Finishing" => Mood::Think,
+            _ => Mood::Asleep,
         };
         ui.add_space(8.);
         if narrow {
-            let glyph = match action {
-                Some("Hide overlay") => "Ⅱ",
-                Some(_) => "▶",
-                None => "●",
+            let ring = match action {
+                Some("Hide overlay") => AQUA,
+                Some(_) => HONEY,
+                None => Color::TRANSPARENT,
             };
-            if ui
-                .add_enabled(
-                    action.is_some(),
-                    egui::Button::new(Text::new(glyph).size(17.).color(color))
-                        .fill(LIFT)
-                        .min_size(vec2(40., 34.)),
-                )
-                .on_hover_text(action.map_or(status.to_owned(), |a| format!("{status} · {a}")))
-                .clicked()
+            let hit = head(ui, mood, 18.)
+                .interact(Sense::click())
+                .on_hover_text(action.map_or(status.to_owned(), |a| format!("{status} · {a}")));
+            let wide = if hit.hovered() { 3. } else { 1.6_f32 };
+            ui.painter()
+                .circle_stroke(hit.rect.center(), 20.5, Stroke::new(wide, ring));
+            if action.is_some()
+                && hit
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
             {
                 tray::control();
             }
             return;
         }
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(12., 18.), Sense::hover());
-            ui.painter().circle_filled(r.center(), 4., color);
+            ui.spacing_mut().item_spacing.x = 7.;
+            head(ui, mood, 16.);
             let text = if status == "Sleeping" {
                 "Waiting for a game"
             } else {
@@ -331,12 +336,13 @@ impl Desk {
                 .on_hover_text(&self.capture);
         });
         if let Some(action) = action {
-            let button = if action == "Hide overlay" {
-                egui::Button::new(action).fill(LIFT)
+            let size = [ui.available_width(), 34.];
+            let hit = if action == "Hide overlay" {
+                ui.add_sized(size, egui::Button::new(action).fill(LIFT))
             } else {
-                primary(action)
+                ui.add_sized(size, primary(action))
             };
-            if ui.add_sized([ui.available_width(), 34.], button).clicked() {
+            if hit.clicked() {
                 tray::control();
             }
         }
@@ -667,7 +673,7 @@ impl Desk {
                 if let Some(text) = busy {
                     window_frame().show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.add(egui::Spinner::new().size(16.).color(AQUA));
+                            working(ui, 18.);
                             ui.label(text);
                         });
                     });

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://bobai.local/contracts/recommendation.v1.schema.json",
-  "title": "BobAI recommendation v1",
+  "title": "MechaBob recommendation v1",
   "type": "object",
   "required": ["schemaVersion", "action", "reason", "confidence"],
   "properties": {

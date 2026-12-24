@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://bobai.local/contracts/combat-request.v1.schema.json",
-  "title": "BobAI combat simulator request v1",
+  "title": "MechaBob combat simulator request v1",
   "type": "object",
   "required": ["schemaVersion", "friendlyBoard", "opponentBoard", "friendlyTier", "opponentTier", "simulations"],
   "properties": {

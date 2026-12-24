@@ -1,4 +1,4 @@
-//! Descriptive combat outcomes. A grade never depends on agreeing with BobAI.
+//! Descriptive combat outcomes. A grade never depends on agreeing with MechaBob.
 use crate::coach::Tape;
 use serde::Serialize;
 

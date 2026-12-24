@@ -1,4 +1,4 @@
-use bobai::{
+use mechabob::{
     coach::{Step, Tape},
     history::Finish,
     insights::{self, Fight, Pace, Session},
@@ -132,7 +132,7 @@ fn verdicts_need_enough_fights_and_a_clear_gap() {
     };
     assert_eq!(verdict(4, true), "Too few fights to compare");
     assert_eq!(verdict(12, true), "Your choice came out ahead");
-    assert_eq!(verdict(12, false), "BobAI's advice came out ahead");
+    assert_eq!(verdict(12, false), "MechaBob's advice came out ahead");
     let mut even = play(8, true);
     even.extend(play(8, false));
     let report = insights::analyze(&even, advised);

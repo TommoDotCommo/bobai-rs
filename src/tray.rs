@@ -25,13 +25,13 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: usize, l: isize) -> is
 }
 
 pub const PAUSE: u32 = WM_APP + 43;
-pub const CENTRE: &str = "BobAI  •  Control centre";
+pub const CENTRE: &str = "MechaBob  •  Control centre";
 
 pub fn singleton(name: &str) -> Result<bool> {
     unsafe {
         // Retain the kernel handle until process exit.
         let h = CreateMutexW(null(), 0, wide(name).as_ptr());
-        ensure!(!h.is_null(), "Cannot create BobAI session");
+        ensure!(!h.is_null(), "Cannot create MechaBob session");
         if GetLastError() == ERROR_ALREADY_EXISTS {
             CloseHandle(h);
             return Ok(false);
@@ -52,6 +52,29 @@ pub fn focus_centre() -> bool {
         false
     }
 }
+/// Give the Control centre window the icons drawn for its title bar and taskbar
+/// button. eframe would shrink one large picture for both.
+pub fn dress_centre() {
+    unsafe {
+        let title = wide(CENTRE);
+        let mut h = null_mut();
+        loop {
+            h = FindWindowExW(null_mut(), h, null(), title.as_ptr());
+            if h.is_null() {
+                return;
+            }
+            let mut id = 0;
+            GetWindowThreadProcessId(h, &mut id);
+            if id == GetCurrentProcessId() {
+                break;
+            }
+        }
+        for (kind, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+            let icon = app_icon(GetSystemMetrics(metric));
+            SendMessageW(h, WM_SETICON, kind as usize, icon as isize);
+        }
+    }
+}
 unsafe fn open_centre(h: HWND) {
     SetForegroundWindow(h);
     if !focus_centre()
@@ -60,7 +83,7 @@ unsafe fn open_centre(h: HWND) {
         MessageBoxW(
             h,
             wide(&format!("Could not open Control centre: {e}")).as_ptr(),
-            wide("BobAI").as_ptr(),
+            wide("MechaBob").as_ptr(),
             MB_ICONERROR,
         );
     }
@@ -94,31 +117,6 @@ unsafe fn overlay(child: &Child) -> HWND {
     if id == child.id() { h } else { null_mut() }
 }
 
-// High contrast crescent and pause glyphs at small taskbar sizes.
-unsafe fn glyph(moon: bool) -> HICON {
-    let mut pixels = [0u32; 32 * 32];
-    for y in 0..32i32 {
-        for x in 0..32i32 {
-            let lit = if moon {
-                (x - 15).pow(2) + (y - 16).pow(2) <= 196 && (x - 21).pow(2) + (y - 11).pow(2) > 144
-            } else {
-                (6..26).contains(&y) && ((6..13).contains(&x) || (19..26).contains(&x))
-            };
-            if lit {
-                pixels[(32 * y + x) as usize] = if moon { 0xffafbbff } else { 0xffffc555 };
-            }
-        }
-    }
-    CreateIcon(
-        GetModuleHandleW(null()),
-        32,
-        32,
-        1,
-        32,
-        [0u8; 128].as_ptr(),
-        pixels.as_ptr().cast(),
-    )
-}
 pub fn run() -> Result<()> {
     if !singleton("Local\\BobAI.Tray")? {
         return Ok(());
@@ -131,7 +129,7 @@ pub fn run() -> Result<()> {
             hInstance: GetModuleHandleW(null()),
             ..std::mem::zeroed()
         };
-        ensure!(RegisterClassW(&wc) != 0, "Cannot register BobAI tray");
+        ensure!(RegisterClassW(&wc) != 0, "Cannot register MechaBob tray");
         let h = CreateWindowExW(
             WS_EX_TOOLWINDOW,
             class.as_ptr(),
@@ -148,7 +146,7 @@ pub fn run() -> Result<()> {
         );
         ensure!(
             !h.is_null() && SetTimer(h, 1, 3000, None) != 0,
-            "Cannot start BobAI tray"
+            "Cannot start MechaBob tray"
         );
         let mut icon: NOTIFYICONDATAW = std::mem::zeroed();
         icon.cbSize = std::mem::size_of_val(&icon) as u32;
@@ -156,9 +154,8 @@ pub fn run() -> Result<()> {
         icon.uID = 1;
         icon.uCallbackMessage = EVENT;
         icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-        let moon = glyph(true);
-        let pause = glyph(false);
-        let active = app_icon(GetSystemMetrics(SM_CXSMICON));
+        let small = GetSystemMetrics(SM_CXSMICON);
+        let [active, asleep, pause] = [101, 102, 103].map(|id| self::icon(id, small));
         TASKBAR.get_or_init(|| RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
         let game = wide("Hearthstone");
         let mut worker: Option<Child> = None;
@@ -187,7 +184,7 @@ pub fn run() -> Result<()> {
                 failed = false;
             }
             if playing && worker.is_none() && !failed {
-                match Command::new(env::current_exe()?.with_file_name("bobai-overlay.exe"))
+                match Command::new(env::current_exe()?.with_file_name("mechabob-overlay.exe"))
                     .arg("game-worker")
                     .args(env::args_os().skip(2))
                     .spawn()
@@ -209,9 +206,9 @@ pub fn run() -> Result<()> {
             let (label, detail, picture) = if failed {
                 ("Tracker error", "Right-click to retry", pause)
             } else if worker.is_none() {
-                ("Sleeping", "Wakes when Hearthstone opens", moon)
+                ("Sleeping", "Wakes when Hearthstone opens", asleep)
             } else if stopping || !playing {
-                ("Finishing", "Saving game history", moon)
+                ("Finishing", "Saving game history", asleep)
             } else if win.is_null() {
                 ("Starting", "Loading the tracker", active)
             } else if paused {
@@ -223,7 +220,7 @@ pub fn run() -> Result<()> {
                 SetWindowTextW(h, wide(label).as_ptr());
                 icon.hIcon = if picture.is_null() { active } else { picture };
                 let tip = wide(&format!(
-                    "BobAI · {label}\n{detail}\nClick for Control centre"
+                    "MechaBob · {label}\n{detail}\nClick for Control centre"
                 ));
                 icon.szTip.fill(0);
                 icon.szTip[..tip.len()].copy_from_slice(&tip);
@@ -290,7 +287,7 @@ pub fn run() -> Result<()> {
                         note.uFlags = NIF_INFO;
                         note.dwInfoFlags = NIIF_INFO;
                         for (field, text) in [
-                            (&mut note.szInfoTitle[..], "BobAI is hidden"),
+                            (&mut note.szInfoTitle[..], "MechaBob is hidden"),
                             (
                                 &mut note.szInfo[..],
                                 "Still recording. Press Ctrl+Shift+B in Hearthstone or use this icon to bring it back.",
@@ -311,8 +308,6 @@ pub fn run() -> Result<()> {
             }
         }
         Shell_NotifyIconW(NIM_DELETE, &icon);
-        DestroyIcon(moon);
-        DestroyIcon(pause);
         DestroyWindow(h);
     }
     Ok(())

@@ -1,7 +1,10 @@
 //! Game pieces for the panels: portraits in metal rings, gems, coins and round
 //! buttons. The Control Centre draws the same ones.
 use super::*;
-use bobai::ink::{self, Glyph, Ink};
+use mechabob::{
+    ink::{self, Glyph, Ink},
+    mood::{HEAD, Mood},
+};
 
 /// Paper and pen, for things worth remembering.
 pub(super) const PAPER: u32 = 0xb8dcee;
@@ -14,7 +17,7 @@ pub(super) enum Metal {
     Iron,
     Gold,
     /// Support cards of a build.
-    Sky,
+    Silver,
 }
 impl Metal {
     pub(super) fn of(golden: bool) -> Self {
@@ -22,9 +25,9 @@ impl Metal {
     }
     pub(super) fn shades(self) -> [u32; 2] {
         match self {
-            Self::Iron => [0xc8c0cc, 0x4a4054],
+            Self::Iron => [0xaab4c6, 0x38445a],
             Self::Gold => [0xffe492, 0x965c18],
-            Self::Sky => [0xa8dcff, 0x2c5c92],
+            Self::Silver => [0xf6faff, 0x8794ac],
         }
     }
 }
@@ -184,7 +187,7 @@ impl Surface {
         for x in -1..=1 {
             for y in -1..=1 {
                 if (x, y) != (0, 0) {
-                    passes.push((x * d, y * d, 0x120814));
+                    passes.push((x * d, y * d, 0x140b08));
                 }
             }
         }
@@ -299,11 +302,36 @@ impl Surface {
                 let inner = (r.0 - wide * 0.6, r.1 - wide * 0.6);
                 ink.portrait(c, inner, picture, 1.);
             } else {
-                ink.glyph(Glyph::Star, c, r.0 * 0.9, 0x5a4668);
+                ink.glyph(Glyph::Star, c, r.0 * 0.9, 0x46587a);
             }
             ink.band(c, r, wide, metal.shades());
         });
         art.is_some()
+    }
+    /// MechaBob's face in a brass ring.
+    pub(super) unsafe fn face(&self, mood: Mood, (cx, cy): (f32, f32), r: f32) {
+        const SIDE: u32 = 128;
+        static FACES: std::sync::OnceLock<Vec<image::RgbaImage>> = std::sync::OnceLock::new();
+        let faces = FACES.get_or_init(|| {
+            let cut = |mood: Mood| {
+                let whole = image::load_from_memory(mood.picture()).expect("embedded artwork");
+                let (x, y, side) = HEAD;
+                whole
+                    .crop_imm(x, y, side, side)
+                    .resize_exact(SIDE, SIDE, image::imageops::FilterType::CatmullRom)
+                    .into_rgba8()
+            };
+            Mood::ALL.map(cut).into()
+        });
+        let at = Mood::ALL.iter().position(|m| *m == mood).unwrap_or(0);
+        self.soft((cx, cy), (r + 3., r + 3.), |ink, c, k| {
+            let r = r * k;
+            let side = SIDE as usize;
+            ink.disc(c, r + 1.2 * k, ink::NIGHT, 1.);
+            ink.disc(c, r, 0x1c2c4c, 1.);
+            ink.portrait(c, (r, r), (faces[at].as_raw().as_slice(), side, side), 1.);
+            ink.band(c, (r, r), (r * 0.12).max(1.4 * k), Metal::Gold.shades());
+        });
     }
     /// A round button in a brass ring, for moves without a card.
     pub(super) unsafe fn knob(
@@ -328,7 +356,7 @@ impl Surface {
     }
     /// A sheet of paper across the panel. Text on it uses `PEN`.
     pub(super) unsafe fn paper(&self, x: i32, y: i32, w: i32, h: i32) {
-        self.round(x, y + 2, w, h, 4, 0x10070a);
+        self.round(x, y + 2, w, h, 4, 0x100805);
         self.round(x, y, w, h, 4, 0x6896bc);
         self.round(x + 1, y + 1, w - 2, h - 2, 3, PAPER);
     }

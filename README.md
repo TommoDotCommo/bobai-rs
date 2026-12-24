@@ -1,6 +1,8 @@
-# BobAI
+# MechaBob
 
-A Hearthstone Battlegrounds advisor for Duos and Solo. It reads the game's Power log and shows suggestions over the game. It never sends input to Hearthstone.
+<img src="docs/images/mechabob.png" alt="MechaBob: a robot barkeep in a gold ring, beside the name in gold letters" width="620">
+
+A Hearthstone Battlegrounds advisor for Duos and Solo, called BobAI up to v0.48. It reads the game's Power log and shows suggestions over the game. It never sends input to Hearthstone.
 
 ![Game table with an arrow from a card in hand to its target, the next two buys numbered in the shop, and a short answer above the card under the pointer](docs/images/table.png)
 
@@ -12,11 +14,11 @@ A Hearthstone Battlegrounds advisor for Duos and Solo. It reads the game's Power
 
 ## Install
 
-1. Download the Windows x64 ZIP from [Releases](https://github.com/TommoDotCommo/bobai-rs/releases).
+1. Download the Windows x64 ZIP from [Releases](https://github.com/TommoDotCommo/mechabob/releases).
 2. Extract both executables to the same folder and read START-HERE.md.
-3. Run `bobai-overlay.exe`, then start Hearthstone in windowed or borderless mode.
+3. Run `mechabob-overlay.exe`, then start Hearthstone in windowed or borderless mode.
 
-BobAI downloads its card data on first launch. If Hearthstone's Power logging is off, Home offers to turn it on. Restart Hearthstone afterwards.
+MechaBob downloads its card data on first launch. If Hearthstone's Power logging is off, Home offers to turn it on. Restart Hearthstone afterwards.
 
 To update, close the tray tracker and the Control Centre between games, then replace both files.
 
@@ -37,14 +39,16 @@ To update, close the tray tracker and the Control Centre between games, then rep
 
 **Between games**
 
+![MechaBob asleep behind his bar while he waits for a game](docs/images/waiting.png)
+
 - **Drills** ask about decisions from your own games and bring back the ones you missed
 - **Practice table** is a full Duos game against computer players, with moves you can take back and turns you can play again
 - **Home** recaps your session, picks one lesson from your last game and checks who was right when you ignored the advice
-- **Replay** puts your move beside BobAI's for every decision, charts fight odds and jumps to disagreements and mistakes
+- **Replay** puts your move beside MechaBob's for every decision, charts fight odds and jumps to disagreements and mistakes
 - **Simulator** tests any two boards and shares them as a text code
 - **Cards**, **Builds** and **Notes** hold the card library, build guides and your own reminders
 
-![Practice table on turn seven, with BobAI pointing at a card in hand](docs/images/practice.png)
+![Practice table on turn seven, with MechaBob pointing at a card in hand](docs/images/practice.png)
 
 ![Replay page comparing a played card with the advised one](docs/images/replay.png)
 
@@ -54,7 +58,7 @@ The [guide](docs/GUIDE.md) explains each part and its limits. The [changelog](CH
 
 ## Duos Link
 
-Duos Link shows your partner's hand, gold and plan while you both shop, and BobAI uses them for pass advice. It is off by default, and both partners need v0.43 or later.
+Duos Link shows your partner's hand, gold and plan while you both shop, and MechaBob uses them for pass advice. It is off by default, and both partners need v0.43 or later.
 
 1. One partner opens **Duos Link → Host**, saves, and sends the code and address to the other.
 2. The other chooses **Join**, enters both and saves.
@@ -63,13 +67,13 @@ The host's computer must be reachable on TCP port 47655. The same home network o
 
 ## Hotkeys
 
-These work while Hearthstone is in front. Turn them off under **Overlay**. The × on the advisor also hides BobAI and keeps recording.
+These work while Hearthstone is in front. Turn them off under **Overlay**. The × on the advisor also hides MechaBob and keeps recording.
 
 | Keys | Action |
 | --- | --- |
-| Ctrl+Shift+B | Hide or show BobAI |
+| Ctrl+Shift+B | Hide or show MechaBob |
 | Ctrl+Shift+F | Switch between Focus and Details |
-| Ctrl+Shift+A | Change when BobAI speaks up |
+| Ctrl+Shift+A | Change when MechaBob speaks up |
 | Ctrl+Shift+Left / Right | Change tab |
 
 In the Control Centre:
@@ -83,18 +87,18 @@ In the Control Centre:
 | D / M | Next disagreement or mistake in Replay |
 | R / U / F | Refresh, upgrade or freeze in Drills and at the Practice table |
 | 1 to 7 | Buy or pick a card there |
-| Space, Ctrl+Z | Ask BobAI or take a move back at the Practice table |
+| Space, Ctrl+Z | Ask MechaBob or take a move back at the Practice table |
 | F1 | List all shortcuts |
 
 ## Privacy
 
-Match history, recordings, notes, drill results and the personal model stay on your computer. BobAI downloads public card data, statistics and artwork, and checks GitHub for new releases. Those requests contain no match data or player names.
+Match history, recordings, notes, drill results and the personal model stay on your computer. MechaBob downloads public card data, statistics and artwork, and checks GitHub for new releases. Those requests contain no match data or player names.
 
-Duos Link is the one feature that shares game data. It sends your turn, hero, board, hand, gold, tier, build and next suggestion directly to your partner, encrypted with your shared code. There is no BobAI server.
+Duos Link is the one feature that shares game data. It sends your turn, hero, board, hand, gold, tier, build and next suggestion directly to your partner, encrypted with your shared code. There is no MechaBob server.
 
 ## Limits
 
-BobAI only knows what the log reveals. Fight odds come from a simulator that approximates some effects and skips boards it cannot model. Scouted boards have usually changed since you saw them, so odds before a fight are estimates. Comparisons of your own games describe patterns and cannot prove which choice was better.
+MechaBob only knows what the log reveals. Fight odds come from a simulator that approximates some effects and skips boards it cannot model. Scouted boards have usually changed since you saw them, so odds before a fight are estimates. Comparisons of your own games describe patterns and cannot prove which choice was better.
 
 ## Typeface
 
@@ -113,12 +117,12 @@ On Ubuntu under WSL, install Rust stable with rustup and enable Windows interop.
 The engine and CLI also run on Linux:
 
     cargo build --release --locked
-    target/release/bobai doctor
-    target/release/bobai check
-    target/release/bobai watch
-    target/release/bobai recommend tests/recruit-state.json
-    target/release/bobai review
-    target/release/bobai insights
+    target/release/mechabob doctor
+    target/release/mechabob check
+    target/release/mechabob watch
+    target/release/mechabob recommend tests/recruit-state.json
+    target/release/mechabob review
+    target/release/mechabob insights
 
 - `doctor` shows the catalog and live log path. `refresh` retries a failed data update.
 - `insights` compares your saved choices with the current advice.
@@ -135,4 +139,4 @@ The engine and CLI also run on Linux:
     cargo clippy --all-targets --locked -- -D warnings
     cargo clippy --release --target x86_64-pc-windows-gnu --locked -- -D warnings
 
-To render the interface without the game, set `BOBAI_PREVIEW_DIR` to an output folder and run `bobai.exe overlay` with a recorded Power log. Add `BOBAI_PREVIEW_WARP=1` for the Timewarped Tavern. Set `BOBAI_CENTRE_TEST` to an output folder and run `bobai.exe centre` for the Control Centre pages. `BOBAI_TEST_INPUT` feeds that run key presses and clicks, such as `Ctrl+K|=shield|Enter`. Unset them for normal use.
+To render the interface without the game, set `BOBAI_PREVIEW_DIR` to an output folder and run `mechabob.exe overlay` with a recorded Power log. Add `BOBAI_PREVIEW_WARP=1` for the Timewarped Tavern. Set `BOBAI_CENTRE_TEST` to an output folder and run `mechabob.exe centre` for the Control Centre pages. `BOBAI_TEST_INPUT` feeds that run key presses and clicks, such as `Ctrl+K|=shield|Enter`. Unset them for normal use.

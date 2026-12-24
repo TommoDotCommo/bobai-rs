@@ -1,6 +1,6 @@
 //! Replay uses only the observations actually present for this turn.
 use super::*;
-use bobai::coach::Attachment;
+use mechabob::coach::Attachment;
 use std::collections::BTreeMap;
 
 struct Page<'a> {
@@ -172,7 +172,7 @@ fn modifiers(ui: &mut Panel, cat: &Catalog, role: &str, c: &Card, effects: &[Att
                 c.name
             ),
             16.,
-            AQUA,
+            CREAM,
         );
         for ((id, values), n) in grouped {
             let name = cat
@@ -192,13 +192,13 @@ fn modifiers(ui: &mut Panel, cat: &Catalog, role: &str, c: &Card, effects: &[Att
                     detail += &format!("\nScript value {} · {value}", i + 1);
                 }
             }
-            ui.label(Text::new(label).color(LILAC).size(15.))
+            ui.label(Text::new(label).color(SILVER).size(15.))
                 .on_hover_text(detail);
         }
     });
 }
 
-use bobai::{
+use mechabob::{
     combat,
     combat_lab::{self, OUTCOMES, Results},
     log::Attack,
@@ -411,7 +411,7 @@ impl Sandbox {
                     (r.counts[0] as f32 - base.counts[0] as f32) / 3.2
                 ),
                 16.,
-                LILAC,
+                SILVER,
             );
         }
         let r = self.result.as_ref().unwrap_or(base);
@@ -537,7 +537,10 @@ impl Sandbox {
                                     .strong(),
                             ),
                         );
-                        ui.add_sized([99., 20.], egui::Label::new(Text::new(e.kind).color(LILAC)));
+                        ui.add_sized(
+                            [99., 20.],
+                            egui::Label::new(Text::new(e.kind).color(SILVER)),
+                        );
                         rich(ui, &e.detail);
                     });
                 }
@@ -552,7 +555,7 @@ fn summary(ui: &mut Panel, title: &str, r: &Results, active: bool) -> Option<usi
             if i >= 3 && r.counts[i] == 0 {
                 continue;
             }
-            let color = [AQUA, LILAC, ROSE, HONEY, HONEY][i];
+            let color = [AQUA, SILVER, ROSE, HONEY, HONEY][i];
             let text = Text::new(format!("{label}  {:.1}%", r.counts[i] as f32 / 3.2))
                 .color(color)
                 .strong();

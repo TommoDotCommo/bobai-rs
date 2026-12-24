@@ -1,4 +1,4 @@
-use bobai::{model::*, planner, timewarp, validation};
+use mechabob::{model::*, planner, timewarp, validation};
 
 fn offer(id: i32, slot: i32, cost: i32, stats: i32) -> Card {
     Card {

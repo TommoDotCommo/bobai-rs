@@ -1,10 +1,10 @@
 //! Questions from your own games: the table, one decision, a few seconds.
 use super::*;
-use bobai::{
+use egui::{Key, Rect, Sense, pos2};
+use mechabob::{
     drill::{self, Deck, Move, QUICK, Question, Verdict},
     planner::{self, Action, Partner},
 };
-use egui::{Key, Rect, Sense, pos2};
 
 /// Today's plan and the moves ranked right behind it.
 type Advice = (Vec<Action>, Vec<Action>);
@@ -60,8 +60,15 @@ fn hero_name(s: &State) -> &str {
 fn verdict_color(v: Verdict) -> Color {
     match v {
         Verdict::Match => AQUA,
-        Verdict::Close | Verdict::Normal => BLUE,
+        Verdict::Close | Verdict::Normal => SILVER,
         Verdict::Other => HONEY,
+    }
+}
+fn verdict_mood(v: Verdict) -> Mood {
+    match v {
+        Verdict::Match => Mood::Glad,
+        Verdict::Close | Verdict::Normal => Mood::Ready,
+        Verdict::Other => Mood::Think,
     }
 }
 /// How far through the round, in the colors of the answers so far.
@@ -103,7 +110,7 @@ impl Desk {
         let cat = self.cat.clone();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let ally = step.ally_turn.map(|turn| bobai::log::Seen {
+            let ally = step.ally_turn.map(|turn| mechabob::log::Seen {
                 turn,
                 board: step.ally.clone(),
                 ..Default::default()
@@ -133,7 +140,7 @@ impl Desk {
             // Nothing to compare with, so the round goes on without it.
             let at = d.done.len();
             d.round.remove(at);
-            self.status = "BobAI has no advice for that one.".into();
+            self.status = "MechaBob has no advice for that one.".into();
             self.drill_ask();
             return;
         };
@@ -230,7 +237,7 @@ impl Desk {
             if replay::empty(
                 ui,
                 "Your games become your training",
-                "Drills ask about decisions you once made. Play a game with BobAI running, or import the Hearthstone logs already on this computer.",
+                "Drills ask about decisions you once made. Play a game with MechaBob running, or import the Hearthstone logs already on this computer.",
                 "Import logs",
             ) {
                 self.job("import");
@@ -259,6 +266,11 @@ impl Desk {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 292.), Sense::hover());
         mat(ui.painter(), r);
         let p = ui.painter();
+        // The questions are his. He leans on the rope while it burns.
+        if r.width() > 860. {
+            let foot = pos2(r.left() + 152., r.bottom() - 38.);
+            bob(p, Mood::Think, foot, 196.);
+        }
         p.text(
             pos2(r.center().x, r.top() + 76.),
             egui::Align2::CENTER_CENTER,
@@ -315,7 +327,7 @@ impl Desk {
             ],
         );
         ui.add_space(6.);
-        ui.small("Moments that cost you a fight come first. A question you answer like BobAI, and quickly, stays away for longer each time. BobAI can be wrong: keep your own move and it will not ask again.");
+        ui.small("Moments that cost you a fight come first. A question you answer like MechaBob, and quickly, stays away for longer each time. MechaBob can be wrong: keep your own move and it will not ask again.");
         if start {
             self.drill_start();
         }
@@ -362,12 +374,13 @@ impl Desk {
                 let color = verdict_color(g.verdict);
                 let bob = first.map_or("", |a| a.text.as_str());
                 let head = match g.verdict {
-                    Verdict::Match => "Same as BobAI".to_owned(),
+                    Verdict::Match => "Same as MechaBob".to_owned(),
                     Verdict::Close => "A close call, both are fine".to_owned(),
                     Verdict::Normal => "A normal time to upgrade".to_owned(),
-                    Verdict::Other => format!("BobAI: {bob}"),
+                    Verdict::Other => format!("MechaBob: {bob}"),
                 };
                 ui.horizontal(|ui| {
+                    brass::head(ui, verdict_mood(g.verdict), 24.);
                     ui.label(Text::new(head).font(display(25.)).color(color));
                     ui.label(
                         Text::new(format!("{:.1} s", g.seconds))
@@ -382,7 +395,7 @@ impl Desk {
                 }
                 if g.verdict == Verdict::Normal {
                     ui.small(
-                        "BobAI would wait, but many players who finish well have this Tier by now.",
+                        "MechaBob would wait, but many players who finish well have this Tier by now.",
                     );
                 }
                 ui.add_space(6.);
@@ -402,7 +415,7 @@ impl Desk {
                     for (i, (label, text, note)) in [
                         ("You now", g.mine.text(s), gap),
                         ("You in that game", step.spoken(), then.to_owned()),
-                        ("BobAI", bob.to_owned(), String::new()),
+                        ("MechaBob", bob.to_owned(), String::new()),
                     ]
                     .into_iter()
                     .enumerate()
@@ -558,12 +571,19 @@ impl Desk {
         ui.scope(|ui| {
             ui.add_space(10.);
             ui.vertical_centered(|ui| {
+                let mood = match good * 10 / done.len().max(1) {
+                    7.. => Mood::Glad,
+                    4..=6 => Mood::Ready,
+                    _ => Mood::Sorry,
+                };
+                let (r, _) = ui.allocate_exact_size(vec2(200., 132.), Sense::hover());
+                bob(ui.painter(), mood, r.center_bottom(), 132.);
                 ui.label(
                     Text::new(format!("{good} of {}", done.len()))
                         .font(display(54.))
                         .color(AQUA),
                 );
-                ui.label(Text::new("in line with BobAI or normal timing").color(MUTED));
+                ui.label(Text::new("in line with MechaBob or normal timing").color(MUTED));
                 ui.label(Text::new(format!("Typical answer in {middle:.1} seconds")).color(CREAM));
                 ui.add_space(10.);
                 again = ui
@@ -580,7 +600,7 @@ impl Desk {
         if !missed.is_empty() {
             ui.columns(3, |cols| {
                 heading(&mut cols[0], "These come back tomorrow");
-                for (ui, who) in cols[1..].iter_mut().zip(["You", "BobAI"]) {
+                for (ui, who) in cols[1..].iter_mut().zip(["You", "MechaBob"]) {
                     ui.add_space(4.);
                     ui.label(Text::new(who).color(MUTED));
                 }

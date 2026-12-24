@@ -1,11 +1,13 @@
 //! Shared artwork, type and interactive match history for the desktop client.
 use super::*;
-use bobai::insights;
 use egui::{Align2, FontFamily, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, pos2};
+use mechabob::insights;
 /// Titles and names. Body text stays a shade cooler.
 pub(super) const CREAM: Color = Color::from_rgb(249, 236, 214);
-pub(super) const EDGE_LINE: Color = Color::from_rgb(76, 56, 88);
-pub(super) const SIDE: Color = Color::from_rgb(29, 19, 41);
+pub(super) const EDGE_LINE: Color = Color::from_rgb(57, 73, 101);
+pub(super) const SIDE: Color = Color::from_rgb(17, 25, 43);
+/// Thin lines on iron and wood.
+pub(super) const COPPER: Color = Color::from_rgb(176, 110, 62);
 /// Paper for things worth remembering, and the ink on it.
 pub(super) const PAPER: Color = Color::from_rgb(238, 220, 184);
 pub(super) const PEN: Color = Color::from_rgb(58, 34, 32);
@@ -53,17 +55,17 @@ pub(super) fn fonts(ctx: &egui::Context) {
     ctx.set_fonts(defs);
 }
 pub(super) fn brand_icon(ui: &Panel, center: Pos2, size: f32) {
-    let key = egui::Id::new("bobai-logo");
+    let key = egui::Id::new("mechabob-logo");
     let logo = ui
         .ctx()
         .data(|data| data.get_temp::<TextureHandle>(key))
         .unwrap_or_else(|| {
-            let im = image::load_from_memory(include_bytes!("../assets/bobai.png"))
-                .expect("BobAI icon")
+            let im = image::load_from_memory(include_bytes!("../assets/mechabob.png"))
+                .expect("MechaBob icon")
                 .thumbnail(96, 96)
                 .to_rgba8();
             let tex = ui.ctx().load_texture(
-                "BobAI",
+                "MechaBob",
                 egui::ColorImage::from_rgba_unmultiplied([96, 96], &im),
                 egui::TextureOptions::LINEAR,
             );
@@ -80,29 +82,16 @@ pub(super) fn brand_icon(ui: &Panel, center: Pos2, size: f32) {
 pub(super) fn brand(ui: &mut Panel) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 65.), Sense::hover());
     let p = ui.painter();
-    let c = r.left_center() + vec2(24., -2.);
+    let c = r.left_center() + vec2(23., -2.);
     brand_icon(ui, c, 48.);
+    wordmark(p, c + vec2(28., -8.), 116.);
     p.text(
-        c + vec2(33., -9.),
-        Align2::LEFT_CENTER,
-        "BobAI",
-        display(27.),
-        CREAM,
-    );
-    p.text(
-        c + vec2(33., 14.),
+        c + vec2(33., 15.),
         Align2::LEFT_CENTER,
         "Battlegrounds",
         FontId::proportional(12.5),
         MUTED,
     );
-}
-pub(super) fn primary(label: &str) -> egui::Button<'_> {
-    egui::Button::new(Text::new(label).font(display(17.)).color(INK))
-        .fill(HONEY)
-        .stroke(Stroke::new(1.0_f32, Color::from_rgb(255, 226, 158)))
-        .corner_radius(7.)
-        .min_size(vec2(130., 36.))
 }
 /// "1st", "2nd", "3rd", "4th" and so on.
 pub(super) fn ordinal(n: i32) -> String {
@@ -189,72 +178,52 @@ pub(super) fn fit(ui: &Panel, text: &str, font: FontId, width: f32) -> String {
     }
     t
 }
-#[derive(Default)]
-pub(super) struct Landscape(Option<TextureHandle>);
 /// Where the bar counter stands on the first page.
 pub(super) fn horizon(screen: Rect) -> f32 {
     (screen.width() * 0.345).clamp(336., 470.)
 }
-impl Landscape {
-    /// The painting behind the first page. It moves with the page.
-    pub(super) fn backdrop(&mut self, ctx: &egui::Context, up: f32) {
-        let screen = ctx.screen_rect();
-        let p = ctx.layer_painter(egui::LayerId::background());
-        p.rect_filled(screen, 0., INK);
-        let bar = horizon(screen) - up;
-        if bar < 0. {
-            return;
-        }
-        let t = self.0.get_or_insert_with(|| {
-            let im = image::load_from_memory(include_bytes!("../assets/tavern.png"))
-                .expect("embedded illustration")
-                .into_rgba8();
-            ctx.load_texture(
-                "tavern",
-                egui::ColorImage::from_rgba_unmultiplied(
-                    [im.width() as usize, im.height() as usize],
-                    &im,
-                ),
-                Default::default(),
-            )
-        });
-        let r = Rect::from_min_max(pos2(0., bar - horizon(screen)), pos2(screen.right(), bar));
-        let shape = r.aspect_ratio() / t.aspect_ratio();
-        let (w, h) = (shape.min(1.), 1. / shape.max(1.));
-        let (x, y) = ((1. - w) * 0.86, (1. - h) * 0.62);
-        p.image(
-            t.id(),
-            r,
-            Rect::from_min_max(pos2(x, y), pos2(x + w, y + h)),
-            Color::WHITE,
-        );
-        // Names of any length stay readable on the dark side.
-        let half = Rect::from_min_max(r.min, pos2(r.left() + r.width() * 0.66, r.bottom()));
-        sweep(
-            &p,
-            half,
-            Color::from_rgba_unmultiplied(20, 12, 34, 220),
-            Color::TRANSPARENT,
-        );
-        fade(
-            &p,
-            Rect::from_min_size(r.min, vec2(r.width(), 90.)),
-            Color::from_rgba_unmultiplied(20, 12, 34, 150),
-            Color::TRANSPARENT,
-        );
-        fade(
-            &p,
-            Rect::from_min_max(pos2(r.left(), r.bottom() - r.height() * 0.42), r.max),
-            Color::TRANSPARENT,
-            Color::from_rgba_unmultiplied(20, 12, 34, 205),
-        );
-        counter(&p, Rect::from_min_size(pos2(0., bar), vec2(r.width(), 22.)));
+/// The painting behind the first page: the tavern at dusk, or the wall behind
+/// its bar. It moves with the page. The counter starts beside the menu.
+pub(super) fn backdrop(ctx: &egui::Context, up: f32, inside: bool, menu: f32) {
+    let screen = ctx.screen_rect();
+    let p = ctx.layer_painter(egui::LayerId::background());
+    p.rect_filled(screen, 0., INK);
+    let bar = horizon(screen) - up;
+    if bar < 0. {
+        return;
     }
+    let t = if inside {
+        texture(ctx, "inside", include_bytes!("../assets/inside.jpg"), false)
+    } else {
+        texture(ctx, "tavern", include_bytes!("../assets/tavern.png"), false)
+    };
+    let r = Rect::from_min_max(pos2(0., bar - horizon(screen)), pos2(screen.right(), bar));
+    let shape = r.aspect_ratio() / t.aspect_ratio();
+    let (w, h) = (shape.min(1.), 1. / shape.max(1.));
+    let (x, y) = ((1. - w) * 0.86, (1. - h) * if inside { 0.2 } else { 0.62 });
+    p.image(
+        t.id(),
+        r,
+        Rect::from_min_max(pos2(x, y), pos2(x + w, y + h)),
+        Color::WHITE,
+    );
+    let navy = |alpha| Color::from_rgba_unmultiplied(11, 17, 33, alpha);
+    // Names of any length stay readable on the dark side.
+    let (wide, side) = if inside { (0.84, 255) } else { (0.66, 220) };
+    let half = Rect::from_min_max(r.min, pos2(r.left() + r.width() * wide, r.bottom()));
+    sweep(&p, half, navy(side), Color::TRANSPARENT);
+    let sky = Rect::from_min_size(r.min, vec2(r.width(), 90.));
+    fade(&p, sky, navy(150), Color::TRANSPARENT);
+    let low = Rect::from_min_max(pos2(r.left(), r.bottom() - r.height() * 0.42), r.max);
+    fade(&p, low, Color::TRANSPARENT, navy(205));
+    let top = Rect::from_min_max(pos2(menu, bar), pos2(r.right(), bar + 22.));
+    counter(&p, top);
 }
 /// Text on the painting, down to the bar. Returns the button that was pressed.
 pub(super) fn scene(
     ui: &mut Panel,
     scroll: f32,
+    mood: Mood,
     title: &str,
     text: &str,
     buttons: &[&str],
@@ -264,6 +233,11 @@ pub(super) fn scene(
     let area = Rect::from_min_max(start, pos2(start.x + ui.available_width(), bar + 22.));
     let font = display((area.width() / 20.).clamp(36., 52.));
     let p = ui.painter();
+    let high = ((bar - start.y) * 0.62).clamp(120., 230.);
+    if area.width() > 640. {
+        let foot = pos2(area.right() - high * BROAD * 0.5 - 6., bar + 1.);
+        bob(p, mood, foot, high);
+    }
     let g = p.layout_no_wrap(title.into(), font, CREAM);
     let text = p.layout(
         text.into(),
@@ -282,13 +256,16 @@ pub(super) fn scene(
     let mut picked = None;
     for (i, name) in buttons.iter().enumerate() {
         let r = Rect::from_min_size(at, vec2(170., 38.));
-        let button = if i == 0 {
-            primary(name)
+        let hit = if i == 0 {
+            ui.put(r, primary(name))
         } else {
-            egui::Button::new(Text::new(*name).font(display(17.)).color(CREAM))
-                .fill(Color::from_rgba_unmultiplied(44, 26, 54, 235))
+            let label = Text::new(*name).font(display(17.)).color(CREAM);
+            let plain = egui::Button::new(label)
+                .fill(Color::from_rgba_unmultiplied(30, 42, 66, 238))
+                .stroke(Stroke::new(1.0_f32, COPPER));
+            ui.put(r, plain)
         };
-        if ui.put(r, button).clicked() {
+        if hit.clicked() {
             picked = Some(i);
         }
         at.x += 180.;
@@ -472,6 +449,14 @@ impl Desk {
         {
             open = Some(i);
         }
+        // He heard how it went.
+        let stage = (area.width() - 830.).min(250.) / BROAD;
+        if stage > 90. {
+            let high = stage.min((bar - start.y) * 0.62);
+            let foot = pos2(area.right() - high * BROAD * 0.5 - 4., bar + 1.);
+            let mood = Mood::finish(g.place, g.mode == "duos");
+            bob(ui.painter(), mood, foot, high);
+        }
         // The board that finished the game stands on the counter.
         if let Some(board) = latest.and_then(|i| insights::final_board(&self.records[i].1)) {
             let high = (bar - button.bottom() - 14.).clamp(60., 146.);
@@ -623,7 +608,8 @@ impl Desk {
         scene(
             ui,
             self.scroll,
-            "Welcome to BobAI",
+            Mood::Ready,
+            "Welcome to MechaBob",
             "Advice beside the game, and a replay of every decision after it.",
             &[],
         );
@@ -633,7 +619,7 @@ impl Desk {
                 (
                     self.progress.logging == Some(true),
                     "Turn on Hearthstone logging",
-                    "BobAI reads the game's own log and never touches the game.",
+                    "MechaBob reads the game's own log and never touches the game.",
                 ),
                 (
                     tray::status() != "Tracker off",
@@ -663,7 +649,7 @@ impl Art {
     pub(super) fn gallery(
         &mut self,
         ui: &mut Panel,
-        cards: &[&bobai::model::Def],
+        cards: &[&mechabob::model::Def],
         selected: &mut usize,
         filter: impl std::hash::Hash,
     ) {
@@ -697,10 +683,10 @@ impl Art {
                 }
             });
     }
-    fn exhibit(&mut self, ui: &Panel, d: &bobai::model::Def, r: Rect, active: bool, hover: f32) {
+    fn exhibit(&mut self, ui: &Panel, d: &mechabob::model::Def, r: Rect, active: bool, hover: f32) {
         let p = ui.painter();
         if active || hover > 0. {
-            let light = Color::from_rgba_unmultiplied(243, 168, 84, 150);
+            let light = Color::from_rgba_unmultiplied(246, 178, 84, 150);
             let how = if active { 1. } else { hover * 0.5 };
             glow(p, r.center(), r.size() * 0.64, light.gamma_multiply(how));
         }

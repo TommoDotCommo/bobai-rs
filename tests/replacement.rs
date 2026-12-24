@@ -1,4 +1,4 @@
-use bobai::{log::Seen, model::*, planner::Partner, replacement::compare, view::board_meter};
+use mechabob::{log::Seen, model::*, planner::Partner, replacement::compare, view::board_meter};
 fn minion(n: i32) -> Card {
     Card {
         entity_id: n,
@@ -110,8 +110,8 @@ fn duo() -> (State, Seen, Seen, Seen) {
     };
     (s, enemy, ally, rival)
 }
-fn passes(s: &State, e: &Seen, a: &Seen, r: &Seen) -> Vec<bobai::replacement::PassTrial> {
-    bobai::replacement::analyze(
+fn passes(s: &State, e: &Seen, a: &Seen, r: &Seen) -> Vec<mechabob::replacement::PassTrial> {
+    mechabob::replacement::analyze(
         s,
         &Catalog::default(),
         e,

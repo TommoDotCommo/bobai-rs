@@ -1,4 +1,4 @@
-use bobai::{model::*, planner};
+use mechabob::{model::*, planner};
 use serde_json::Value;
 #[test]
 fn imported_scenarios() {

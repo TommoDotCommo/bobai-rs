@@ -24,6 +24,7 @@ pub mod marks;
 pub mod mentions;
 pub mod model;
 pub mod moment;
+pub mod mood;
 pub mod notes;
 pub mod pace;
 pub mod planner;

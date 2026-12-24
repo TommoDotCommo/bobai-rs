@@ -1,10 +1,10 @@
 //! Session recap, fight odds, lessons, setup notices and the Duos Link page.
 use super::*;
-use bobai::{
+use egui::{Align2, FontId, Rect, Sense, Stroke, pos2};
+use mechabob::{
     insights::{self, Fight, Report, Session},
     link, setup,
 };
-use egui::{Align2, FontId, Rect, Sense, Stroke, pos2};
 
 /// Everything here is optional context around the main pages.
 pub(super) struct Progress {
@@ -269,7 +269,9 @@ impl Desk {
         if self.progress.logging == Some(false) {
             box_ui(ui, |ui| {
                 heading(ui, "Hearthstone logging is off");
-                ui.label("BobAI reads the game's Power log. Turn it on, then restart Hearthstone.");
+                ui.label(
+                    "MechaBob reads the game's Power log. Turn it on, then restart Hearthstone.",
+                );
                 ui.small("This changes only the Power section of log.config and keeps a backup beside it.");
                 if ui.add(primary("Turn on logging")).clicked() {
                     let result = setup::log_config()
@@ -286,7 +288,7 @@ impl Desk {
         if let Some(tag) = &self.progress.update {
             box_ui(ui, |ui| {
                 bar_wrapped(ui, |ui| {
-                    styled(ui, format!("BobAI {tag} is available"), 17., CREAM);
+                    styled(ui, format!("MechaBob {tag} is available"), 17., CREAM);
                     ui.hyperlink_to("Open the download page", setup::RELEASES);
                     ui.small(format!("You have v{}", env!("CARGO_PKG_VERSION")));
                 });
@@ -426,8 +428,14 @@ impl Desk {
         };
         let mut open = false;
         paper(ui, |ui| {
-            ui.label("One thing from your last game");
-            ui.label(Text::new(&l.title).font(display(25.)));
+            ui.horizontal(|ui| {
+                head(ui, Mood::Think, 27.);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.;
+                    ui.label("One thing from your last game");
+                    ui.label(Text::new(&l.title).font(display(25.)));
+                });
+            });
             ui.label(&l.detail);
             bar_wrapped(ui, |ui| {
                 open = l.step.is_some() && ui.button("Show me").clicked();
@@ -439,7 +447,7 @@ impl Desk {
         }
     }
     pub(super) fn who_was_right(&mut self, ui: &mut Panel) {
-        ui.small("Compares turns where you went against BobAI's advice with similar turns where you didn't. It shows a pattern in your games. It cannot prove which choice was better.");
+        ui.small("Compares turns where you went against MechaBob's advice with similar turns where you didn't. It shows a pattern in your games. It cannot prove which choice was better.");
         if ui.button("Check my games").clicked() {
             self.job("insights");
         }
@@ -456,7 +464,7 @@ impl Desk {
                             15.,
                             match g.verdict.as_str() {
                                 "Your choice came out ahead" => AQUA,
-                                "BobAI's advice came out ahead" => CREAM,
+                                "MechaBob's advice came out ahead" => CREAM,
                                 _ => MUTED,
                             },
                         );
@@ -504,9 +512,9 @@ impl Desk {
                 ui.spacing_mut().item_spacing.x = 10.;
                 ui.set_width(width);
                 heading(ui, "What your partner receives");
-                ui.label("Your turn, hero, board, hand, gold, tier, build and BobAI's next suggestion. Only during recruitment in Duos.");
-                ui.label("No account name, match history or log text. Data goes directly between your two computers and is encrypted with the code. BobAI has no server.");
-                ui.small("Anyone with the code who can reach your computer can connect. Make a new code when you change partners. Both of you need BobAI v0.43 or later.");
+                ui.label("Your turn, hero, board, hand, gold, tier, build and MechaBob's next suggestion. Only during recruitment in Duos.");
+                ui.label("No account name, match history or log text. Data goes directly between your two computers and is encrypted with the code. MechaBob has no server.");
+                ui.small("Anyone with the code who can reach your computer can connect. Make a new code when you change partners. MechaBob also connects to BobAI v0.43 or later.");
             });
         });
     }
@@ -598,7 +606,7 @@ impl Desk {
             },
         );
         ui.add_space(12.);
-        ui.label("See your partner's hand, gold and plan while you both shop. BobAI uses them for pass advice.");
+        ui.label("See your partner's hand, gold and plan while you both shop. MechaBob uses them for pass advice.");
         ui.add_space(12.);
     }
     fn connection(&mut self, ui: &mut Panel, saved: link::Config) {
@@ -646,7 +654,7 @@ impl Desk {
                         );
                     });
                     ui.small(format!(
-                        "Your partner needs to reach TCP port {}. The same home network or a shared VPN such as Tailscale works. Otherwise forward the port on your router. Windows may ask to allow BobAI through the firewall.",
+                        "Your partner needs to reach TCP port {}. The same home network or a shared VPN such as Tailscale works. Otherwise forward the port on your router. Windows may ask to allow MechaBob through the firewall.",
                         link::PORT
                     ));
                 }

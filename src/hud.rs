@@ -1,7 +1,10 @@
 //! Drawing primitives and information hierarchy for the click-through panels.
 use super::pieces::*;
 use super::*;
-use bobai::ink::{self, Glyph};
+use mechabob::{
+    ink::{self, Glyph},
+    mood::Mood,
+};
 pub(super) const HEAD: i32 = 42;
 pub(super) const NAV: i32 = 40;
 pub(super) const TRACK_HEAD: i32 = 80;
@@ -10,25 +13,28 @@ pub(super) const PACE: i32 = 49;
 /// Height of the line of resources above the advisor.
 pub(super) const STRIP: i32 = 44;
 pub(super) const HUD_LILAC: u32 = 0xf4b8d0;
-pub(super) const HUD_SKY: u32 = 0xf7c886;
-/// The same blue for soft shapes, and a quiet tone for small pictures.
-pub(super) const SKY: u32 = 0x86c8f7;
-pub(super) const ASH: u32 = 0xbeacc6;
+/// Second to gold: support cards, and calls that could go either way.
+pub(super) const HUD_SILVER: u32 = 0xecdcd0;
+/// A quiet tone for small pictures.
+pub(super) const ASH: u32 = 0xacb8cc;
 /// Raised above the panel: buttons and the active tab.
-pub(super) const RAISED: u32 = 0x482939;
+pub(super) const RAISED: u32 = 0x503729;
 const VIOLET: u32 = 0x542c3a;
-pub(super) const TEAL: u32 = 0x3c3e1f;
+const TEAL: u32 = 0x3c3e1f;
+/// Behind whatever MechaBob points at.
+pub(super) const DEEP: u32 = 0x56381a;
 const AMBER: u32 = 0x283042;
 const BERRY: u32 = 0x342148;
-const NAVY: u32 = 0x4e3226;
+const SLATE: u32 = 0x5a4434;
 /// The colours behind a pill or a chip.
 pub(super) fn tint(color: u32) -> u32 {
     match color {
         MINT => TEAL,
+        SPARK => DEEP,
         GOLD => AMBER,
         RED => BERRY,
         HUD_LILAC => VIOLET,
-        HUD_SKY => NAVY,
+        HUD_SILVER => SLATE,
         _ => RAISED,
     }
 }
@@ -60,7 +66,7 @@ fn verb(text: &str) -> Option<(&str, &str)> {
 impl Surface {
     /// Lamplight from above that fades into the panel.
     pub(super) unsafe fn lamp(&self, h: i32) {
-        self.fade(0, h, 0x43253a, BG);
+        self.fade(0, h, 0x523727, BG);
     }
     /// A thin line across the panel.
     pub(super) unsafe fn rule(&self, y: i32) {
@@ -69,7 +75,7 @@ impl Surface {
     /// The place of a step, as it stands on the table.
     unsafe fn number(&self, cx: f32, cy: f32, n: usize) {
         self.soft((cx, cy), (13., 13.), |ink, c, k| {
-            ink.disc(c, 10. * k, 0x3a2948, 1.);
+            ink.disc(c, 10. * k, 0x24344f, 1.);
             ink.band(c, (10. * k, 10. * k), 1.5 * k, Metal::Gold.shades());
         });
         self.title(
@@ -163,7 +169,7 @@ impl Surface {
                     41.
                 }
                 "FREE" => {
-                    icon(Glyph::Refresh, 19, ink::GO);
+                    icon(Glyph::Refresh, 19, ink::WON);
                     text(23, 16, MINT)
                 }
                 _ => text(0, 14, RED),
@@ -185,7 +191,7 @@ impl Surface {
     /// Rows are parted by a thin line. Only a card within reach gets a ground.
     pub(super) unsafe fn row_tile(&self, y: i32, h: i32, live: bool) {
         if live {
-            self.round(8, y, 336, h, 9, TEAL);
+            self.round(8, y, 336, h, 9, DEEP);
         } else {
             self.fill(16, y + h + 1, 320, 1, EDGE);
         }
@@ -273,24 +279,16 @@ impl Surface {
                 "Align   ·   Scroll to move   ·   Right-click to exit",
             );
         } else {
-            let size = px(26);
-            let saved = SaveDC(self.dc);
-            SetMapMode(self.dc, MM_TEXT);
-            DrawIconEx(
-                self.dc,
-                px(11),
-                px(8),
-                app_icon(size),
-                size,
-                size,
-                0,
-                null_mut(),
-                DI_NORMAL,
-            );
-            RestoreDC(self.dc, saved);
             let over = v.context.is_empty() && v.story.is_some();
+            let mood = match &v.story {
+                Some(story) if over => Mood::about(story.good()),
+                _ if v.in_combat => Mood::odds(v.odds),
+                _ if quiet => Mood::Think,
+                _ => Mood::Ready,
+            };
+            self.face(mood, (25., 22.), 15.5);
             let (title, color) = if let Some(notice) = notice {
-                (notice, MINT)
+                (notice, SPARK)
             } else if v.in_combat {
                 ("Combat", GOLD)
             } else if over {
@@ -300,13 +298,13 @@ impl Surface {
             } else if v.ready() && !v.rivals.is_empty() {
                 ("Next fight", IVORY)
             } else if v.picking {
-                ("Choose", MINT)
+                ("Choose", SPARK)
             } else if v.plan.is_empty() {
-                ("BobAI", IVORY)
+                ("MechaBob", IVORY)
             } else {
                 ("Your move", IVORY)
             };
-            self.title(46, 21, 156, 21, color, title, DT_LEFT);
+            self.title(49, 21, 154, 21, color, title, DT_LEFT);
             self.round(207, 7, 86, 28, 8, EDGE);
             self.round(208, 8, 84, 26, 7, RAISED);
             self.center(
@@ -357,7 +355,7 @@ impl Surface {
                 173,
                 NAV + 7,
                 66,
-                if active { MINT } else { GOLD },
+                if active { LIGHT } else { GOLD },
                 if active { "Unpin" } else { "Pin" },
             );
         }
@@ -429,7 +427,7 @@ impl Surface {
             _ => (name, None),
         };
         let detail = target.as_deref().unwrap_or(detail);
-        let then = if bobai::cues::implied(&v.plan, 1.min(v.plan.len() - 1)) {
+        let then = if mechabob::cues::implied(&v.plan, 1.min(v.plan.len() - 1)) {
             if detail.is_empty() {
                 "Then play it".to_owned()
             } else {
@@ -463,7 +461,7 @@ impl Surface {
         let row = !action.is_empty() || !facts.is_empty() || cost.is_some() || close;
         let probe = |size, bold, t: &str| self.text(500, 0, width, size, LIGHT, bold, t);
         let name_h = if action.is_empty() {
-            self.title_block(500, 0, width, 23, MINT, name)
+            self.title_block(500, 0, width, 23, SPARK, name)
         } else {
             probe(20, true, name)
         };
@@ -480,13 +478,13 @@ impl Surface {
             if let Some((cx, n)) = price {
                 self.piece(Piece::Gold, cx, y as f32 + 14., 10., n);
             }
-            y += self.title_block(x, y, width, 23, MINT, name) + 2;
+            y += self.title_block(x, y, width, 23, SPARK, name) + 2;
         }
         if row {
             let mid = y + 14;
             let mut dx = x;
             if !action.is_empty() {
-                self.title(x, mid, width, 25, MINT, action, DT_LEFT);
+                self.title(x, mid, width, 25, SPARK, action, DT_LEFT);
                 dx += self.title_width(action, 25) + 11;
             }
             for fact in facts {
@@ -502,7 +500,16 @@ impl Surface {
                 dx += 30;
             }
             if close && dx + 74 <= 364 {
-                self.draw_text(288, mid - 10, 76, 14, HUD_SKY, true, "Close call", DT_RIGHT);
+                self.draw_text(
+                    288,
+                    mid - 10,
+                    76,
+                    14,
+                    HUD_SILVER,
+                    true,
+                    "Close call",
+                    DT_RIGHT,
+                );
             }
             y += 30;
         }
@@ -516,7 +523,7 @@ impl Surface {
             y = y.max(top + TALL);
         }
         // The same numbers as on the table.
-        let later: Vec<_> = bobai::cues::steps(&v.plan).enumerate().skip(1).collect();
+        let later: Vec<_> = mechabob::cues::steps(&v.plan).enumerate().skip(1).collect();
         if !later.is_empty() {
             y += 4;
             self.rule(y);
@@ -543,7 +550,7 @@ impl Surface {
                 word => self.width_of(word, 16) + 5,
             };
             if self.width_of(rest, 16) + lead <= 364 - x {
-                self.line(x, y + 5, 364 - x, 16, MINT, word);
+                self.line(x, y + 5, 364 - x, 16, SPARK, word);
                 self.line(x + lead, y + 5, 364 - x - lead, 16, LIGHT, rest);
                 y += 33;
             } else {
@@ -555,7 +562,7 @@ impl Surface {
         let cmp = &first.comparison;
         let alt = cmp.choices.get(1).map_or("", |v| v.text.as_str());
         // The runner-up is often simply the next step. Say it once.
-        let next = bobai::cues::steps(&v.plan)
+        let next = mechabob::cues::steps(&v.plan)
             .skip(1)
             .any(|i| v.plan[i].text == alt);
         if !alt.is_empty() && (!s.focus || close && !next) {
@@ -590,25 +597,25 @@ impl Surface {
                     None => "Looking ahead".into(),
                 };
                 if brief {
-                    return y + 6 + self.text(16, y + 2, 346, 16, HUD_SKY, true, &action.text);
+                    return y + 6 + self.text(16, y + 2, 346, 16, SPARK, true, &action.text);
                 }
                 self.rule(y + 2);
                 let h = self.text(500, 0, 314, 16, LIGHT, true, &action.text);
                 let mid = y + 8 + (h + 18) / 2;
                 let shown = images.is_some_and(|images| {
                     images.face(art).is_some()
-                        && self.medal(images, art, (30., mid as f32), 14., Metal::Sky, None)
+                        && self.medal(images, art, (30., mid as f32), 14., Metal::Silver, None)
                 });
                 if !shown {
-                    self.glyph(Glyph::Eye, 18, mid - 12, 24, SKY);
+                    self.glyph(Glyph::Eye, 18, mid - 12, 24, ink::GO);
                 }
-                self.line(52, y + 7, 312, 13, HUD_SKY, &why);
+                self.line(52, y + 7, 312, 13, SPARK, &why);
                 self.text(52, y + 24, 314, 16, LIGHT, true, &action.text);
                 return y + h + 32;
             }
             _ if brief => return y,
             Second::Thinking => ("Looking ahead…".to_owned(), DIM, ASH),
-            Second::Same => ("Looking ahead agrees".to_owned(), MINT, ink::GO),
+            Second::Same => ("Looking ahead agrees".to_owned(), SPARK, ink::GO),
             Second::Close => ("Looking ahead finds nothing better".to_owned(), DIM, ASH),
             Second::Unsure(card) => (format!("Cannot look ahead with {card}"), DIM, ASH),
         };
@@ -627,10 +634,10 @@ impl Surface {
         y + h + 24
     }
     /// The panel while the player thinks alone. One line, nothing to solve.
-    pub(super) unsafe fn quiet(&self, y: i32, assist: bobai::moment::Assist) -> i32 {
-        use bobai::moment::Assist;
+    pub(super) unsafe fn quiet(&self, y: i32, assist: mechabob::moment::Assist) -> i32 {
+        use mechabob::moment::Assist;
         let text = match assist {
-            Assist::Late => "BobAI speaks up before the shop closes.",
+            Assist::Late => "MechaBob speaks up before the shop closes.",
             _ => "Pause for a moment to see the next move.",
         };
         self.text(16, y + 2, 346, 16, DIM, false, text) + y + 8
@@ -704,7 +711,7 @@ impl Surface {
         y
     }
     /// The finished game: place, every fight, what turned it and what to try.
-    pub(super) unsafe fn story(&self, top: i32, story: &bobai::story::Story) -> i32 {
+    pub(super) unsafe fn story(&self, top: i32, story: &mechabob::story::Story) -> i32 {
         let mut y = top + 2;
         let color = match story.place {
             1 => GOLD,
@@ -727,9 +734,10 @@ impl Surface {
             const H: i32 = 66;
             self.rule(y);
             self.line(16, y + 6, 150, 13, DIM, "Chance to win");
-            for (x, word, color, solid) in
-                [(266, "Won", ink::GO, true), (318, "Lost", ink::LOSE, false)]
-            {
+            for (x, word, color, solid) in [
+                (266, "Won", ink::WON, true),
+                (318, "Lost", ink::LOSE, false),
+            ] {
                 self.dot(x, y + 16, 4., color, solid);
                 self.line(x + 9, y + 6, 40, 13, DIM, word);
             }
@@ -750,7 +758,7 @@ impl Surface {
             for (i, b) in story.beats.iter().enumerate() {
                 let (x, y0) = (at(i), level(b.win.unwrap_or(50)));
                 match b.won {
-                    Some(true) => self.dot(x, y0, 5.5, ink::GO, true),
+                    Some(true) => self.dot(x, y0, 5.5, ink::WON, true),
                     Some(false) => self.dot(x, y0, 5.5, ink::LOSE, false),
                     None => self.dot(x, y0, 3., ASH, true),
                 }
@@ -802,7 +810,7 @@ impl Surface {
         let color = if color == LIGHT { IVORY } else { color };
         self.title(x, y + 34, w, 25, color, value, DT_CENTER);
     }
-    pub(super) unsafe fn fight_summary(&self, y: i32, fight: &bobai::view::FightSummary) -> i32 {
+    pub(super) unsafe fn fight_summary(&self, y: i32, fight: &mechabob::view::FightSummary) -> i32 {
         let [w, t, l] = fight.odds;
         let y = y + self.title_block(16, y, 346, 19, IVORY, fight.title);
         let y = y + self.text(16, y, 346, 15, DIM, false, &fight.matchup) + 4;
@@ -819,8 +827,8 @@ impl Surface {
     }
     /// The whole board as one number beside the average. No verdict while there
     /// is still Gold to spend: the average counts boards that go into a fight.
-    pub(super) unsafe fn pace(&self, y: i32, p: &bobai::pace::Pace, done: bool) -> i32 {
-        use bobai::pace::Standing;
+    pub(super) unsafe fn pace(&self, y: i32, p: &mechabob::pace::Pace, done: bool) -> i32 {
+        use mechabob::pace::Standing;
         let color = match p.standing() {
             _ if !done => DIM,
             Standing::Ahead => MINT,
@@ -887,7 +895,7 @@ impl Surface {
         self.round(16, y, 346, 8, 4, RED);
         let tie = 346 * (w + t) / 100;
         if t > 0 && tie >= 8 {
-            self.round(16, y, tie, 8, 4, 0x8e747e);
+            self.round(16, y, tie, 8, 4, 0x988270);
         }
         let win = 346 * w / 100;
         if win >= 8 {
@@ -973,7 +981,7 @@ impl Surface {
             } => {
                 let color = match role.as_str() {
                     "You" => GOLD,
-                    "Ally" => MINT,
+                    "Ally" => HUD_LILAC,
                     "Next" => RED,
                     _ => DIM,
                 };
@@ -1003,7 +1011,7 @@ impl Surface {
                 // Words in colour open the last board they showed.
                 let (tone, open) = match scout {
                     Some(_) if *age > 2 => (GOLD, " ›"),
-                    Some(_) => (MINT, " ›"),
+                    Some(_) => (HUD_SILVER, " ›"),
                     None => (DIM, ""),
                 };
                 // "T7" is a turn here, but a tier everywhere else.

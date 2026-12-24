@@ -12,15 +12,15 @@ localapp=$(cd /mnt/c && cmd.exe /d /c 'echo %LOCALAPPDATA%' </dev/null | tr -d '
 dest="$(wslpath "$localapp")/BobAI/Rust"
 mkdir -p "$dest"
 # Replay the same decision boundaries on engine changes. Fresh installs may have no logs yet.
-cli=target/x86_64-pc-windows-gnu/release/bobai.exe
-if ! cmp -s "$cli" "$dest/bobai.exe"; then
+cli=target/x86_64-pc-windows-gnu/release/mechabob.exe
+if ! cmp -s "$cli" "$dest/mechabob.exe"; then
   cargo test --release --locked --quiet
   if [[ -f "$dest/../cache/validation-baseline.json" ]]; then
     echo "Checking available Power logs against the saved baseline…"
     "$cli" validate </dev/null || echo "Review validation output above. The baseline is unchanged." >&2
   fi
 fi
-for exe in bobai.exe bobai-overlay.exe; do
+for exe in mechabob.exe mechabob-overlay.exe; do
   src="target/x86_64-pc-windows-gnu/release/$exe"
   if ! cmp -s "$src" "$dest/$exe"; then
     cp "$src" "$dest/$exe" || { echo "Close the Rust advisor before updating." >&2; exit 1; }
@@ -30,5 +30,5 @@ cd "$dest"
 if [[ $# -eq 1 ]]; then
   echo "Installed in $dest"
 else
-  exec ./bobai-overlay.exe </dev/null
+  exec ./mechabob-overlay.exe </dev/null
 fi

@@ -86,7 +86,7 @@ impl Clock {
     }
 }
 
-/// When BobAI shows the next move.
+/// When MechaBob shows the next move.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Assist {
@@ -110,9 +110,9 @@ impl Assist {
     }
     pub fn detail(self) -> &'static str {
         match self {
-            Self::Always => "The next move is on the table as soon as BobAI knows it.",
-            Self::Pause => "Play on and BobAI stays quiet. Stop for four seconds and it helps.",
-            Self::Late => "You play alone. BobAI speaks up only when time is running out.",
+            Self::Always => "The next move is on the table as soon as MechaBob knows it.",
+            Self::Pause => "Play on and MechaBob stays quiet. Stop for four seconds and it helps.",
+            Self::Late => "You play alone. MechaBob speaks up only when time is running out.",
         }
     }
     pub fn next(self) -> Self {

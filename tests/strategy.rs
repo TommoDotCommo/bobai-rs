@@ -1,4 +1,4 @@
-use bobai::{
+use mechabob::{
     log::Seen,
     model::*,
     planner::Partner,
@@ -69,7 +69,7 @@ fn an_upgrade_beats_a_plain_minion_only_when_behind_the_usual_pace() {
         .collect();
     let mut cat = Catalog::default();
     let levels = |s: &State, cat: &Catalog| {
-        let plan = bobai::planner::plan(s, cat, None);
+        let plan = mechabob::planner::plan(s, cat, None);
         assert!(!plan.is_empty(), "the table must be a real one");
         plan.into_iter().find(|a| a.kind == "LEVEL")
     };
@@ -129,7 +129,7 @@ fn pivot_needs_support_and_a_playable_engine() {
 
 #[test]
 fn full_board_sales_always_name_and_play_a_replacement() {
-    use bobai::planner::*;
+    use mechabob::planner::*;
     let mut s = recruit();
     s.board = (1..=7)
         .map(|i| Card {
@@ -163,7 +163,7 @@ fn full_board_sales_always_name_and_play_a_replacement() {
     assert!(p[0].detail.contains("Power"));
     assert_eq!((p[1].kind, p[1].target_entity_id), ("PLAY", 9));
     assert!(
-        bobai::validation::check_plan(&s, &cat, &p)
+        mechabob::validation::check_plan(&s, &cat, &p)
             .unwrap()
             .is_empty()
     );
@@ -181,7 +181,7 @@ fn full_board_sales_always_name_and_play_a_replacement() {
 }
 #[test]
 fn routes_model_planned_board_and_level_timing() {
-    use bobai::planner::*;
+    use mechabob::planner::*;
     let mut s = recruit();
     s.hand = vec![Card {
         entity_id: 8,
@@ -229,7 +229,7 @@ fn power(name: &str, cost: i32) -> Card {
 }
 #[test]
 fn spy_prioritizes_recent_possible_triple_with_gold_left() {
-    use bobai::planner::power_option;
+    use mechabob::planner::power_option;
     let mut s = recruit();
     s.board[1].name = "Unit 1".into();
     s.hero_power = Some(power("I Spy", 2));
@@ -250,7 +250,7 @@ fn spy_prioritizes_recent_possible_triple_with_gold_left() {
 }
 #[test]
 fn imprison_uses_only_available_shop_targets() {
-    use bobai::{planner, validation};
+    use mechabob::{planner, validation};
     let mut s = recruit();
     s.gold = 1;
     s.tavern_upgrade_cost = None;
@@ -279,7 +279,7 @@ fn imprison_uses_only_available_shop_targets() {
 }
 #[test]
 fn lens_needs_observed_spell_and_prefers_free_copy() {
-    use bobai::planner;
+    use mechabob::planner;
     let mut s = recruit();
     let cat = Catalog::default();
     s.hero_power = Some(power("The Galaxy's Lens", 0));
@@ -291,7 +291,7 @@ fn lens_needs_observed_spell_and_prefers_free_copy() {
 }
 #[test]
 fn commitment_counts_distinct_support() {
-    use bobai::strategy::commitment;
+    use mechabob::strategy::commitment;
     let b = Build {
         name: "Test".into(),
         tribe: "".into(),
@@ -307,7 +307,7 @@ fn commitment_counts_distinct_support() {
 }
 #[test]
 fn growth_requires_recent_and_stable_lineups() {
-    use bobai::strategy::growth;
+    use mechabob::strategy::growth;
     let past = Seen {
         turn: 8,
         board: board(5),

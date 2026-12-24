@@ -1,5 +1,5 @@
 //! Optional live link between two Duos partners. Off by default. Partners connect
-//! directly with a shared code. There is no BobAI server, and every message after
+//! directly with a shared code. There is no MechaBob server, and every message after
 //! the greeting is encrypted and authenticated with keys derived from that code.
 use crate::{board_code, log::Seen, model::*, planner::Action};
 use anyhow::{Context, Result, bail, ensure};
@@ -173,7 +173,7 @@ impl Share {
         })
     }
 }
-/// A checked snapshot from the partner's BobAI.
+/// A checked snapshot from the partner's MechaBob.
 #[derive(Clone, Debug, Default)]
 pub struct Live {
     /// Grows with each changed snapshot from this connection.
@@ -254,7 +254,7 @@ impl Channel {
         stream.write_all(&mine)?;
         let (mut magic, mut theirs) = ([0u8; 8], [0u8; 32]);
         stream.read_exact(&mut magic)?;
-        ensure!(magic == *MAGIC, "The other side is not a matching BobAI");
+        ensure!(magic == *MAGIC, "The other side is not a matching MechaBob");
         stream.read_exact(&mut theirs)?;
         ensure!(mine != theirs, "Connected to itself");
         let (a, b) = if host { (mine, theirs) } else { (theirs, mine) };

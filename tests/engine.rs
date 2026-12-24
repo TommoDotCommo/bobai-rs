@@ -1,4 +1,4 @@
-use bobai::{combat, compat, log::*, model::*, planner, view};
+use mechabob::{combat, compat, log::*, model::*, planner, view};
 use serde_json::{Value, json};
 use std::{fs, io::Write};
 fn card(name: &str, a: i32, h: i32) -> Card {
@@ -113,7 +113,7 @@ fn log_phases_and_masks() {
 }
 #[test]
 fn partial_stream_and_truncation() {
-    let p = std::env::temp_dir().join(format!("bobai-rust-test-{}.log", std::process::id()));
+    let p = std::env::temp_dir().join(format!("mechabob-rust-test-{}.log", std::process::id()));
     let cat = Catalog::default();
     let mut tail = Tail::default();
     let mut file = fs::File::create_new(&p).unwrap();
@@ -417,7 +417,7 @@ fn duos_link_reaches_the_live_view_for_the_right_partner_only() {
     p.feed_live("GameState.DebugPrintOptions() - id=1", &cat);
     let turn = p.displayed_state(&cat).unwrap().turn;
     let twin = card("Twin", 2, 2);
-    let mut live = bobai::link::Live {
+    let mut live = mechabob::link::Live {
         turn,
         hero: "PartnerHero".into(),
         gold: 6,
@@ -426,9 +426,9 @@ fn duos_link_reaches_the_live_view_for_the_right_partner_only() {
         hand: vec![twin.clone(), twin],
         ..Default::default()
     };
-    let mut note = |live: &bobai::link::Live| {
+    let mut note = |live: &mechabob::link::Live| {
         p.linked = Some(live.clone());
-        let v = bobai::view::live_view(&p, &cat, false, None, None);
+        let v = mechabob::view::live_view(&p, &cat, false, None, None);
         let page = v.tabs[1].iter().any(|x| x.title == "Partner live");
         let text = v
             .notes
@@ -581,7 +581,7 @@ fn unsafe_hand_cards_never_enable_plays_passes_or_sales() {
                 target_entity_id: 1,
                 ..Default::default()
             };
-            assert!(bobai::validation::check_plan(&s, &cat, &[bad]).is_err());
+            assert!(mechabob::validation::check_plan(&s, &cat, &[bad]).is_err());
         }
     }
     s.board.clear();

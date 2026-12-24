@@ -1,4 +1,4 @@
-use bobai::{
+use mechabob::{
     coach::{Step, Tape, pace},
     combat,
     log::Seen,
@@ -128,7 +128,7 @@ fn pace_uses_one_snapshot_per_matching_game() {
 
 #[test]
 fn splash_marks_unshielded_neighbors_and_counts_shared_slots_once() {
-    use bobai::strategy::exposed;
+    use mechabob::strategy::exposed;
     let mut board = vec![card("x", 2, 3); 5];
     board[1].taunt = true;
     board[3].taunt = true;
@@ -154,9 +154,9 @@ fn exposure_uses_recent_scouts_only() {
         board: vec![card("Cave Hydra", 2, 1)],
         ..Default::default()
     };
-    assert!(bobai::strategy::exposure(&s, &rival).is_none());
+    assert!(mechabob::strategy::exposure(&s, &rival).is_none());
     rival.turn = 8;
-    let e = bobai::strategy::exposure(&s, &rival).unwrap();
+    let e = mechabob::strategy::exposure(&s, &rival).unwrap();
     assert_eq!(e.slots, [0, 2]);
     assert!(e.detail.contains("B1, B3"));
 }

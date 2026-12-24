@@ -74,7 +74,7 @@ impl Catalog {
         let raw: Value = serde_json::from_slice(
             &fs::read(root.join("cards-rust.json"))
                 .or_else(|_| fs::read(root.join("battlegrounds-cards.json")))
-                .context("Missing card data. Run bobai refresh")?,
+                .context("Missing card data. Run mechabob refresh")?,
         )?;
         let mut c = Self::parse(raw)?;
         c.turns = crate::turn_stats::Feed::load(root);

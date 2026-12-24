@@ -5,12 +5,17 @@
 
 /// Marks on the table. These four stay apart with the common kinds of colour
 /// blindness too, and every mark also differs in shape.
-pub const GO: u32 = 0x64e1be;
+///
+/// The next move glows like MechaBob's lenses. The game's own light on cards
+/// that can be played is green, so the two never look alike.
+pub const GO: u32 = 0x4cc4ff;
 pub const LOSE: u32 = 0xff5f6e;
-pub const TOUCH: u32 = 0x6aa8ff;
+pub const TOUCH: u32 = 0xe4ecf6;
 pub const RARE: u32 = 0xffc24d;
+/// A fight that was won, and other good news.
+pub const WON: u32 = 0x64e1be;
 /// The dark behind small pictures.
-pub const NIGHT: u32 = 0x13111e;
+pub const NIGHT: u32 = 0x0d1422;
 
 /// Red, green, blue and alpha. Colour is already multiplied by alpha.
 type Pixel = [f32; 4];

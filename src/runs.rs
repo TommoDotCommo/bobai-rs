@@ -37,7 +37,7 @@ impl Surface {
         let (metal, fill) = match color {
             GOLD => (Metal::Gold, 0x5c3c16),
             MINT => (Metal::Iron, 0x1c4a40),
-            _ => (Metal::Iron, 0x2e2238),
+            _ => (Metal::Iron, 0x222f48),
         };
         self.soft((cx, cy), (r + 2., r + 2.), |ink, c, k| {
             ink.disc(c, r * k, fill, 1.);
@@ -146,7 +146,7 @@ impl Surface {
                         y + title + 6,
                         146,
                         15,
-                        HUD_SKY,
+                        HUD_SILVER,
                         if build.is_empty() { "No build" } else { build },
                     );
                     let style = DT_RIGHT | DT_SINGLELINE;
@@ -167,8 +167,12 @@ impl Surface {
         }
     }
     pub(super) unsafe fn run_choice(&self, y: i32, p: &Page, active: bool) {
-        let c = if active { MINT } else { LIGHT };
-        self.row_tile(y + 2, 52, active);
+        let c = if active { GOLD } else { LIGHT };
+        if active {
+            self.round(8, y + 2, 336, 52, 9, RAISED);
+        } else {
+            self.row_tile(y + 2, 52, false);
+        }
         self.line(20, y + 6, 239, 17, c, &p.title);
         let detail = match p.rows.first().map(|r| &r.display) {
             Some(TrackerRow::Match { date, .. }) => {

@@ -1,9 +1,9 @@
 [package]
-name="bobai"
-version="0.48.0"
+name="mechabob"
+version="0.49.0"
 edition="2024"
 publish=false
-default-run="bobai"
+default-run="mechabob"
 
 [dependencies]
 anyhow="1"
@@ -27,7 +27,7 @@ windows-sys={version="0.59",features=["Win32_Foundation","Win32_Graphics_Gdi","W
 strip=true
 
 [[bin]]
-name="bobai-overlay"
+name="mechabob-overlay"
 path="src/overlay_main.rs"
 
 [build-dependencies]

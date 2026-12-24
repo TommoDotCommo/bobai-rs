@@ -1,6 +1,6 @@
 //! Free-form fights between any two boards, with codes for sharing them.
 use super::*;
-use bobai::{board_code, log::Wave};
+use mechabob::{board_code, log::Wave};
 
 #[derive(Default)]
 pub(super) struct Simulator {
@@ -59,7 +59,7 @@ impl Simulator {
         let size = replay::tile_size(w);
         let middle = 64.;
         let (r, _) = ui.allocate_exact_size(
-            vec2(width, 2. * size.y + middle + 34.),
+            vec2(width, 2. * size.y + middle + 46.),
             egui::Sense::hover(),
         );
         mat(ui.painter(), r);
@@ -71,17 +71,17 @@ impl Simulator {
                 &self.wave.left
             };
             let top = if enemy {
-                r.top() + 15.
+                r.top() + 19.
             } else {
-                r.bottom() - size.y - 13.
+                r.bottom() - size.y - 21.
             };
             let row = egui::Rect::from_min_size(
-                egui::pos2(r.left() + 100., top),
-                vec2(width - 110., size.y),
+                egui::pos2(r.left() + 104., top),
+                vec2(width - 118., size.y),
             );
             // The name of a side chooses where new minions go.
             let side = egui::Rect::from_min_size(
-                egui::pos2(r.left() + 14., top + size.y * 0.2),
+                egui::pos2(r.left() + 20., top + size.y * 0.2),
                 vec2(82., 58.),
             );
             let res = ui
@@ -108,7 +108,7 @@ impl Simulator {
             if on {
                 p.rect_filled(
                     egui::Rect::from_min_size(
-                        egui::pos2(r.left() + 9., side.top() + 4.),
+                        egui::pos2(r.left() + 15., side.top() + 4.),
                         vec2(3., 48.),
                     ),
                     1.5,
@@ -138,7 +138,7 @@ impl Simulator {
             }
         }
         let between = egui::Rect::from_center_size(
-            egui::pos2(r.center().x, r.top() + 15. + size.y + middle / 2. + 3.),
+            egui::pos2(r.center().x, r.top() + 19. + size.y + middle / 2. + 3.),
             vec2((width - 80.).min(620.), 40.),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(between), |ui| {
@@ -342,7 +342,7 @@ impl Desk {
                     Some(s) => {
                         let sim = &mut self.simulator;
                         let mut wave = std::mem::take(&mut sim.wave);
-                        wave.left = bobai::log::Seen {
+                        wave.left = mechabob::log::Seen {
                             hero: s.hero.clone().unwrap_or_default(),
                             tier: s.tavern_tier,
                             turn: s.turn,

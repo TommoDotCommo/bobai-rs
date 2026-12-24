@@ -162,7 +162,14 @@ impl Report {
         )
     }
     pub fn load(root: &Path) -> Option<Self> {
-        serde_json::from_slice(&fs::read(root.join(REPORT)).ok()?).ok()
+        let mut report: Self = serde_json::from_slice(&fs::read(root.join(REPORT)).ok()?).ok()?;
+        // Reports from before v0.49 were written under the old name.
+        for g in &mut report.groups {
+            if let Some(rest) = g.verdict.strip_prefix("BobAI") {
+                g.verdict = format!("MechaBob{rest}");
+            }
+        }
+        Some(report)
     }
 }
 
@@ -283,7 +290,7 @@ pub fn analyze(records: &[(String, Tape)], advise: impl Fn(&Step) -> Vec<Action>
         let verdict = match result {
             None => "Too few fights to compare",
             Some((gap, margin)) if gap > margin => "Your choice came out ahead",
-            Some((gap, margin)) if -gap > margin => "BobAI's advice came out ahead",
+            Some((gap, margin)) if -gap > margin => "MechaBob's advice came out ahead",
             Some(_) => "No clear winner",
         };
         // Lost fights make the most useful examples.

@@ -1,5 +1,5 @@
 //! The game engine on a small made-up card set.
-use bobai::{
+use mechabob::{
     coach::{Step, Tape},
     combat::{Clash, Cue, clash},
     game::{
@@ -635,8 +635,8 @@ fn a_fight_reports_what_lasts() {
         unit(&rules, "BG_BLANK", 2),
         unit(&rules, "BG_C", 3),
     ];
-    p.board[0].kw |= bobai::game::script::TAUNT;
-    p.board[1].kw |= bobai::game::script::TAUNT;
+    p.board[0].kw |= mechabob::game::script::TAUNT;
+    p.board[1].kw |= mechabob::game::script::TAUNT;
     let ours = seen(&p, &rules, &cat, None);
     let (none, foe) = (side(1, vec![]), side(1, vec![wall(9, 999)]));
     let end = clash(
@@ -757,7 +757,7 @@ fn attached_effects_survive_a_triple_and_reach_the_fight() {
     act(&rules, &mut p, Act::Play(3, 1, 0)).unwrap();
     assert_eq!(p.board[0].rituals, 2);
     // The fight simulator gets them, and a recording gives them back.
-    let c = bobai::game::lobby::card(&p.board[0], 0, &rules, &cat).unwrap();
+    let c = mechabob::game::lobby::card(&p.board[0], 0, &rules, &cat).unwrap();
     assert_eq!(c.rituals, Some(2));
     let mut s = state(7);
     s.board = vec![c];
@@ -794,8 +794,9 @@ fn wave_watcher_works_once_more_than_its_text_says() {
     let rules = Rules::new(&cat);
     let mut p = player();
     p.board = vec![unit(&rules, "BG_WAVE", 1), unit(&rules, "BG_BLANK", 2)];
-    p.board[1].kw |=
-        bobai::game::script::TAUNT | bobai::game::script::REBORN | bobai::game::script::WINDFURY;
+    p.board[1].kw |= mechabob::game::script::TAUNT
+        | mechabob::game::script::REBORN
+        | mechabob::game::script::WINDFURY;
     Engine::new(&rules, &mut p, &mut play::Dice::new(1)).end_turn();
     // Three keywords gave five rounds in the recorded games.
     assert_eq!(stats(&p.board[0]), (4 + 5 * 4, 3 + 5 * 3));
@@ -817,7 +818,7 @@ fn a_recorded_fight_is_simulated_to_check_what_minions_bring_home() {
         ..Default::default()
     };
     let four = ["BG_RALLY", "BG_BLANK", "BG_GREET", "BG_MECH"].map(board);
-    let wave = bobai::log::Wave {
+    let wave = mechabob::log::Wave {
         left: four[0].clone(),
         right: four[2].clone(),
         ours: true,
@@ -985,7 +986,7 @@ fn hero_powers_respect_their_limits() {
     assert!(act(&rules, &mut p, Act::Power(0)).is_err());
     act(&rules, &mut p, Act::Power(1)).unwrap();
     assert!(act(&rules, &mut p, Act::Power(1)).is_err());
-    assert_eq!(p.board[0].kw, bobai::game::script::SHIELD);
+    assert_eq!(p.board[0].kw, mechabob::game::script::SHIELD);
 
     let mut p = hero(&rules, 1);
     (p.tier, p.board) = (3, vec![unit(&rules, "BG_BLANK", 1)]);
@@ -1306,7 +1307,7 @@ fn recorded_games_fill_every_column() {
     let cat = catalog();
     let rules = Rules::new(&cat);
     let net = Net::read(&network(EAGER, &["BG_BLANK"]), &rules).unwrap();
-    let path = std::env::temp_dir().join(format!("bobai-tape-{}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("mechabob-tape-{}", std::process::id()));
     let size = |net: Option<&Net>, share| {
         let m = Match {
             net,

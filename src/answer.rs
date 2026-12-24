@@ -1,4 +1,4 @@
-//! Rest the pointer on a card and get BobAI's view of that one card.
+//! Rest the pointer on a card and get MechaBob's view of that one card.
 use crate::{
     cues::Tone,
     decision,

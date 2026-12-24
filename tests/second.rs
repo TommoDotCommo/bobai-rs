@@ -1,5 +1,5 @@
 //! The second opinion, on a small made-up card set.
-use bobai::{
+use mechabob::{
     game::rules::Rules,
     model::{Card, Catalog, Def, State},
     planner::Action,

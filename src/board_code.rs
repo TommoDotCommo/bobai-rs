@@ -224,7 +224,7 @@ pub fn decode(code: &str, cat: &Catalog) -> Result<Wave> {
     ensure!(code.len() <= MAX_CODE, "This code is too long");
     let body = code
         .strip_prefix(PREFIX)
-        .context("Not a BobAI board code")?;
+        .context("Not a MechaBob board code")?;
     let bytes = unpack(body).context("This code contains unexpected characters")?;
     let mut json = vec![];
     flate2::read::DeflateDecoder::new(&bytes[..])

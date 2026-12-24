@@ -7,7 +7,7 @@ pub mod centre;
 #[path = "tray.rs"]
 pub mod tray;
 pub fn launch(mode: &str) -> std::io::Result<()> {
-    std::process::Command::new(env::current_exe()?.with_file_name("bobai-overlay.exe"))
+    std::process::Command::new(env::current_exe()?.with_file_name("mechabob-overlay.exe"))
         .arg(mode)
         .spawn()
         .map(|_| ())
@@ -36,9 +36,13 @@ use windows_sys::Win32::{
 };
 // Shared handles belong to Windows. Request the nearest embedded size for each surface.
 unsafe fn app_icon(size: i32) -> HICON {
+    icon(101, size)
+}
+/// The numbers stand in mechabob.rc.
+unsafe fn icon(id: usize, size: i32) -> HICON {
     LoadImageW(
         GetModuleHandleW(null()),
-        101usize as *const u16,
+        id as *const u16,
         IMAGE_ICON,
         size,
         size,
@@ -70,20 +74,23 @@ mod runs;
 mod scout;
 #[path = "stage.rs"]
 mod stage;
-use bobai::second::Second;
 use hud::*;
+use mechabob::second::Second;
 // Colours are 0xBBGGRR and match the Control Centre.
 /// Keep a picture's own transparency instead of blending it.
 const CLEAR: u32 = u32::MAX;
-const BG: u32 = 0x210e15;
+const BG: u32 = 0x21130d;
 /// Titles, in the colour of candlelight.
 const IVORY: u32 = 0xd6ecf9;
-const LIGHT: u32 = 0xeeebf3;
-const DIM: u32 = 0xc6acbe;
-const GOLD: u32 = 0x60bef3;
+const LIGHT: u32 = 0xf6f0ed;
+const DIM: u32 = 0xccb8ac;
+const GOLD: u32 = 0x5cc2f6;
+/// Good results only: a win, a board ahead of the average.
 const MINT: u32 = 0xbce270;
+/// The light behind MechaBob's lenses. Whatever has this colour, he says.
+const SPARK: u32 = 0xffcd66;
 const RED: u32 = 0x8c89ff;
-const EDGE: u32 = 0x58384c;
+const EDGE: u32 = 0x654939;
 /// Width of the advisor panel in design units.
 const ADVISOR_WIDTH: i32 = 378;
 /// Leaves room for the resource strip above it and the countdown below it.
@@ -565,12 +572,19 @@ impl Window {
         ShowWindow(self.0, SW_HIDE);
         stage::remove(self.0);
     }
-    /// Soft corners and a thin brass edge. Headers join the panel below them.
+    /// Soft corners, a thin brass edge and a claw with a small lens in each
+    /// corner. Headers join the panel below them.
     unsafe fn shape(&self, s: &Surface, w: usize, h: usize, design_h: i32) {
         let bottom = matches!(self.1, "Advice" | "Panel");
         let top = self.1 == "BobAI Rust" || self.1 == "BobAI Tracker" && design_h == TRACK_HEAD;
         let k = unit() as f32;
-        let r = 12. * k;
+        // Claws keep out of the way on a strip that stands alone.
+        let size = k * if top || bottom {
+            15.
+        } else {
+            (design_h as f32 * 0.26).min(15.)
+        };
+        let r = 9. * k;
         let line = 1.2 * k.max(0.85);
         let pixels = s.pixels();
         // A joined side lies far outside, so it has neither corners nor an edge.
@@ -586,17 +600,40 @@ impl Window {
                 let (qx, qy) = (dx.abs() - half.0 + r, dy.abs() - half.1 + r);
                 let out = qx.max(0.).hypot(qy.max(0.)) + qx.max(qy).min(0.) - r;
                 let a = (0.5 - out).clamp(0., 1.);
-                let brass = (out + line + 0.5).clamp(0., 1.);
+                let (cx, cy) = (half.0 - dx.abs(), half.1 - dy.abs());
+                // A claw holds each corner: straight outside, hollow inside.
+                let claw = if cx.max(cy) < size {
+                    let hollow = (cx - size).hypot(cy - size);
+                    (hollow - size * 0.68 + 0.5).clamp(0., 1.)
+                } else {
+                    0.
+                };
+                let brass = (out + line + 0.5).clamp(0., 1.).max(claw);
                 if brass > 0. {
                     // Lit from above, like everything on the table.
-                    let up = if qy > qx.max(0.) - r && dy < 0. {
+                    let up = if dy >= 0. {
+                        0.
+                    } else if claw > 0. {
+                        1. - cy / size * 0.8
+                    } else if qy > qx.max(0.) - r {
                         (qy / r).clamp(0., 1.)
                     } else {
                         0.
                     };
                     let old = p.to_le_bytes();
                     let tone = |low: f32, high: f32| low + (high - low) * up;
-                    let new = [tone(54., 92.), tone(98., 156.), tone(140., 214.)];
+                    let mut new = [tone(50., 104.), tone(100., 184.), tone(150., 240.)];
+                    let gem = (cx - size * 0.4).hypot(cy - size * 0.4);
+                    let (rim, lens) = (
+                        (size * 0.2 - gem + 0.5).clamp(0., 1.),
+                        (size * 0.135 - gem + 0.5).clamp(0., 1.),
+                    );
+                    for (v, (dark, lit)) in
+                        new.iter_mut().zip([(14., 255.), (26., 216.), (44., 130.)])
+                    {
+                        *v += (dark - *v) * rim;
+                        *v += (lit - *v) * lens;
+                    }
                     *p = u32::from_le_bytes(std::array::from_fn(|i| match new.get(i) {
                         Some(new) => (old[i] as f32 * (1. - brass) + new * brass) as u8,
                         None => 0,
@@ -670,7 +707,7 @@ impl Window {
             stage::put(self.0, pt, alpha, picture);
         }
     }
-    /// Show a window above BobAI's other windows without taking the focus.
+    /// Show a window above MechaBob's other windows without taking the focus.
     unsafe fn raise(&self) {
         SetWindowPos(
             self.0,
@@ -728,7 +765,7 @@ struct Settings {
     rows: [[i32; 3]; 5],
     warp: [i32; 3],
     /// When the next move appears.
-    assist: bobai::moment::Assist,
+    assist: mechabob::moment::Assist,
     /// Draw moves on the table.
     guides: bool,
     /// Point at a card to ask about it.
@@ -1240,17 +1277,17 @@ impl Ui {
                 ),
                 None => v.advice.detail.clone(),
             };
-            py += a.text(14, py, 350, 16, MINT, true, &text) + 4;
+            py += a.text(14, py, 350, 16, SPARK, true, &text) + 4;
         }
         // The game counts down on the right edge of the table. Leave it visible:
         // advice goes above it and the build guide below it.
         let clock = {
-            let t = bobai::table::Table {
+            let t = mechabob::table::Table {
                 w: (screen.right - screen.left) as f64,
                 h: (screen.bottom - screen.top) as f64,
                 rows: &s.rows,
             };
-            let spot = bobai::table::Spot::Clock;
+            let spot = mechabob::table::Spot::Clock;
             let ((cx, cy), (rx, ry)) = (t.at(spot), t.reach(spot));
             RECT {
                 left: r.left + design((cx - rx) as i32),
@@ -1339,7 +1376,7 @@ impl Ui {
                     let color = match name.as_str() {
                         "Hold" | "RISK" | "CLEAVE" => RED,
                         "Locked" | "AHEAD" | "POWER" => GOLD,
-                        "DUOS" | "ALLY" | "TEAM" => MINT,
+                        "DUOS" | "ALLY" | "TEAM" => HUD_LILAC,
                         _ => HUD_LILAC,
                     };
                     py = a.insight(py, name, detail, color);
@@ -1490,7 +1527,7 @@ impl Ui {
                             5,
                             326,
                             15,
-                            MINT,
+                            DIM,
                             "Hover a hero name to see their last board",
                         );
                         yy = 25;
@@ -1509,7 +1546,7 @@ impl Ui {
                                 yy + 4,
                                 320,
                                 14,
-                                MINT,
+                                SPARK,
                                 true,
                                 if n == 0 {
                                     "Possible build"
@@ -1544,7 +1581,7 @@ impl Ui {
                             // The gallery shows whole cards, everything else faces.
                             let whole = self.tab == 2;
                             let art_h = if whole { 76 } else { 46 };
-                            let ground = if live { TEAL } else { BG };
+                            let ground = if live { DEEP } else { BG };
                             let art = s.images
                                 && !item.art.is_empty()
                                 && if whole {
@@ -1609,7 +1646,7 @@ impl Ui {
                             } else if art {
                                 let metal = match &item.target {
                                     Some((_, true, _, _)) => pieces::Metal::Gold,
-                                    Some(_) => pieces::Metal::Sky,
+                                    Some(_) => pieces::Metal::Silver,
                                     None => pieces::Metal::Iron,
                                 };
                                 let at = (36., yy as f32 + height as f32 / 2.);
@@ -1621,7 +1658,7 @@ impl Ui {
                                 text_y,
                                 title_w,
                                 17,
-                                if live { MINT } else { LIGHT },
+                                if live { SPARK } else { LIGHT },
                                 true,
                                 title,
                             );
@@ -1641,9 +1678,9 @@ impl Ui {
                                     width,
                                     16,
                                     if let Some((_, key, _, _)) = &item.target {
-                                        if *key { GOLD } else { HUD_SKY }
+                                        if *key { GOLD } else { HUD_SILVER }
                                     } else if live {
-                                        MINT
+                                        SPARK
                                     } else {
                                         DIM
                                     },
@@ -1744,7 +1781,7 @@ impl Ui {
                     }
                     label = hush(label);
                 } else if s.guides {
-                    label = bobai::marks::beside(&v.cues, z, badge.slot, label);
+                    label = mechabob::marks::beside(&v.cues, z, badge.slot, label);
                 }
             }
             let simple = s.focus && !enemy && z < 2 && self.align.is_none();
@@ -1795,7 +1832,7 @@ impl Ui {
             {
                 continue;
             }
-            let shop = matches!(z, 0 | bobai::view::WARP_ZONE) && !enemy;
+            let shop = matches!(z, 0 | mechabob::view::WARP_ZONE) && !enemy;
             let [cx, cy, space] = if enemy && s.rows[0] == Settings::default().rows[0] {
                 [500, 302, 140]
             } else {
@@ -1809,13 +1846,13 @@ impl Ui {
             let color = if enemy || matches!(label, "SELL" | "DISCARD" | "SPLASH") {
                 RED
             } else if label == "TARGET" || label == "FREEZE" {
-                0xffce85
+                HUD_SILVER
             } else if label.contains("PASS") || label.contains("ALLY") {
                 0xffaed1
             } else if matches!(label, "PAIR" | "TRIPLE" | "CORE" | "") {
                 GOLD
             } else {
-                MINT
+                SPARK
             };
             let limit = ((step * scale).floor() as i32 - 6).clamp(54, 180);
             let mut b = Surface::marker(limit);
@@ -1830,7 +1867,7 @@ impl Ui {
                 } else if info.later == "?" {
                     DIM
                 } else {
-                    MINT
+                    SPARK
                 };
                 lines.push((format!("Later {}", info.later), shade));
             }
@@ -1998,7 +2035,7 @@ impl Ui {
                     let color = if p.label.starts_with("Golden") {
                         GOLD
                     } else {
-                        MINT
+                        HUD_SILVER
                     };
                     let mut y = h + 9;
                     y += canvas.text(x, y, width, 14, color, true, p.label) + 2;
@@ -2107,7 +2144,7 @@ impl Ui {
                 "Panel size…",
                 "Reset layout",
                 "Control Centre",
-                "Exit BobAI",
+                "Exit MechaBob",
             ]
             .map(String::from),
         );
@@ -2138,7 +2175,7 @@ impl Ui {
                 }
             }
             _ if extra == 3 => {
-                let all = bobai::moment::Assist::ALL;
+                let all = mechabob::moment::Assist::ALL;
                 let names = all
                     .map(|a| format!("{}  {}", if a == s.assist { "✓" } else { "  " }, a.title()));
                 if let Some(&a) = menu(win, pt, &names)
@@ -2184,9 +2221,9 @@ pub fn recover(cat: Arc<Catalog>, root: &Path, logs: &Path) {
     let logs = logs.to_owned();
     thread::spawn(move || {
         loop {
-            let result = bobai::history::History::open(&root).and_then(|mut db| {
+            let result = mechabob::history::History::open(&root).and_then(|mut db| {
                 let result = db.catch_up(&logs, &cat);
-                if db.take_review_request() || bobai::regression::due(&root) {
+                if db.take_review_request() || mechabob::regression::due(&root) {
                     schedule_review(&root);
                 }
                 result
@@ -2201,16 +2238,17 @@ pub fn recover(cat: Arc<Catalog>, root: &Path, logs: &Path) {
     });
 }
 /// What Duos Link shows a partner. Nothing is shared outside recruitment.
-fn shared(v: &View, idle: bool, root: &Path, cat: &Catalog) -> Option<bobai::link::Share> {
+fn shared(v: &View, idle: bool, root: &Path, cat: &Catalog) -> Option<mechabob::link::Share> {
     let s = v
         .build_state
         .as_deref()
         .filter(|s| !idle && matches!(s.phase.as_str(), "recruit" | "pick"))?;
-    bobai::link::Share::new(s, v.plan.first(), playing(s, root, cat).as_deref())
+    mechabob::link::Share::new(s, v.plan.first(), playing(s, root, cat).as_deref())
 }
 /// The build this board is heading for. A pinned one always counts.
 fn playing(s: &State, root: &Path, cat: &Catalog) -> Option<String> {
-    load_pin(root, cat).or_else(|| bobai::planner::fit(&s.board, cat).map(|(b, _)| b.name.clone()))
+    load_pin(root, cat)
+        .or_else(|| mechabob::planner::fit(&s.board, cat).map(|(b, _)| b.name.clone()))
 }
 /// Tell the drawing thread that new advice is waiting.
 unsafe fn wake(thread: u32) {
@@ -2278,16 +2316,16 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
         wc.lpszClassName = class.as_ptr();
         wc.hInstance = GetModuleHandleW(null());
         wc.hIcon = app_icon(GetSystemMetrics(SM_CXICON));
-        ensure!(!wc.hIcon.is_null(), "Missing BobAI application icon");
+        ensure!(!wc.hIcon.is_null(), "Missing MechaBob application icon");
         wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
         ensure!(RegisterClassW(&wc) != 0, "Cannot register overlay window");
         let cfg = root.with_file_name("overlay-rust.json");
         let mut ui = Ui::new(Settings::load(&cfg), Images::new(root, &cat));
         let cat = Arc::new(cat);
         let library = library(&cat);
-        let duos_only = bobai::history::History::open(root)
+        let duos_only = mechabob::history::History::open(root)
             .and_then(|db| db.recent())
-            .is_ok_and(|g| bobai::insights::duos_only(&g));
+            .is_ok_and(|g| mechabob::insights::duos_only(&g));
         if let Some(folder) = env::var_os("BOBAI_PREVIEW_DIR") {
             return preview(&mut ui, &cat, &logs, Path::new(&folder), root);
         }
@@ -2304,8 +2342,8 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
         let cache = root.to_owned();
         let main_thread = GetCurrentThreadId();
         thread::spawn(move || {
-            let mut db = bobai::history::History::open(&cache);
-            let mut profile = bobai::endgame::Profile::default();
+            let mut db = mechabob::history::History::open(&cache);
+            let mut profile = mechabob::endgame::Profile::default();
             let mut saved = vec![];
             let mut synced = None;
             let mut tail = Tail::default();
@@ -2315,18 +2353,18 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
             let mut story = None;
             let mut history = (0, 0, 0);
             let mut force = true;
-            let mut link = bobai::link::Runner::new(&cache);
-            let mut book = bobai::notes::Book::open(&cache);
-            let mut recall = bobai::notes::Recall::default();
+            let mut link = mechabob::link::Runner::new(&cache);
+            let mut book = mechabob::notes::Book::open(&cache);
+            let mut recall = mechabob::notes::Recall::default();
             let mut read = Instant::now();
-            let mut pace = bobai::log::Pace::default();
+            let mut pace = mechabob::log::Pace::default();
             let mut fighting = false;
-            let mut thinker: Option<bobai::second::Thinker> = None;
+            let mut thinker: Option<mechabob::second::Thinker> = None;
             loop {
                 if second.load(Ordering::Relaxed) != thinker.is_some() {
                     thinker = thinker
                         .is_none()
-                        .then(|| bobai::second::Thinker::new(worker.clone(), || {}));
+                        .then(|| mechabob::second::Thinker::new(worker.clone(), || {}));
                     force = true;
                 }
                 force |= thinker.as_mut().is_some_and(|t| t.poll());
@@ -2351,8 +2389,13 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                 match polled {
                     Ok(_) if ready || force => {
                         let p = &tail.parser;
-                        let mut v =
-                            bobai::view::live_view(p, &worker, tail.idle, manual, Some(&profile));
+                        let mut v = mechabob::view::live_view(
+                            p,
+                            &worker,
+                            tail.idle,
+                            manual,
+                            Some(&profile),
+                        );
                         if link.active() {
                             link.send(shared(&v, tail.idle, &cache, &worker));
                         }
@@ -2377,15 +2420,15 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                                     if let Ok(db) = db.as_ref()
                                         && let Ok(records) = db.recordings()
                                     {
-                                        profile = bobai::endgame::Profile::learn(&records);
+                                        profile = mechabob::endgame::Profile::learn(&records);
                                     }
                                     story = p.completed.last().map(|game| {
                                         let lesson = db
                                             .as_ref()
                                             .ok()
                                             .and_then(|db| db.recordings().ok())
-                                            .and_then(|r| bobai::insights::lesson(&r));
-                                        bobai::story::Story::tell(game, lesson.as_ref(), &worker)
+                                            .and_then(|r| mechabob::insights::lesson(&r));
+                                        mechabob::story::Story::tell(game, lesson.as_ref(), &worker)
                                     });
                                     saved = run_pages(&games, &worker);
                                     if let Some(r) =
@@ -2477,7 +2520,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
                     }
                     _ => {}
                 }
-                thread::sleep(bobai::log::Pace::LOOK)
+                thread::sleep(mechabob::log::Pace::LOOK)
             }
         });
         let mut v = View::default();
@@ -2837,7 +2880,7 @@ pub fn run(cat: Catalog, logs: PathBuf, root: &Path) -> Result<()> {
 
 /// One picture of the whole screen for every state a player can meet.
 unsafe fn scenes(ui: &mut Ui, cat: &Catalog, v: &View, rect: &RECT, folder: &Path) -> Result<()> {
-    use bobai::{
+    use mechabob::{
         cues,
         moment::{Clock, Loose, loose_ends},
         planner::Action,
@@ -2858,7 +2901,7 @@ unsafe fn scenes(ui: &mut Ui, cat: &Catalog, v: &View, rect: &RECT, folder: &Pat
         thread::sleep(Duration::from_millis(50));
         ui.images.collect();
     }
-    let mut shoot = |name: &str, v: &View, s: &bobai::model::State, speaks, at: Option<Spot>| {
+    let mut shoot = |name: &str, v: &View, s: &mechabob::model::State, speaks, at: Option<Spot>| {
         ui.speaks = speaks;
         ui.settings.motion = false;
         ui.refresh_pin(v, cat);
@@ -2932,7 +2975,7 @@ unsafe fn scenes(ui: &mut Ui, cat: &Catalog, v: &View, rect: &RECT, folder: &Pat
         .enumerate()
         .map(|(i, (id, board)): (usize, (_, Vec<_>))| {
             let seen: i32 = board.iter().map(|c| c.attack + c.health).sum();
-            bobai::view::Rival {
+            mechabob::view::Rival {
                 partner: i == 1,
                 hero: cat
                     .cards
@@ -2942,7 +2985,7 @@ unsafe fn scenes(ui: &mut Ui, cat: &Catalog, v: &View, rect: &RECT, folder: &Pat
                 card_id: (*id).into(),
                 tier: 5 - i as i32,
                 hp: [24, 9][i],
-                tribe: bobai::view::composition(&board),
+                tribe: mechabob::view::composition(&board),
                 board,
                 age: Some([1, 3][i]),
                 likely: Some(i64::from(seen) * [6, 9][i] / 5),
@@ -3030,7 +3073,7 @@ unsafe fn scenes(ui: &mut Ui, cat: &Catalog, v: &View, rect: &RECT, folder: &Pat
     let mut swap = late.clone();
     swap.cues = cues::cues(&s, &late.plan, Some((0, s.board.len() - 1)));
     swap.loose = vec![Loose {
-        glyph: bobai::ink::Glyph::Swap,
+        glyph: mechabob::ink::Glyph::Swap,
         text: "Order".into(),
     }];
     shoot("order", &swap, &s, true, None);
@@ -3314,8 +3357,14 @@ unsafe fn preview(
                     } else {
                         vec![]
                     };
-                    let height =
-                        sample.card_marker(label, MINT, (!focus).then_some(2), grade, role, &lines);
+                    let height = sample.card_marker(
+                        label,
+                        SPARK,
+                        (!focus).then_some(2),
+                        grade,
+                        role,
+                        &lines,
+                    );
                     ensure!(sample.width <= limit && height <= 160, "Oversized marker");
                     if matches!(file, "Buy" | "Narrow" | "Dual" | "Pick" | "KeyOnly") {
                         ensure!(height == 30, "Expected a single row for {file}");
@@ -3413,7 +3462,7 @@ unsafe fn preview(
                     fs::copy(folder.join("Panel.png"), folder.join("Gallery.png"))?;
                 }
             }
-            let saved = run_pages(&bobai::history::History::open(cache)?.recent()?, cat);
+            let saved = run_pages(&mechabob::history::History::open(cache)?.recent()?, cat);
             if saved.len() >= 2 {
                 if p.results.is_empty() {
                     v.tabs[5].clear();
@@ -3521,13 +3570,13 @@ unsafe fn preview(
                 )?;
             }
             if let Some((turn, team)) = p.teams.last_key_value()
-                && bobai::combat::team_blocker(team.each_ref(), true).is_none()
+                && mechabob::combat::team_blocker(team.each_ref(), true).is_none()
             {
                 let mut fight = View {
                     in_combat: true,
                     ..Default::default()
                 };
-                let opener = bobai::log::Wave {
+                let opener = mechabob::log::Wave {
                     ours: p
                         .history
                         .iter()
@@ -3536,7 +3585,7 @@ unsafe fn preview(
                     right: team[2].clone(),
                 };
                 fight.duos_combat(
-                    &bobai::model::State {
+                    &mechabob::model::State {
                         turn: *turn,
                         ..Default::default()
                     },
@@ -3593,7 +3642,7 @@ unsafe fn preview(
             v.badges[0].grade = None;
             v.badges[0].label = "BUY → PASS".into();
             v.badges[0].note = "Duos +8pp".into();
-            v.badges[0].outlook = Some(bobai::view::Outlook {
+            v.badges[0].outlook = Some(mechabob::view::Outlook {
                 now: "4/6 S".into(),
                 later: "Ally core".into(),
                 reason: String::new(),

@@ -1,4 +1,4 @@
-use bobai::{
+use mechabob::{
     coach::{Step, Tape},
     combat::Estimate,
     endgame::{Profile, survival_penalty},

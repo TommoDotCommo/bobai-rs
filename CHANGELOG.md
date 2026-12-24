@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.49 · BobAI is now MechaBob
+
+- **New name and logo.** A robot barkeep in a gold ring replaces the star, in the Control Centre, the overlay, the tray and the taskbar. Small icons have their own simpler drawing, so his face stays readable.
+- **He keeps the bar.** MechaBob now stands behind the counter in the Control Centre. He sleeps while he waits for a game, thinks along in drills, raises his mug after a good result and looks worried after a bad one. His face is on the overlay too, beside everything he says.
+- **Brass, copper and dark planks.** Tables have riveted brass frames, the tavern has gears and pipes, and the Live game page shows the room behind the bar. The purple is gone: everything stands on navy iron.
+- **One colour for advice.** What MechaBob recommends glows blue, like his lenses: rings, arrows, steps and signs. Mint now only means a win or a good result, silver marks support cards and close calls, and lilac your Duos partner.
+- **Tray.** His eyes are shut while he waits for Hearthstone, and he turns grey while the overlay is paused.
+- **Program files.** They are now `mechabob.exe` and `mechabob-overlay.exe`. If MechaBob starts with Windows, the first launch from the same folder moves that setting to the new file. You can then delete `bobai.exe` and `bobai-overlay.exe`.
+- **Your data stays.** Match history, notes and settings remain in `%LOCALAPPDATA%\BobAI`, so nothing has to be moved. Duos Link still connects to a partner on BobAI v0.43 or later, and shared board codes still work.
+
 ## 0.48 · The tavern after dark
 
 ### A new look

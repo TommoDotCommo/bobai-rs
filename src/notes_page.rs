@@ -1,7 +1,7 @@
 //! Notes to yourself, and the small window that writes one from anywhere.
 use super::*;
-use bobai::notes::{Book, LAST_TURN, LONGEST, Note};
 use egui::{Align, FontId, Key, Layout, Sense, pos2};
+use mechabob::notes::{Book, LAST_TURN, LONGEST, Note};
 use std::collections::BTreeSet;
 
 /// Shown while there are no notes yet.
@@ -123,7 +123,7 @@ fn turns(ui: &mut Panel, value: &mut Option<(i32, i32)>) {
         let on = value.is_some_and(|(a, b)| (a..=b).contains(&turn));
         let (fill, ink) = match (on, over == Some(turn)) {
             (true, _) => (HONEY, INK),
-            (_, true) => (Color::from_rgb(78, 56, 88), CREAM),
+            (_, true) => (Color::from_rgb(56, 73, 102), CREAM),
             _ => (LIFT, MUTED),
         };
         p.rect_filled(at, 6., fill);
@@ -263,7 +263,7 @@ impl Desk {
             }
             ui.label(
                 Text::new(
-                    "BobAI shows a note in the game when its moment comes, once, in your words.",
+                    "MechaBob shows a note in the game when its moment comes, once, in your words.",
                 )
                 .color(MUTED),
             );
@@ -353,7 +353,7 @@ impl Desk {
     fn suggestions(&mut self, ui: &mut Panel) {
         let known = |text: &str| self.pad.book.notes.iter().any(|n| n.text == text);
         let mut all = vec![];
-        if let Some(lesson) = bobai::insights::lesson(&self.records)
+        if let Some(lesson) = mechabob::insights::lesson(&self.records)
             && !known(&lesson.title)
         {
             let mut note = Note::new(&lesson.title);

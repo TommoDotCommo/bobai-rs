@@ -1,18 +1,19 @@
 use super::*;
-use bobai::{
+use egui::{FontId, Id, Shape, Stroke};
+use mechabob::{
     mentions::Names,
     model::{Def, State},
     second::Second,
 };
-use egui::{FontId, Id, Shape, Stroke};
 pub(super) const ROSE: Color = Color::from_rgb(255, 137, 140);
-pub(super) const LILAC: Color = Color::from_rgb(206, 172, 250);
-pub(super) const BLUE: Color = Color::from_rgb(134, 200, 247);
-pub(super) const MUTED: Color = Color::from_rgb(190, 172, 198);
+/// Second to gold: support cards, and calls that could go either way.
+pub(super) const SILVER: Color = Color::from_rgb(208, 220, 236);
+pub(super) const MUTED: Color = Color::from_rgb(166, 179, 200);
 /// One step above a panel: tiles, chips and the selected menu entry.
-pub(super) const LIFT: Color = Color::from_rgb(58, 41, 72);
-const CARD: Color = Color::from_rgb(156, 210, 246);
-const WHITE: Color = Color::from_rgb(243, 235, 238);
+pub(super) const LIFT: Color = Color::from_rgb(41, 55, 80);
+/// Names of cards, underlined like an engraving in brass.
+const CARD: Color = Color::from_rgb(244, 212, 150);
+const WHITE: Color = Color::from_rgb(237, 240, 246);
 pub(super) fn init(ctx: &egui::Context, cat: &Catalog) {
     let index = Arc::new(Names::new(cat));
     ctx.data_mut(|d| d.insert_temp(Id::new("card names"), index));
@@ -83,7 +84,7 @@ pub(super) fn styled(
     };
     let link = egui::TextFormat {
         color: CARD,
-        underline: Stroke::new(1.0_f32, Color::from_rgb(84, 118, 150)),
+        underline: Stroke::new(1.0_f32, Color::from_rgb(142, 104, 62)),
         ..base.clone()
     };
     let prose = |job: &mut egui::text::LayoutJob, part: &str| {
@@ -218,7 +219,7 @@ pub(super) fn card_preview(ctx: &egui::Context, cat: &Catalog, art: &mut Art) {
         let color = match entry.label {
             "Normal" | "Card" => MUTED,
             k if k.starts_with("Golden") => HONEY,
-            _ => LILAC,
+            _ => SILVER,
         };
         let layout =
             |s: String, size, color| painter.layout(s, FontId::proportional(size), color, w - 20.);
@@ -419,7 +420,7 @@ pub(super) fn second_ui(ui: &mut Panel, second: &Second) {
             ui.label(Text::new("Looking ahead…").size(14.5).color(MUTED));
         }
         Second::Same => {
-            ui.label(Text::new("Looking ahead agrees").size(14.5).color(AQUA));
+            ui.label(Text::new("Looking ahead agrees").size(14.5).color(SPARK));
         }
         Second::Close => {
             let text = "Looking ahead finds nothing better";
@@ -434,7 +435,7 @@ pub(super) fn second_ui(ui: &mut Panel, second: &Second) {
                 Some(n) => format!("Looking ahead · board {n}% stronger"),
                 None => "Looking ahead".into(),
             };
-            ui.label(Text::new(why).size(13.5).color(BLUE));
+            ui.label(Text::new(why).size(13.5).color(SPARK));
             styled(ui, &action.text, 17., CREAM);
         }
     }
@@ -547,7 +548,7 @@ pub(super) fn toggle(ui: &mut Panel, on: &mut bool, name: &str, detail: &str) ->
     p.rect_filled(
         track,
         10.,
-        Color::from_rgb(84, 64, 98).lerp_to_gamma(HONEY, how),
+        Color::from_rgb(62, 80, 110).lerp_to_gamma(HONEY, how),
     );
     p.circle_filled(
         egui::pos2(track.left() + 10. + 16. * how, track.center().y),
@@ -581,7 +582,7 @@ pub(super) fn choice(ui: &mut Panel, on: bool, name: &str, detail: &str) -> bool
     let how = ui.ctx().animate_bool(res.id, on);
     let p = ui.painter();
     let fill = if res.hovered() { LIFT } else { INK };
-    p.rect_filled(r, 8., fill.lerp_to_gamma(Color::from_rgb(74, 50, 48), how));
+    p.rect_filled(r, 8., fill.lerp_to_gamma(Color::from_rgb(66, 52, 44), how));
     p.rect_stroke(
         r,
         8.,
@@ -640,7 +641,7 @@ pub(super) fn nav(ui: &mut Panel, i: usize, name: &str, active: bool, high: f32)
     } else if res.hovered() {
         CREAM
     } else {
-        Color::from_rgb(208, 190, 208)
+        Color::from_rgb(196, 206, 222)
     };
     // Lamplight from the window's edge marks the open page.
     let lit = ui
@@ -650,7 +651,7 @@ pub(super) fn nav(ui: &mut Panel, i: usize, name: &str, active: bool, high: f32)
     if lit > 0. {
         let p = p.with_clip_rect(egui::Rect::EVERYTHING);
         let band = egui::Rect::from_min_max(r.left_top() - vec2(14., 0.), r.max);
-        let light = Color::from_rgba_unmultiplied(243, 168, 84, 88);
+        let light = Color::from_rgba_unmultiplied(236, 158, 74, 92);
         sweep(&p, band, light.gamma_multiply(lit), Color::TRANSPARENT);
         if active {
             p.rect_filled(

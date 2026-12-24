@@ -264,7 +264,7 @@ mod tests {
     }
     #[test]
     fn notes_survive_the_file_and_other_windows() {
-        let dir = std::env::temp_dir().join(format!("bobai-notes-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mechabob-notes-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let mut a = Book::open(&dir);
         assert!(a.notes.is_empty());

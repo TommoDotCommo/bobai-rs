@@ -1,4 +1,4 @@
-use bobai::{
+use mechabob::{
     coach::{Model, Step, Tape},
     combat,
     history::{Finish, History},
@@ -131,7 +131,7 @@ fn prediction_validation_never_tests_on_same_game() {
 #[test]
 fn save_backfills_tape_without_duplicate_games() {
     let dir = std::env::temp_dir().join(format!(
-        "bobai-history-test-{}-{}",
+        "mechabob-history-test-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

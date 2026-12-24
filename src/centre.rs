@@ -1,5 +1,7 @@
 //! Native control centre. Rendering stays independent of log parsing and network work.
 use super::*;
+#[path = "brass.rs"]
+mod brass;
 #[path = "drill_page.rs"]
 mod drill_page;
 #[path = "notes_page.rs"]
@@ -24,15 +26,17 @@ mod tavern;
 mod token;
 #[path = "centre_ui.rs"]
 mod widgets;
-use bobai::{
+use brass::*;
+use eframe::egui::{self, Color32 as Color, RichText as Text, Ui as Panel, vec2};
+use mechabob::{
     coach::Tape,
     history::{Finish, History},
     second::Second,
 };
-use eframe::egui::{self, Color32 as Color, RichText as Text, Ui as Panel, vec2};
 use progress::section;
 use shell::{
-    BUILDS, CARDS, CHECKS, DATA, DRILLS, HOME, LIVE, MENU, NOTES, OVERLAY, REPLAY, SIMULATOR, TABLE,
+    BUILDS, CARDS, CHECKS, DATA, DRILLS, HOME, LIVE, MENU, NOTES, OVERLAY, REPLAY, SIMULATOR,
+    TABLE, menu_width,
 };
 use std::os::windows::process::CommandExt;
 use tavern::*;
@@ -40,13 +44,16 @@ use token::*;
 use widgets::*;
 /// The overlay names a page in this file and then opens the Control Centre.
 pub(super) const DOOR: &str = "open-page.txt";
-/// BobAI's advice and good results.
+/// Good results: a win, a tick, a match with the right answer.
 const AQUA: Color = Color::from_rgb(112, 226, 188);
+/// The light behind MechaBob's lenses. Whatever has this colour, he says.
+const SPARK: Color = Color::from_rgb(98, 202, 255);
 /// Brass: controls, the chosen entry and golden cards.
-const HONEY: Color = Color::from_rgb(243, 190, 96);
+const HONEY: Color = Color::from_rgb(246, 194, 92);
 /// The night outside, behind every page.
-const INK: Color = Color::from_rgb(21, 14, 33);
-const SURFACE: Color = Color::from_rgb(39, 27, 52);
+const INK: Color = Color::from_rgb(13, 19, 33);
+/// Iron plates on it.
+const SURFACE: Color = Color::from_rgb(25, 35, 55);
 fn tag(ui: &mut Panel, s: impl Into<String>) {
     ui.label(Text::new(s).size(14.).color(MUTED));
 }
@@ -134,7 +141,7 @@ struct Lab {
     result: Option<[[i32; 3]; 2]>,
 }
 impl Lab {
-    fn load_move(&mut self, game: usize, r: &bobai::coach::PositionReview) {
+    fn load_move(&mut self, game: usize, r: &mechabob::coach::PositionReview) {
         *self = Self {
             key: Some((game, r.turn)),
             side: r.side,
@@ -146,12 +153,12 @@ impl Lab {
     fn show(
         &mut self,
         ui: &mut Panel,
-        team: &[bobai::log::Seen; 4],
+        team: &[mechabob::log::Seen; 4],
         cat: &Catalog,
         art: &mut Art,
         key: (usize, i32),
     ) {
-        use bobai::combat;
+        use mechabob::combat;
         let initial = self.key != Some(key);
         if initial {
             *self = Self {
@@ -191,7 +198,7 @@ impl Lab {
                 .flat_map(|v| &v.board)
                 .filter(|c| combat::splash_attacker(c))
             {
-                let count = |b: &[Card]| bobai::strategy::exposed(b, c).len();
+                let count = |b: &[Card]| mechabob::strategy::exposed(b, c).len();
                 styled(
                     ui,
                     format!(
@@ -256,12 +263,12 @@ impl Lab {
     }
 }
 
-fn minion<'a>(cat: &'a Catalog, name: &str) -> Option<&'a bobai::model::Def> {
+fn minion<'a>(cat: &'a Catalog, name: &str) -> Option<&'a mechabob::model::Def> {
     cat.cards
         .values()
         .find(|d| d.is_pool_minion && d.name == name)
 }
-fn outlook_ui(ui: &mut Panel, rows: impl Iterator<Item = (String, bobai::view::Outlook)>) {
+fn outlook_ui(ui: &mut Panel, rows: impl Iterator<Item = (String, mechabob::view::Outlook)>) {
     let mut rows = rows.peekable();
     if rows.peek().is_none() {
         return;
@@ -277,7 +284,7 @@ fn outlook_ui(ui: &mut Panel, rows: impl Iterator<Item = (String, bobai::view::O
         ui.small("T Taunt · S Divine Shield · R Reborn · V Venomous or Poisonous · W Windfury. A question mark means scaling is unknown.");
     });
 }
-fn companions_ui(ui: &mut Panel, cat: &Catalog, s: &bobai::model::State) {
+fn companions_ui(ui: &mut Panel, cat: &Catalog, s: &mechabob::model::State) {
     let samples = s
         .shop
         .iter()
@@ -320,7 +327,7 @@ fn companions_ui(ui: &mut Panel, cat: &Catalog, s: &bobai::model::State) {
         ui.small(format!("Battlebytes · Latest sample patch {} · Final boards, no turn or Duos filter. Examples only.",cat.sample_patch));
     });
 }
-fn score_ui(ui: &mut Panel, card: &bobai::scorecard::Scorecard) -> Option<usize> {
+fn score_ui(ui: &mut Panel, card: &mechabob::scorecard::Scorecard) -> Option<usize> {
     let mut jump = None;
     group(ui, |ui| {
         tag(ui, "Combat results against your earlier games");
@@ -344,13 +351,12 @@ fn score_ui(ui: &mut Panel, card: &bobai::scorecard::Scorecard) -> Option<usize>
 struct Desk {
     progress: progress::Progress,
     simulator: simulator::Simulator,
-    landscape: Landscape,
     /// How far the first page is scrolled. The painting follows.
     scroll: f32,
-    positions: HashMap<usize, Vec<bobai::coach::PositionReview>>,
+    positions: HashMap<usize, Vec<mechabob::coach::PositionReview>>,
     show_move: bool,
     sandbox: stages::Sandbox,
-    profile: bobai::endgame::Profile,
+    profile: mechabob::endgame::Profile,
     lab: Lab,
     cat: Arc<Catalog>,
     root: PathBuf,
@@ -380,21 +386,21 @@ struct Desk {
     drill: drill_page::Drill,
     table: practice_page::Table,
     /// Started with the first question.
-    thinker: Option<bobai::second::Thinker>,
+    thinker: Option<mechabob::second::Thinker>,
     /// Open section of the replay page.
     tab: usize,
     status: String,
-    combat_review: Option<bobai::combat_review::Review>,
-    report: Option<bobai::validation::Report>,
+    combat_review: Option<mechabob::combat_review::Review>,
+    report: Option<mechabob::validation::Report>,
     shot: Option<PathBuf>,
     /// Input for offline previews, last event first.
     script: Vec<Option<egui::Event>>,
     frames: usize,
 }
-fn load_combat_review(root: &Path) -> Option<bobai::combat_review::Review> {
+fn load_combat_review(root: &Path) -> Option<mechabob::combat_review::Review> {
     serde_json::from_slice(&fs::read(root.join("combat-review.json")).ok()?).ok()
 }
-fn load_report(root: &Path) -> Option<bobai::validation::Report> {
+fn load_report(root: &Path) -> Option<mechabob::validation::Report> {
     serde_json::from_slice(&fs::read(root.join("validation.json")).ok()?).ok()
 }
 pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
@@ -402,7 +408,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
     let db = History::open(root)?;
     let games = db.recent()?;
     let records = db.recordings()?;
-    let profile = bobai::endgame::Profile::learn(&records);
+    let profile = mechabob::endgame::Profile::learn(&records);
     let mut live_profile = profile.clone();
     let (tx, live) = mpsc::sync_channel(1);
     let worker = cat.clone();
@@ -457,7 +463,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
                                 && let Ok(records) =
                                     History::open(&cache).and_then(|db| db.recordings())
                             {
-                                live_profile = bobai::endgame::Profile::learn(&records);
+                                live_profile = mechabob::endgame::Profile::learn(&records);
                             }
                             synced = Some(key);
                         }
@@ -472,7 +478,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
                 } else {
                     tail.parser.displayed_state(&worker)
                 };
-                let mut v = bobai::view::live_view(
+                let mut v = mechabob::view::live_view(
                     &tail.parser,
                     &worker,
                     tail.idle,
@@ -503,7 +509,6 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
         tab: 0,
         progress: progress::Progress::new(root, &games),
         simulator: Default::default(),
-        landscape: Landscape::default(),
         scroll: 0.,
         positions: HashMap::new(),
         show_move: false,
@@ -548,10 +553,8 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_icon(
-                eframe::icon_data::from_png_bytes(include_bytes!("../assets/bobai.png"))
-                    .expect("BobAI icon"),
-            )
+            // Empty on purpose: dress_centre sets one drawn for each size.
+            .with_icon(egui::IconData::default())
             .with_inner_size(if preview && env::var_os("BOBAI_TEST_SMALL").is_some() {
                 [800., 560.]
             } else {
@@ -564,6 +567,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
         tray::CENTRE,
         options,
         Box::new(move |cc| {
+            tray::dress_centre();
             fonts(&cc.egui_ctx);
             init(&cc.egui_ctx, &app.cat);
             let mut style = (*cc.egui_ctx.style()).clone();
@@ -571,7 +575,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
             style.visuals.window_fill = INK;
             style.visuals.popup_shadow.color = Color::from_black_alpha(130);
             style.animation_time = 0.12;
-            style.visuals.extreme_bg_color = Color::from_rgb(14, 8, 23);
+            style.visuals.extreme_bg_color = Color::from_rgb(8, 12, 23);
             style.visuals.widgets.noninteractive.bg_stroke.color = EDGE_LINE;
             for w in [
                 &mut style.visuals.widgets.inactive,
@@ -583,15 +587,15 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
                 w.bg_stroke.color = EDGE_LINE;
             }
             // Keep empty checkboxes visible on panels.
-            style.visuals.widgets.inactive.bg_fill = Color::from_rgb(88, 66, 102);
-            style.visuals.widgets.hovered.weak_bg_fill = Color::from_rgb(78, 56, 88);
+            style.visuals.widgets.inactive.bg_fill = Color::from_rgb(64, 82, 112);
+            style.visuals.widgets.hovered.weak_bg_fill = Color::from_rgb(56, 73, 102);
             style.visuals.widgets.hovered.bg_stroke.color = MUTED;
-            style.visuals.widgets.active.weak_bg_fill = Color::from_rgb(92, 66, 98);
+            style.visuals.widgets.active.weak_bg_fill = Color::from_rgb(68, 87, 118);
             style.visuals.selection.stroke.color = HONEY;
 
             style.visuals.panel_fill = INK;
-            style.visuals.selection.bg_fill = Color::from_rgb(92, 62, 48);
-            style.visuals.widgets.noninteractive.fg_stroke.color = Color::from_rgb(232, 221, 228);
+            style.visuals.selection.bg_fill = Color::from_rgb(96, 66, 40);
+            style.visuals.widgets.noninteractive.fg_stroke.color = Color::from_rgb(224, 229, 238);
             style.visuals.widgets.inactive.fg_stroke.color = CREAM;
             style.visuals.widgets.inactive.weak_bg_fill = LIFT;
             style
@@ -611,7 +615,7 @@ pub fn open(cat: Catalog, root: &Path, logs: PathBuf) -> Result<()> {
     )
     .map_err(|e| anyhow::anyhow!(e.to_string()))
 }
-fn comparison(ui: &mut Panel, c: &bobai::decision::Comparison) {
+fn comparison(ui: &mut Panel, c: &mechabob::decision::Comparison) {
     if c.choices.is_empty() {
         return;
     }
@@ -638,11 +642,11 @@ impl Desk {
         ctx: &egui::Context,
         s: &State,
         ally: &[Card],
-        plan: &[bobai::planner::Action],
+        plan: &[mechabob::planner::Action],
     ) -> Option<Second> {
         let thinker = self.thinker.get_or_insert_with(|| {
             let ctx = ctx.clone();
-            bobai::second::Thinker::new(self.cat.clone(), move || ctx.request_repaint())
+            mechabob::second::Thinker::new(self.cat.clone(), move || ctx.request_repaint())
         });
         thinker.ask(s, ally, plan)
     }
@@ -673,7 +677,7 @@ impl Desk {
         self.progress.reload(&self.root, &self.games);
         self.sandbox = Default::default();
         self.show_move = false;
-        self.profile = bobai::endgame::Profile::learn(&self.records);
+        self.profile = mechabob::endgame::Profile::learn(&self.records);
         self.lab = Lab::default();
         self.drill.reload();
         self.step = 0;
@@ -690,7 +694,7 @@ impl Desk {
         self.task = Some((cmd, rx));
         thread::spawn(move || {
             let result = env::current_exe().and_then(|p| {
-                std::process::Command::new(p.with_file_name("bobai.exe"))
+                std::process::Command::new(p.with_file_name("mechabob.exe"))
                     .arg(cmd)
                     .creation_flags(0x08000000)
                     .output()
@@ -712,7 +716,7 @@ impl Desk {
         }
         ui.add_space(10.);
         if !self.records.is_empty() {
-            section(ui, "Who was right? You or BobAI", |ui| {
+            section(ui, "Who was right? You or MechaBob", |ui| {
                 self.who_was_right(ui)
             });
             section(ui, "Coaching, positioning and gold use", |ui| {
@@ -1185,7 +1189,7 @@ impl Desk {
                     let cards = |list: &[String]| {
                         list.iter()
                             .filter_map(|n| minion(&cat, n))
-                            .map(|d| bobai::board_code::fresh(d, false))
+                            .map(|d| mechabob::board_code::fresh(d, false))
                             .collect::<Vec<_>>()
                     };
                     let (keys, support) = (cards(&b.engines), cards(&b.support));
@@ -1195,10 +1199,10 @@ impl Desk {
                         98.,
                         |_| None,
                     );
-                    ui.small("Pin a build and BobAI marks its key cards in gold and its support cards in blue while you play.");
+                    ui.small("Pin a build and MechaBob marks its key cards in gold and its support cards in silver while you play.");
                     ui.add_space(8.);
                     for (label, color, list) in
-                        [("Key cards", HONEY, &b.engines), ("Support", BLUE, &b.support)]
+                        [("Key cards", HONEY, &b.engines), ("Support", SILVER, &b.support)]
                     {
                         if list.is_empty() {
                             continue;
@@ -1247,7 +1251,7 @@ impl Desk {
                 ui.spacing_mut().item_spacing.y = 3.;
                 styled(ui, name, 16.5, CREAM);
                 if !place.is_empty() {
-                    styled(ui, place, 14.5, AQUA);
+                    styled(ui, place, 14.5, SPARK);
                 }
                 styled(ui, &d.text, 14.5, MUTED);
             });
@@ -1371,7 +1375,10 @@ impl Desk {
             }
             ui.collapsing("Why waves were skipped", |ui| {
                 for (name, count) in &check.blockers {
-                    ui.label(format!("{count} × {}", bobai::combat::blocker_detail(name)));
+                    ui.label(format!(
+                        "{count} × {}",
+                        mechabob::combat::blocker_detail(name)
+                    ));
                 }
             });
         });
@@ -1604,7 +1611,7 @@ impl Desk {
             }
         });
         ui.label(
-            "Restart BobAI to use refreshed card definitions. Match data stays on this computer.",
+            "Restart MechaBob to use refreshed card definitions. Match data stays on this computer.",
         );
         let hide_solo = self.hide_solo();
         if hide_solo {
@@ -1638,9 +1645,10 @@ impl Desk {
                 self.status = e.to_string()
             }
         }
-        let startup = PathBuf::from(env::var_os("APPDATA").unwrap_or_default())
-            .join("Microsoft/Windows/Start Menu/Programs/Startup/BobAI Rust.cmd");
-        let script = r#"@start "" "%LOCALAPPDATA%\BobAI\Rust\bobai-overlay.exe" wait-game"#;
+        let (file, script) = mechabob::setup::LAUNCHER;
+        let startup = mechabob::setup::startup_folder()
+            .unwrap_or_default()
+            .join(file);
         let mut boot = fs::read_to_string(&startup).is_ok_and(|t| t == script);
         if ui
             .checkbox(&mut boot, "Start with Windows and wait for Hearthstone")
@@ -1672,7 +1680,7 @@ impl Desk {
                     ("mechanics", "New mechanics"),
                     ("staleGuides", "Guides with missing core cards"),
                 ] {
-                    let items = bobai::model::list(&v[key])
+                    let items = mechabob::model::list(&v[key])
                         .filter_map(Value::as_str)
                         .collect::<Vec<_>>();
                     rich(
@@ -1904,7 +1912,7 @@ impl eframe::App for Desk {
         self.shortcuts(ctx);
         let scenic = self.scenic();
         if scenic {
-            self.landscape.backdrop(ctx, self.scroll);
+            backdrop(ctx, self.scroll, self.page == LIVE, menu_width(narrow));
         }
         self.menu(ctx, narrow);
         egui::CentralPanel::default()

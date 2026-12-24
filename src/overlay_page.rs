@@ -8,7 +8,7 @@ const ROWS: [(usize, &str); 5] = [
     (1, "Board"),
     (3, "Offers"),
     (4, "Heroes"),
-    (bobai::view::WARP_ZONE, "Timewarp"),
+    (mechabob::view::WARP_ZONE, "Timewarp"),
 ];
 const SCREENS: [&str; 4] = ["Tavern", "Offers", "Hero pick", "Timewarp"];
 
@@ -56,7 +56,7 @@ impl Desk {
                     (
                         &mut s.ask,
                         "Point at a card to ask",
-                        "Rest the pointer on a card and BobAI says what it thinks of it",
+                        "Rest the pointer on a card and MechaBob says what it thinks of it",
                     ),
                     (
                         &mut s.last_call,
@@ -225,11 +225,11 @@ impl Desk {
     }
     /// When help appears. The one choice that changes how a game feels.
     fn assist(&mut self, ui: &mut Panel) {
-        use bobai::moment::Assist;
+        use mechabob::moment::Assist;
         let now = &mut self.settings.assist;
         box_ui(ui, |ui| {
             bar_wrapped(ui, |ui| {
-                heading(ui, "When BobAI speaks up");
+                heading(ui, "When MechaBob speaks up");
                 ui.add_space(6.);
                 key(ui, "Ctrl Shift A");
                 ui.small("changes it during a game");
@@ -277,13 +277,18 @@ impl Desk {
                     .size(14.5)
                     .color(MUTED),
             );
-            let width = ui.available_width().min(330. * w / h);
-            let (area, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), width * h / w), Sense::hover());
-            let r = Rect::from_center_size(area.center(), vec2(width, area.height()));
+            let width = (ui.available_width() - 20.).min(330. * w / h);
+            let screen = vec2(width, width * h / w);
+            // The frame lies around the picture of the screen, never on it.
+            let bar = 9.;
+            let (area, _) = ui.allocate_exact_size(
+                vec2(ui.available_width(), screen.y + 2. * bar + 6.),
+                Sense::hover(),
+            );
+            let r = Rect::from_center_size(area.center(), screen);
+            mat(ui.painter(), r.expand(bar));
             let scale = r.width() / w;
             let p = ui.painter().with_clip_rect(r);
-            mat(&p, r);
             // Cards from the last game stand in for the ones to come.
             let sample = |shop: bool| -> Vec<Card> {
                 let steps = self.records.first().map(|(_, t)| &t.steps);
@@ -408,7 +413,7 @@ impl Desk {
                     if live {
                         Stroke::new(2_f32, HONEY)
                     } else {
-                        Stroke::new(1_f32, Color::from_rgb(150, 104, 58))
+                        Stroke::new(1_f32, COPPER)
                     },
                     StrokeKind::Inside,
                 );
@@ -431,7 +436,7 @@ impl Desk {
                 if label == "Advisor" {
                     let at = rect.left_top() + vec2(20., 41.);
                     self.art.medal(ui, face(0), at, vec2(10., 12.2), false);
-                    line(38., 33., 0.45, AQUA);
+                    line(38., 33., 0.45, SPARK);
                     line(38., 42., 0.9, MUTED);
                     line(9., 62., 0.7, MUTED);
                     line(9., 71., 0.85, MUTED);

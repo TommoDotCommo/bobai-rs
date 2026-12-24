@@ -1,5 +1,5 @@
 //! One-of-a-kind cards of the normal Tavern on a small made-up card set.
-use bobai::{
+use mechabob::{
     game::{
         engine::*,
         play,

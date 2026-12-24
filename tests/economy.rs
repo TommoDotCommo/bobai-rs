@@ -1,4 +1,4 @@
-use bobai::{
+use mechabob::{
     coach::{Step, Tape},
     economy::Budget,
     model::{Card, State},

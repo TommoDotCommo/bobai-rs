@@ -2,7 +2,7 @@
 //! answers about a card. Every mark is its own small click-through window, so
 //! nothing covers the game and nothing has to be redrawn while it stands still.
 use super::*;
-use bobai::{
+use mechabob::{
     answer::Answer,
     cues::{Mark, Tone},
     ink::{self, Glyph, Ink},
@@ -182,9 +182,9 @@ impl Surface {
 /// The two short words of the overlay's own colours for a tone.
 fn hue(tone: Option<Tone>) -> u32 {
     match tone {
-        Some(Tone::Go) => MINT,
+        Some(Tone::Go) => SPARK,
         Some(Tone::Lose) => RED,
-        Some(Tone::Touch) => HUD_SKY,
+        Some(Tone::Touch) => HUD_SILVER,
         Some(Tone::Rare) => GOLD,
         None => LIGHT,
     }
@@ -336,7 +336,7 @@ impl Guides {
         let s = scene.settings;
         let found = match &scene.v.build_state {
             Some(state) if s.flash && s.assist != Assist::Late => {
-                bobai::cues::rare(state, scene.pin)
+                mechabob::cues::rare(state, scene.pin)
             }
             _ => vec![],
         };
@@ -347,7 +347,7 @@ impl Guides {
             self.chime.play();
         }
         let r = &scene.screen;
-        let key = |v: &bobai::cues::Rare| {
+        let key = |v: &mechabob::cues::Rare| {
             let place = (r.left, r.top, r.right, r.bottom, s.rows[SHOP]);
             format!("{v:?} {place:?}")
         };
@@ -401,7 +401,7 @@ impl Guides {
         };
         let pill = Surface::new(w, H);
         if done {
-            pill.glyph(Glyph::Check, 9, 9, 22, ink::GO);
+            pill.glyph(Glyph::Check, 9, 9, 22, ink::WON);
         } else {
             // A bright edge toward the clock, where the eye already is.
             pill.fill(w - 5, 0, 5, H, GOLD);

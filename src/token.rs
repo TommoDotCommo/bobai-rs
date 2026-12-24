@@ -12,10 +12,9 @@ pub(super) const WOOD: [Color; 3] = [
     Color::from_rgb(78, 45, 38),
     Color::from_rgb(47, 28, 33),
 ];
-const CLOTH: Color = Color::from_rgb(44, 29, 53);
-const SHADE: Color = Color::from_rgb(24, 15, 33);
-const GOLD: [Color; 2] = [Color::from_rgb(255, 228, 146), Color::from_rgb(150, 92, 24)];
-pub(super) const IRON: [Color; 2] = [Color::from_rgb(200, 192, 204), Color::from_rgb(74, 64, 84)];
+const SHADE: Color = Color::from_rgb(12, 14, 24);
+pub(super) const BRASS: [Color; 2] = [Color::from_rgb(255, 228, 146), Color::from_rgb(150, 92, 24)];
+pub(super) const IRON: [Color; 2] = [Color::from_rgb(190, 199, 214), Color::from_rgb(60, 70, 90)];
 const ARCANE: [Color; 2] = [Color::from_rgb(206, 178, 240), Color::from_rgb(82, 58, 122)];
 const SIDES: usize = 56;
 
@@ -88,7 +87,7 @@ pub(super) fn glow(p: &egui::Painter, c: Pos2, r: Vec2, color: Color) {
     p.add(Shape::mesh(m));
 }
 /// A metal band between two ovals, lit from above.
-fn band(p: &egui::Painter, c: Pos2, out: Vec2, wide: f32, [light, dark]: [Color; 2]) {
+pub(super) fn band(p: &egui::Painter, c: Pos2, out: Vec2, wide: f32, [light, dark]: [Color; 2]) {
     let inner = out - Vec2::splat(wide);
     let mut m = Mesh::default();
     for i in 0..=SIDES {
@@ -114,7 +113,7 @@ pub(super) fn carved(p: &egui::Painter, at: Pos2, text: &str, size: f32, color: 
     let g = p.layout_no_wrap(text.into(), bold(size), color);
     let at = at - g.size() / 2.;
     let d = (size * 0.075).clamp(0.8, 1.8);
-    let dark = Color::from_rgba_unmultiplied(20, 8, 18, 230);
+    let dark = Color::from_rgba_unmultiplied(9, 11, 20, 235);
     for (x, y) in [
         (-1., 0.),
         (1., 0.),
@@ -178,7 +177,7 @@ pub(super) fn tier(p: &egui::Painter, at: Pos2, r: f32, n: i32) {
     p.add(Shape::convex_polygon(
         shield(1.),
         Color::from_rgb(124, 46, 128),
-        Stroke::new(1.3_f32, GOLD[0]),
+        Stroke::new(1.3_f32, BRASS[0]),
     ));
     carved(p, at - vec2(0., r * 0.04), &n.to_string(), r * 1.4, CREAM);
 }
@@ -248,7 +247,7 @@ impl Art {
         ));
         p.add(EllipseShape::filled(c, r, SHADE));
         let found = self.oval(ui, id, c, r - Vec2::splat(wide * 0.6));
-        band(ui.painter(), c, r, wide, if golden { GOLD } else { IRON });
+        band(ui.painter(), c, r, wide, if golden { BRASS } else { IRON });
         found
     }
     /// One minion as it stands on the board.
@@ -258,7 +257,7 @@ impl Art {
         let ry = (high / 2.).min(area.width() * 0.545);
         let r = vec2(ry * 0.77, ry);
         let at = area.center() - vec2(0., if look.hot { 2. } else { 0. });
-        let metal = if c.golden { GOLD } else { IRON };
+        let metal = if c.golden { BRASS } else { IRON };
         let p = ui.painter();
         p.add(EllipseShape::filled(
             area.center() + vec2(0., r.y * 0.13),
@@ -448,7 +447,7 @@ impl Art {
     /// The picture of a spell or hero in a metal frame.
     pub(super) fn frame(&mut self, ui: &Panel, id: &str, r: Rect, hero: bool, look: Look) {
         let round = arch(r, hero);
-        let metal = if hero { GOLD } else { ARCANE };
+        let metal = if hero { BRASS } else { ARCANE };
         let p = ui.painter();
         p.rect_filled(
             r.translate(vec2(0., 5.)).expand(1.),
@@ -608,36 +607,26 @@ pub(super) fn coin(p: &egui::Painter, at: Pos2, r: f32, n: impl ToString) {
     );
     carved(p, at, &n.to_string(), r * 1.35, Color::WHITE);
 }
-/// The table cards stand on: cloth in a wooden rim, lit from above.
+/// The table cards stand on: dark boards in a riveted brass frame, lit from above.
 pub(super) fn mat(p: &egui::Painter, r: Rect) {
-    p.rect_filled(r.translate(vec2(0., 4.)), 13., Color::from_black_alpha(90));
-    p.rect_filled(r, 12., WOOD[2]);
-    // The rim catches light from above, and the light follows its corners.
-    let rim = 7.;
-    for (top, bottom, color) in [(0., 3., WOOD[0]), (2., 3., WOOD[1])] {
-        let wood = Rect::from_min_max(r.min + vec2(0., top), r.max - vec2(0., bottom));
-        p.rect_filled(wood, 12., color);
-    }
-    let field = r.shrink(rim);
-    p.rect_filled(field, 7., CLOTH);
-    let p = p.with_clip_rect(field.intersect(p.clip_rect()));
-    let shade = Rect::from_min_max(
-        pos2(field.left(), field.center().y),
-        field.max - vec2(0., 5.),
+    p.rect_filled(r.translate(vec2(0., 4.)), 5., Color::from_black_alpha(110));
+    let field = r.shrink(4.);
+    planks(p, field);
+    let inside = p.with_clip_rect(field.intersect(p.clip_rect()));
+    let shade = Rect::from_min_max(pos2(field.left(), field.center().y), field.max);
+    fade(
+        &inside,
+        shade,
+        Color::TRANSPARENT,
+        SHADE.gamma_multiply(0.7),
     );
-    fade(&p, shade, Color::TRANSPARENT, SHADE.gamma_multiply(0.75));
     glow(
-        &p,
+        &inside,
         pos2(field.center().x, field.top() + field.height() * 0.2),
         vec2(field.width() * 0.62, field.height() * 0.95),
-        Color::from_rgba_unmultiplied(196, 112, 92, 58),
+        Color::from_rgba_unmultiplied(232, 138, 70, 46),
     );
-    p.rect_stroke(
-        field,
-        7.,
-        Stroke::new(1.4_f32, Color::from_rgb(150, 104, 58)),
-        StrokeKind::Inside,
-    );
+    frame(p, r, (r.width().min(r.height()) * 0.17).clamp(24., 42.));
 }
 /// What a round button on the table does.
 #[derive(Clone, Copy, PartialEq)]
@@ -671,7 +660,7 @@ pub(super) fn knob(
     p.circle_filled(at + vec2(0., 3.), r + 1.5, Color::from_black_alpha(130));
     if hinted {
         for (more, alpha) in [(8., 0.18), (5., 0.36)] {
-            p.circle_filled(at, r + more, AQUA.gamma_multiply(alpha));
+            p.circle_filled(at, r + more, SPARK.gamma_multiply(alpha));
         }
     }
     p.circle_filled(at, r, base);
@@ -682,13 +671,13 @@ pub(super) fn knob(
         Color::from_rgba_unmultiplied(255, 255, 255, if on { 46 } else { 14 }),
     );
     let metal = if on {
-        GOLD
+        BRASS
     } else {
-        [Color::from_rgb(122, 108, 122), Color::from_rgb(58, 46, 64)]
+        [Color::from_rgb(108, 116, 132), Color::from_rgb(46, 54, 70)]
     };
     band(p, at, round, (r * 0.15).clamp(2.6, 5.), metal);
     if hinted {
-        p.circle_stroke(at, r + 2.4, Stroke::new(3.0_f32, AQUA));
+        p.circle_stroke(at, r + 2.4, Stroke::new(3.0_f32, SPARK));
     }
     let ink = if on { CREAM } else { MUTED.gamma_multiply(0.7) };
     let line = Stroke::new((r * 0.11).clamp(1.8, 3.4), ink);
@@ -757,7 +746,7 @@ pub(super) fn rope(p: &egui::Painter, r: Rect, left: f32, time: f64) {
     let thick = 7.;
     let end = r.left() + r.width() * left.clamp(0., 1.);
     let ash = Rect::from_min_max(pos2(end, y - 1.5), pos2(r.right(), y + 1.5));
-    p.rect_filled(ash, 1.5, Color::from_rgb(58, 42, 52));
+    p.rect_filled(ash, 1.5, Color::from_rgb(52, 48, 56));
     let line = Rect::from_min_max(pos2(r.left(), y - thick / 2.), pos2(end, y + thick / 2.));
     p.rect_filled(line, 3., Color::from_rgb(94, 58, 34));
     p.rect_filled(
@@ -788,11 +777,19 @@ pub(super) fn rope(p: &egui::Painter, r: Rect, left: f32, time: f64) {
         glow(p, at, Vec2::splat(size * beat), color);
     }
 }
-/// The edge of the bar: one plank across the page with a lit top.
+/// The edge of the bar: one plank across the page under a riveted brass rail.
 pub(super) fn counter(p: &egui::Painter, r: Rect) {
     fade(p, r, WOOD[1], WOOD[2]);
-    let lip = Rect::from_min_size(r.min, vec2(r.width(), 5.));
-    fade(p, lip, Color::from_rgb(196, 128, 74), WOOD[0]);
+    let rail = Rect::from_min_size(r.min, vec2(r.width(), 7.));
+    let (upper, lower) = rail.split_top_bottom_at_fraction(0.4);
+    let bright = Color::from_rgb(255, 222, 134);
+    fade(p, upper, Color::from_rgb(214, 146, 58), bright);
+    fade(p, lower, bright, Color::from_rgb(138, 82, 30));
+    let mut x = r.left() + 60.;
+    while x < r.right() {
+        rivet(p, pos2(x, r.top() + 14.5), 2.6);
+        x += 120.;
+    }
     fade(
         p,
         Rect::from_min_size(r.left_bottom(), vec2(r.width(), 14.)),

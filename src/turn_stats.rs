@@ -44,7 +44,7 @@ impl Sample {
         let n = self.played.min(self.other) as f64;
         (gap * 2. * n / (n + 300.)).clamp(-0.75, 0.75)
     }
-    /// BobAI grade based on the sample-adjusted placement gap, before board context.
+    /// MechaBob grade based on the sample-adjusted placement gap, before board context.
     pub fn grade(self) -> Option<char> {
         self.comparison?;
         let adjusted = self.weight() / 2.;

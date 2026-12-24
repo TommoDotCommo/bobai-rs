@@ -3,7 +3,8 @@
 //! Cards move the way they do in Hearthstone: drag to buy, play, sell, pass and
 //! reorder. The game itself runs on its own thread, so nothing here ever waits.
 use super::*;
-use bobai::{
+use egui::{Align2, FontId, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, pos2};
+use mechabob::{
     game::{
         engine::Act,
         practice::{Order, Practice, Scene, Skill, follow, offers},
@@ -12,7 +13,6 @@ use bobai::{
     insights::Fight,
     planner::{self, Action, Partner},
 };
-use egui::{Align2, FontId, Id, Key, Pos2, Rect, Sense, Stroke, StrokeKind, pos2};
 use replay::{face, tile_size};
 
 #[derive(Clone)]
@@ -86,7 +86,7 @@ fn seed() -> u64 {
         .map_or(7, |d| d.as_nanos() as u64)
 }
 fn advise(s: &Scene, cat: &Catalog) -> Vec<Action> {
-    let seen = bobai::log::Seen {
+    let seen = mechabob::log::Seen {
         turn: s.state.turn,
         board: s.partner.clone(),
         ..Default::default()
@@ -466,7 +466,7 @@ impl Desk {
         let heroes = self.table.heroes.clone();
         if heroes.is_empty() {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(18.).color(AQUA));
+                working(ui, 20.);
                 ui.label("Setting the table…");
             });
             return;
@@ -534,7 +534,7 @@ impl Desk {
             let mut job = egui::text::LayoutJob::simple(
                 h.text.clone(),
                 FontId::proportional(14.),
-                Color::from_rgb(220, 204, 214),
+                Color::from_rgb(208, 216, 230),
                 each - 26.,
             );
             job.halign = egui::Align::Center;
@@ -698,7 +698,7 @@ impl Desk {
                     .clicked();
                 peek = ui
                     .add(
-                        egui::Button::new("Ask BobAI")
+                        egui::Button::new("Ask MechaBob")
                             .selected(self.table.hints)
                             .corner_radius(7),
                     )
@@ -763,8 +763,8 @@ impl Desk {
         // Zones light up when a card may be dropped there.
         for (r, on, color) in [
             (tavern, from(Zone::Board), ROSE),
-            (board, from(Zone::Hand) && aims.is_none(), AQUA),
-            (hand, from(Zone::Tavern), AQUA),
+            (board, from(Zone::Hand) && aims.is_none(), HONEY),
+            (hand, from(Zone::Tavern), HONEY),
         ] {
             if !on {
                 continue;
@@ -861,7 +861,7 @@ impl Desk {
                 let (ring, label) = match aimed {
                     Some(true) => (Some(if at.contains(pointer) { CREAM } else { HONEY }), None),
                     None if source && aims.is_some() => (Some(CREAM), None),
-                    _ if hinted => (Some(AQUA), (w > 80.).then_some("BobAI")),
+                    _ if hinted => (Some(SPARK), (w > 80.).then_some("MechaBob")),
                     _ => (None, None),
                 };
                 let visit = s.alternate && zone == Zone::Tavern;
@@ -1234,24 +1234,18 @@ impl Desk {
         let res = ui.interact(r, Id::new("table end"), Sense::click());
         let p = ui.painter();
         let fighting = self.table.fighting;
-        let fill = match (busy, res.hovered()) {
-            (true, _) => LIFT,
-            (_, true) => Color::from_rgb(255, 212, 130),
-            _ => HONEY,
-        };
-        p.rect_filled(r.translate(vec2(0., 4.)), 12., Color::from_black_alpha(130));
-        p.rect_filled(r, 12., fill);
-        p.rect_stroke(
-            r,
-            12.,
-            Stroke::new(1.5_f32, Color::from_rgb(255, 232, 170)),
-            StrokeKind::Inside,
-        );
+        if busy {
+            p.rect_filled(r, 7., LIFT);
+            p.rect_stroke(r, 7., Stroke::new(1.3_f32, EDGE_LINE), StrokeKind::Inside);
+        } else {
+            let hot = ui.ctx().animate_bool(res.id, res.hovered());
+            plate(p, r, hot, res.is_pointer_button_down_on());
+        }
         if hinted("END_TURN") {
             p.rect_stroke(
                 r.expand(2.),
-                13.,
-                Stroke::new(3.0_f32, AQUA),
+                8.,
+                Stroke::new(3.0_f32, SPARK),
                 StrokeKind::Outside,
             );
         }
@@ -1324,8 +1318,8 @@ impl Desk {
         let passing = self.table.drag.is_some_and(|d| d.1 == Zone::Hand);
         let p = ui.painter();
         if passing {
-            p.rect_filled(r, 9., AQUA.gamma_multiply(0.12));
-            p.rect_stroke(r, 9., Stroke::new(1.6_f32, AQUA), StrokeKind::Inside);
+            p.rect_filled(r, 9., HONEY.gamma_multiply(0.12));
+            p.rect_stroke(r, 9., Stroke::new(1.6_f32, HONEY), StrokeKind::Inside);
         }
         p.text(
             pos2(r.center().x, r.top() + 16.),
@@ -1338,7 +1332,7 @@ impl Desk {
                 "Pass for 1g"
             },
             display(15.5),
-            if passing { AQUA } else { CREAM },
+            if passing { HONEY } else { CREAM },
         );
         let cell = ((r.width() - 4.) / 4.).min((r.height() - 34.) / 2.4);
         for (i, c) in scene.partner.iter().enumerate() {
@@ -1360,7 +1354,7 @@ impl Desk {
             });
         }
     }
-    /// One line under the table: what BobAI thinks, or how this works.
+    /// One line under the table: what MechaBob thinks, or how this works.
     fn table_words(
         &mut self,
         ui: &mut Panel,
@@ -1375,7 +1369,7 @@ impl Desk {
                 ui,
                 "Choose a target. Esc or right-click cancels.",
                 16.,
-                AQUA,
+                HONEY,
             );
         } else if !scene.state.choices.is_empty() && hint.is_none() {
             let text = if scene.state.alternate {
@@ -1383,16 +1377,20 @@ impl Desk {
             } else {
                 "Pick one of the cards above."
             };
-            styled(ui, text, 16., AQUA);
+            styled(ui, text, 16., HONEY);
         } else if self.table.hints {
             match hint {
                 None => {
-                    ui.label(Text::new("Thinking…").color(MUTED));
+                    ui.horizontal(|ui| {
+                        head(ui, Mood::Think, 20.);
+                        ui.label(Text::new("Thinking…").color(MUTED));
+                    });
                 }
                 Some(plan) => {
                     if let Some(a) = plan.first() {
                         let todo = follow(a, scene);
                         ui.horizontal(|ui| {
+                            head(ui, Mood::Ready, 20.);
                             if todo.is_some()
                                 && ui
                                     .add_enabled(!self.table.moving(), primary("Do it"))
@@ -1406,7 +1404,7 @@ impl Desk {
                                     other => *act = other,
                                 }
                             }
-                            styled(ui, &a.text, 18., AQUA);
+                            styled(ui, &a.text, 18., SPARK);
                         });
                         rich(ui, &a.detail);
                     }
@@ -1502,6 +1500,7 @@ impl Desk {
                 ui.set_width(820_f32.min(screen.width() - 60.));
                 let (word, color) = outcome(f.won);
                 ui.horizontal(|ui| {
+                    head(ui, f.won.map_or(Mood::Ready, Mood::about), 25.);
                     ui.label(
                         Text::new(format!("You {} turn {}", word.to_lowercase(), f.turn))
                             .font(display(30.))
@@ -1579,6 +1578,9 @@ impl Desk {
         ui.scope(|ui| {
             ui.add_space(8.);
             ui.vertical_centered(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(200., 128.), Sense::hover());
+                let mood = Mood::finish(place as i32, true);
+                bob(ui.painter(), mood, r.center_bottom(), 128.);
                 ui.label(
                     Text::new(format!("You finished {}", ordinal(place as i32)))
                         .font(display(38.))

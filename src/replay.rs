@@ -1,7 +1,7 @@
 //! The table as you saw it, shared by the replay and the live game.
 use super::*;
-use bobai::insights;
 use egui::{Align2, FontId, Key, Rect, Sense, Stroke, pos2};
+use mechabob::insights;
 
 /// Who chose a card.
 #[derive(Clone, Copy, PartialEq)]
@@ -22,8 +22,8 @@ impl Mark {
     fn look(self) -> (&'static str, Color) {
         match self {
             Self::You => ("You", CREAM),
-            Self::Bob => ("BobAI", AQUA),
-            Self::Both => ("Both", AQUA),
+            Self::Bob => ("MechaBob", SPARK),
+            Self::Both => ("Both", SPARK),
         }
     }
 }
@@ -197,7 +197,7 @@ fn result_color(result: &str) -> Color {
         _ => MUTED,
     }
 }
-/// Every decision on one line. Ticks show where you and BobAI disagreed.
+/// Every decision on one line. Ticks show where you and MechaBob disagreed.
 fn scrubber(
     ui: &mut Panel,
     tape: &Tape,
@@ -278,7 +278,7 @@ fn scrubber(
                 (
                     "Next mistake",
                     mistakes,
-                    "Turns you lost after refreshing or upgrading past a buy BobAI wanted.\nRed ticks below the line · M",
+                    "Turns you lost after refreshing or upgrading past a buy MechaBob wanted.\nRed ticks below the line · M",
                 ),
                 (
                     "Next disagreement",
@@ -299,9 +299,9 @@ fn scrubber(
         });
     });
 }
-/// What you did beside what BobAI wanted.
+/// What you did beside what MechaBob wanted.
 /// Returns true when the player wants to remember this decision.
-fn verdict(ui: &mut Panel, step: &bobai::coach::Step, result: Option<&String>) -> bool {
+fn verdict(ui: &mut Panel, step: &mechabob::coach::Step, result: Option<&String>) -> bool {
     let s = &step.state;
     ui.add_space(4.);
     let remember = bar(ui, |ui| {
@@ -331,18 +331,28 @@ fn verdict(ui: &mut Panel, step: &bobai::coach::Step, result: Option<&String>) -
     ui.add_space(4.);
     let agreed = step.agrees() == Some(true) && !step.suggested.is_empty();
     if agreed {
-        tag(ui, "You and BobAI");
-        styled(ui, step.spoken(), 22., AQUA);
+        ui.horizontal(|ui| {
+            head(ui, Mood::Glad, 21.);
+            ui.vertical(|ui| {
+                tag(ui, "You and MechaBob");
+                styled(ui, step.spoken(), 22., SPARK);
+            });
+        });
     } else {
         ui.columns(2, |cols| {
             tag(&mut cols[0], "You");
             styled(&mut cols[0], step.spoken(), 22., CREAM);
-            tag(&mut cols[1], "BobAI");
-            if step.suggested.is_empty() {
-                cols[1].label("No advice was recorded");
-            } else {
-                styled(&mut cols[1], &step.suggested, 22., AQUA);
-            }
+            cols[1].horizontal(|ui| {
+                head(ui, Mood::Ready, 21.);
+                ui.vertical(|ui| {
+                    tag(ui, "MechaBob");
+                    if step.suggested.is_empty() {
+                        ui.label("No advice was recorded");
+                    } else {
+                        styled(ui, &step.suggested, 22., SPARK);
+                    }
+                });
+            });
         });
     }
     if !step.detail.is_empty() {
@@ -354,10 +364,24 @@ fn verdict(ui: &mut Panel, step: &bobai::coach::Step, result: Option<&String>) -
 /// A page with nothing to show yet, and the way forward.
 pub(super) fn empty(ui: &mut Panel, title: &str, text: &str, button: &str) -> bool {
     let mut clicked = false;
-    ui.add_space(70.);
+    ui.add_space(36.);
     ui.scope(|ui| {
-        ui.add_space(10.);
         ui.vertical_centered(|ui| {
+            // He waits behind his bar until there is something to look at.
+            let (r, _) = ui.allocate_exact_size(vec2(300., 196.), Sense::hover());
+            let foot = egui::pos2(r.center().x, r.bottom() - 22.);
+            glow(
+                ui.painter(),
+                foot - vec2(0., 84.),
+                vec2(210., 130.),
+                Color::from_rgba_unmultiplied(232, 150, 76, 70),
+            );
+            bob(ui.painter(), Mood::Ready, foot, 172.);
+            counter(
+                ui.painter(),
+                Rect::from_min_size(egui::pos2(r.left(), foot.y), vec2(r.width(), 20.)),
+            );
+            ui.add_space(14.);
             ui.label(Text::new(title).font(display(30.)).color(CREAM));
             ui.set_max_width(ui.available_width().min(560.));
             ui.label(Text::new(text).color(MUTED));
@@ -403,7 +427,7 @@ impl Desk {
             if empty(
                 ui,
                 "No matches yet",
-                "Play a game with BobAI running, or import the Hearthstone logs already on this computer.",
+                "Play a game with MechaBob running, or import the Hearthstone logs already on this computer.",
                 "Import logs",
             ) {
                 self.job("import");
@@ -467,9 +491,9 @@ impl Desk {
             steps.iter().position(|step| {
                 tape.teams.get(&step.state.turn).is_some_and(|b| {
                     b[0].board.len() >= 3
-                        && !bobai::combat::position_sensitive(&b[0].board, &self.cat)
+                        && !mechabob::combat::position_sensitive(&b[0].board, &self.cat)
                         && b.iter()
-                            .all(|v| bobai::combat::wave_blockers(v).next().is_none())
+                            .all(|v| mechabob::combat::wave_blockers(v).next().is_none())
                 })
             })
         } else if env::var_os("BOBAI_TEST_BOARD").is_some() {
@@ -492,15 +516,15 @@ impl Desk {
     /// The second opinion on a recorded decision. Opening it asks for it.
     fn ahead(&mut self, ui: &mut Panel, name: &str) {
         let (game, n) = (self.game, self.step);
-        if !bobai::second::fits(&self.records[game].1.steps[n].state) {
+        if !mechabob::second::fits(&self.records[game].1.steps[n].state) {
             return;
         }
         let id = ui.id().with(("ahead", name, self.step));
         section(ui, "Look two turns ahead", |ui| {
-            ui.small("Plays each move forward in the practice engine with random shops. It wins more in simulated games, but players make its moves less often than BobAI's.");
+            ui.small("Plays each move forward in the practice engine with random shops. It wins more in simulated games, but players make its moves less often than MechaBob's.");
             let step = &self.records[game].1.steps[n];
             let plan = ui
-                .data_mut(|d| d.get_temp::<Vec<bobai::planner::Action>>(id))
+                .data_mut(|d| d.get_temp::<Vec<mechabob::planner::Action>>(id))
                 .unwrap_or_else(|| {
                     let plan = step.reconsider(&self.cat);
                     ui.data_mut(|d| d.insert_temp(id, plan.clone()));
@@ -517,7 +541,7 @@ impl Desk {
         let step = &tape.steps[self.step];
         let s = &step.state;
         if step.action == "ROLL" {
-            let budget = bobai::economy::Budget::new(s);
+            let budget = mechabob::economy::Budget::new(s);
             let hint = budget.hint();
             if !step.detail.contains(&hint) {
                 styled(
@@ -535,14 +559,14 @@ impl Desk {
                 ui.small("Uses the saved state and partner board. Opponent scouting and personal adjustments from that game are unavailable.");
                 let id = ui.id().with((name, self.step));
                 let line = ui
-                    .data_mut(|d| d.get_temp::<Vec<bobai::planner::Action>>(id))
+                    .data_mut(|d| d.get_temp::<Vec<mechabob::planner::Action>>(id))
                     .unwrap_or_else(|| {
                         let plan = step.reconsider(&self.cat);
                         ui.data_mut(|d| d.insert_temp(id, plan.clone()));
                         plan
                     });
                 if let Some(a) = line.first() {
-                    styled(ui, &a.text, 18., AQUA);
+                    styled(ui, &a.text, 18., SPARK);
                     rich(ui, &a.detail);
                     comparison(ui, &a.comparison);
                 }
@@ -553,8 +577,8 @@ impl Desk {
         let step = &tape.steps[self.step];
         let s = &step.state;
         if !s.choices.is_empty() {
-            section(ui, "How BobAI ranks these offers", |ui| {
-                for (i, offer) in bobai::planner::ranked_offers(s, &self.cat)
+            section(ui, "How MechaBob ranks these offers", |ui| {
+                for (i, offer) in mechabob::planner::ranked_offers(s, &self.cat)
                     .iter()
                     .enumerate()
                 {
@@ -571,19 +595,19 @@ impl Desk {
             });
         }
         if s.phase == "recruit" && !s.alternate && s.choices.is_empty() {
-            let seen = step.ally_turn.map(|turn| bobai::log::Seen {
+            let seen = step.ally_turn.map(|turn| mechabob::log::Seen {
                 turn,
                 board: step.ally.clone(),
                 ..Default::default()
             });
-            let partner = bobai::planner::Partner::new(s, &self.cat, seen.as_ref(), None);
-            let own = bobai::planner::fit(&s.board, &self.cat).map(|x| x.0);
+            let partner = mechabob::planner::Partner::new(s, &self.cat, seen.as_ref(), None);
+            let own = mechabob::planner::fit(&s.board, &self.cat).map(|x| x.0);
             outlook_ui(
                 ui,
                 s.shop.iter().filter(|c| c.minion()).map(|c| {
                     (
                         c.name.clone(),
-                        bobai::view::outlook(c, &self.cat, own, partner.build),
+                        mechabob::view::outlook(c, &self.cat, own, partner.build),
                     )
                 }),
             );
@@ -594,7 +618,7 @@ impl Desk {
             });
         }
         companions_ui(ui, &self.cat, s);
-        if let Some(pace) = bobai::coach::pace(s, &self.records[self.game + 1..]) {
+        if let Some(pace) = mechabob::coach::pace(s, &self.records[self.game + 1..]) {
             rich(ui, pace).on_hover_text("Compared with the last logged recruit decision in each prior game. Raw stats exclude effects and partner boards.");
         }
         if !step.time.is_empty() {
@@ -695,7 +719,11 @@ impl Desk {
                 if secrets.insert((&b.hero, key)) {
                     styled(
                         ui,
-                        format!("{} · Secret · {}", b.hero, bobai::combat::secret_name(key)),
+                        format!(
+                            "{} · Secret · {}",
+                            b.hero,
+                            mechabob::combat::secret_name(key)
+                        ),
                         16.,
                         CREAM,
                     );
@@ -758,7 +786,7 @@ impl Desk {
             .iter()
             .filter(|w| w.left.turn == s.turn)
             .flat_map(|w| [&w.left, &w.right])
-            .flat_map(bobai::combat::wave_blockers)
+            .flat_map(mechabob::combat::wave_blockers)
             .collect::<std::collections::BTreeSet<_>>();
         if !blockers.is_empty() {
             styled(
@@ -767,7 +795,7 @@ impl Desk {
                     "Missing combat details · {}",
                     blockers
                         .into_iter()
-                        .map(bobai::combat::blocker_detail)
+                        .map(mechabob::combat::blocker_detail)
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
@@ -938,6 +966,7 @@ impl Desk {
             let page = scene(
                 ui,
                 self.scroll,
+                Mood::Asleep,
                 "Waiting for a game",
                 "Your next move, odds and board appear here when a Solo or Duos match starts.",
                 &["Practice table", "Ten quick drills"],
@@ -972,13 +1001,20 @@ impl Desk {
                 odds_bar(ui, fight.odds);
             }
             ui.add_space(6.);
-            ui.label(
-                Text::new(if v.in_combat { "Combat" } else { "Your move" })
-                    .size(14.)
-                    .color(MUTED),
-            );
-            styled(ui, &v.advice.name, 26., AQUA);
-            styled(ui, &v.advice.detail, 15.5, MUTED);
+            ui.horizontal(|ui| {
+                let mood = if v.in_combat {
+                    Mood::odds(v.odds)
+                } else {
+                    Mood::Ready
+                };
+                head(ui, mood, 33.);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.;
+                    tag(ui, if v.in_combat { "Combat" } else { "Your move" });
+                    styled(ui, &v.advice.name, 26., SPARK);
+                    styled(ui, &v.advice.detail, 15.5, MUTED);
+                });
+            });
             for (i, a) in v.plan.iter().enumerate().take(3).skip(1) {
                 rich(ui, format!("{}   {}", i + 1, a.text));
             }
@@ -1021,7 +1057,7 @@ impl Desk {
             for (label, detail) in &v.notes {
                 rich(ui, format!("{label} · {detail}"));
             }
-            if let Some(pace) = bobai::coach::pace(s, &self.records) {
+            if let Some(pace) = mechabob::coach::pace(s, &self.records) {
                 rich(ui, pace).on_hover_text("Compared with the last logged recruit decision in each prior game. Raw stats exclude effects and partner boards.");
             }
             if let Some(p) = self.profile.models[usize::from(s.mode != "duos")].estimate(s) {

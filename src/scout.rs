@@ -24,7 +24,7 @@ impl Ui {
         let max_h = (bounds.bottom - bounds.top).max(1);
         let canvas = Surface::new(w, max_h);
         let old = age > 2;
-        let accent = if old { GOLD } else { MINT };
+        let accent = if old { GOLD } else { HUD_SILVER };
         let time = match age {
             0 => "This turn".into(),
             1 => "1 turn ago".into(),

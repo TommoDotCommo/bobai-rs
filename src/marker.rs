@@ -65,7 +65,7 @@ impl Surface {
         let palette = if key {
             [0xb5f6ff, 0x5dd7ff, 0x3096f4, 0x61c7ff]
         } else {
-            [0xffeecc, 0xffbe77, 0xf48653, 0xffcf96]
+            [0xffffff, 0xf0e2d6, 0xb8a290, 0xfaf0e8]
         };
         let old_pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
         for (i, &(a, b)) in points.iter().enumerate() {
@@ -123,7 +123,7 @@ impl Surface {
         let (name, tone) = if key {
             ("Key", GOLD)
         } else {
-            ("Support", HUD_SKY)
+            ("Support", HUD_SILVER)
         };
         let action = match label {
             "BUY" => "Buy",
@@ -205,19 +205,19 @@ impl Surface {
                 line_heights.iter().sum::<i32>() + 7
             };
 
-        self.round(0, 0, w - 1, h - 1, 9, 0x16080d);
+        self.round(0, 0, w - 1, h - 1, 9, 0x160c08);
         let (edge, shade) = match role {
             Some(BuildRole::Key) => (0x3f76a4, 0x283044),
-            Some(BuildRole::Support) => (0x986442, 0x4a2c22),
-            None if color == MINT => (0x7a7a34, 0x3b3a20),
-            _ => (0x58384c, 0x3c2131),
+            Some(BuildRole::Support) => (0xa08c7c, 0x4a382e),
+            None if color == SPARK => (0x8c5c22, 0x4c2e12),
+            _ => (EDGE, 0x3c281e),
         };
         self.round(1, 1, w - 3, h - 3, 8, edge);
         let d = |v: i32| ((v * SCALE) as f64 * unit()).round() as i32;
         let region = CreateRoundRectRgn(d(2), d(2), d(w - 2) + 1, d(h - 2) + 1, d(14), d(14));
         SelectClipRgn(self.dc, region);
         DeleteObject(region);
-        self.wash(0, h, 0x2f1722, shade);
+        self.wash(0, h, 0x36221a, shade);
         SelectClipRgn(self.dc, null_mut());
         if role.is_some() && action_w > 0 && inline > 0 && !split {
             self.fill(x + slot_w + action_w + grade_w - 1, 8, 1, 14, 0x57473f);
@@ -235,7 +235,7 @@ impl Surface {
                 if font == 16 { 4 } else { 5 },
                 action_w,
                 font,
-                if color == MINT { 0xd7ff9d } else { color },
+                if color == SPARK { 0xffe4b0 } else { color },
                 action,
             );
             if !split {
@@ -246,7 +246,7 @@ impl Surface {
             let tint = match g {
                 'S' => GOLD,
                 'A' => MINT,
-                'B' => HUD_SKY,
+                'B' => HUD_SILVER,
                 'C' => DIM,
                 _ => RED,
             };

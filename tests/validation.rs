@@ -1,4 +1,4 @@
-use bobai::{
+use mechabob::{
     combat,
     model::*,
     planner::{self, Action},

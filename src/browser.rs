@@ -2,7 +2,7 @@
 //! click-through as soon as a page is chosen.
 use super::pieces::*;
 use super::*;
-use bobai::ink::Glyph;
+use mechabob::ink::Glyph;
 
 #[derive(Default)]
 pub(super) struct Browser {
@@ -104,8 +104,8 @@ impl Browser {
             }
             self.footer = y;
             if self.capacity < pages.len() {
-                s.center(0, y + 6, 176, 16, MINT, "‹ Previous");
-                s.center(176, y + 6, 176, 16, MINT, "Next ›");
+                s.center(0, y + 6, 176, 16, GOLD, "‹ Previous");
+                s.center(176, y + 6, 176, 16, GOLD, "Next ›");
                 y += 36;
             }
             return y;
@@ -146,7 +146,7 @@ impl Browser {
             let active = idx == index;
             let pinned = tab == 3 && self.pin.as_ref() == Some(&p.title);
             if active {
-                s.round(x, top + 2, 168, 52, 9, TEAL);
+                s.round(x, top + 2, 168, 52, 9, RAISED);
             }
             let title = &calm(if tab == 2 {
                 p.title.split(" · ").nth(1).unwrap_or(&p.title)
@@ -190,7 +190,7 @@ impl Browser {
                 x + 10
             };
             let width = x + 166 - left;
-            let tone = if active { MINT } else { LIGHT };
+            let tone = if active { GOLD } else { LIGHT };
             let h = s.text(500, 0, width, 15, LIGHT, true, title);
             if !pinned && !available_key && h > 26 && h <= 52 {
                 s.text(left, top + (56 - h) / 2, width, 15, tone, true, title);
@@ -206,7 +206,7 @@ impl Browser {
             return self.footer;
         }
 
-        s.center(4, self.footer + 8, 116, 16, MINT, "‹   Previous");
+        s.center(4, self.footer + 8, 116, 16, GOLD, "‹   Previous");
         s.center(
             118,
             self.footer + 8,
@@ -215,7 +215,7 @@ impl Browser {
             LIGHT,
             &format!("{} / {count}", self.offset / self.capacity + 1),
         );
-        s.center(232, self.footer + 8, 116, 16, MINT, "Next   ›");
+        s.center(232, self.footer + 8, 116, 16, GOLD, "Next   ›");
         self.footer + 40
     }
 }
@@ -268,7 +268,7 @@ impl Surface {
         self.text(42 + lead, top, 322 - lead, 15, LIGHT, false, detail);
         y + h + 3
     }
-    /// The build to work toward: portraits in gold carry it, blue ones help.
+    /// The build to work toward: portraits in gold carry it, silver ones help.
     pub(super) unsafe fn guide(
         &self,
         page: &Page,
@@ -303,7 +303,7 @@ impl Surface {
         };
         self.lamp(44);
         let mut side = self.width_of(label, 13);
-        let tone = if flexible { DIM } else { MINT };
+        let tone = if flexible { DIM } else { SPARK };
         let right = |y, color, t: &str| {
             self.draw_text(222, y, 140, 13, color, true, t, DT_RIGHT | DT_SINGLELINE);
         };
@@ -329,7 +329,7 @@ impl Surface {
         if y + hint + rows * 50 + 9 <= available {
             y += self.text(16, y, 346, 15, DIM, false, tactic) + 6;
         }
-        let role = |key: bool| if key { Metal::Gold } else { Metal::Sky };
+        let role = |key: bool| if key { Metal::Gold } else { Metal::Silver };
         if n > 0 && available - y < rows * 42 {
             // Short windows still retain a hover target for every card.
             let w = 366 / n;
@@ -337,9 +337,9 @@ impl Surface {
             for (i, (row, (_, key, _, live))) in targets.iter().enumerate() {
                 let x = 6 + i as i32 * w;
                 if *live {
-                    self.round(x, y, w - 3, h, 6, TEAL);
+                    self.round(x, y, w - 3, h, 6, DEEP);
                 }
-                let color = if *key { GOLD } else { HUD_SKY };
+                let color = if *key { GOLD } else { HUD_SILVER };
                 let r = ((w - 9) as f32 / 2.).min((h - 6) as f32 / 2.44);
                 let at = (x as f32 + (w - 3) as f32 / 2., y as f32 + h as f32 / 2.);
                 if !show_art || h < 34 || images.face(&row.art).is_none() {
@@ -368,7 +368,7 @@ impl Surface {
             let unavailable = loc.starts_with("Out");
             // Within reach right now.
             if *live {
-                self.round(x, top, 179, h, 9, TEAL);
+                self.round(x, top, 179, h, 9, DEEP);
             }
             let r = (h as f32 / 2. - 2.) / 1.22;
             let left = if show_art && !row.art.is_empty() {
@@ -382,7 +382,7 @@ impl Surface {
             let color = if unavailable {
                 DIM
             } else if *live {
-                MINT
+                SPARK
             } else {
                 LIGHT
             };
@@ -419,7 +419,7 @@ impl Surface {
             let tone = if loc.ends_with("Triple") {
                 GOLD
             } else if *live || board {
-                MINT
+                SPARK
             } else {
                 DIM
             };
@@ -439,16 +439,16 @@ impl Surface {
         if n % 2 == 1 {
             let mid = y - 2 - stride / 2;
             if let Some((headline, budget)) = summary {
-                self.center(191, mid - 19, 179, 14, MINT, headline);
+                self.center(191, mid - 19, 179, 14, SPARK, headline);
                 self.center(191, mid, 179, 13, DIM, budget);
             } else {
                 self.center(191, mid - 18, 179, 13, GOLD, "Gold: key card");
-                self.center(191, mid, 179, 13, HUD_SKY, "Blue: support");
+                self.center(191, mid, 179, 13, HUD_SILVER, "Silver: support");
             }
         } else if let Some((headline, budget)) = summary
             && y + 24 <= available
         {
-            self.line(16, y, 176, 14, MINT, headline);
+            self.line(16, y, 176, 14, SPARK, headline);
             self.line(194, y, 172, 14, DIM, budget);
             y += 24;
         }

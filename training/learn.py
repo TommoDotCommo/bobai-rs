@@ -3,7 +3,7 @@
 The Rust program plays the games and this script learns from them. It first
 copies the simple greedy player, then improves by playing against itself (PPO).
 
-    python training/learn.py target/release/bobai OUTPUT_FOLDER [--hours 4]
+    python training/learn.py target/release/mechabob OUTPUT_FOLDER [--hours 4]
 
 Needs PyTorch and a graphics card. A stopped run continues where it was, and
 SIGTERM stops one after its current step. With --start, a new run begins with the
@@ -252,7 +252,7 @@ def main():
     torch.set_float32_matmul_precision("high")
     # A full card does not fail on Windows. It gets extremely slow instead.
     torch.cuda.set_per_process_memory_fraction(a.memory)
-    shelf = tempfile.TemporaryDirectory(prefix="bobai-", dir="/dev/shm")
+    shelf = tempfile.TemporaryDirectory(prefix="mechabob-", dir="/dev/shm")
     games = Games(a.program, shelf.name)
     player, judge = Player(games.z).to(device), Judge(games.z).to(device)
     learn = torch.optim.Adam([*player.parameters(), *judge.parameters()], a.rate, eps=1e-5)

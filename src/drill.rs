@@ -1,7 +1,7 @@
 //! Practice on decisions from the player's own games.
 //!
 //! A question is the table as it was. The answer is compared with what today's
-//! planner would do and with what the player did then. BobAI's move is a yardstick
+//! planner would do and with what the player did then. MechaBob's move is a yardstick
 //! and not the truth, so a player can keep their own answer and retire a question.
 //! Questions come back after a growing number of days, but only once the answer
 //! was both in line and quick: the shop does not wait either.
@@ -126,11 +126,11 @@ pub fn options(s: &State) -> Vec<Move> {
 /// How an answer compares with today's advice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// The move BobAI would start with, or one it makes just after.
+    /// The move MechaBob would start with, or one it makes just after.
     Match,
-    /// Another move that BobAI rates about the same.
+    /// Another move that MechaBob rates about the same.
     Close,
-    /// An upgrade BobAI would not make, at a time when good players often do.
+    /// An upgrade MechaBob would not make, at a time when good players often do.
     Normal,
     Other,
 }
@@ -168,14 +168,14 @@ pub fn judge(
     {
         return Verdict::Close;
     }
-    // BobAI stays on low Tiers longer than people do, so its word alone is not
+    // MechaBob stays on low Tiers longer than people do, so its word alone is not
     // enough to call an upgrade a miss.
     if answer.kind == "LEVEL" && crate::pace::upgrade_is_normal(s, cat) {
         return Verdict::Normal;
     }
     Verdict::Other
 }
-/// Planner points between BobAI's move and this one, if it scored both.
+/// Planner points between MechaBob's move and this one, if it scored both.
 pub fn behind(s: &State, answer: Move, plan: &[Action]) -> Option<f64> {
     let text = answer.text(s);
     let choices = &plan.first()?.comparison.choices;

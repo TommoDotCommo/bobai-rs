@@ -1,7 +1,7 @@
 //! Every overlay window on one picture, exactly where a player would see it.
 //! Only previews use this. A running overlay never keeps copies of its windows.
 use super::*;
-use bobai::{
+use mechabob::{
     ink::{Glyph, Ink},
     model::State,
     table::{BOARD, HAND, SHOP, Spot, Table},
@@ -104,10 +104,10 @@ fn table(w: u32, h: u32, s: Option<&State>, images: &mut Images) -> RgbaImage {
         ink.plate(
             [c.0 - r.0, c.1 - r.1, r.0 * 2., r.1 * 2.],
             16. * k,
-            0x5a2f6b,
+            0x2b3d5e,
             1.,
         );
-        ink.glyph(glyph, c, 44. * k, 0xe8d9b8);
+        ink.glyph(glyph, c, 44. * k, 0xf6c25c);
     }
     for c in [at(Spot::Bob), (fw / 2., 826. * k)] {
         ink.plate(

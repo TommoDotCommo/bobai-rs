@@ -147,27 +147,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bobai"
-version = "0.48.0"
-dependencies = [
- "anyhow",
- "eframe",
- "embed-resource",
- "flate2",
- "image",
- "rand",
- "rayon",
- "regex",
- "ring",
- "rusqlite",
- "serde",
- "serde_json",
- "time",
- "ureq",
- "windows-sys 0.59.0",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1160,6 +1139,27 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "mechabob"
+version = "0.49.0"
+dependencies = [
+ "anyhow",
+ "eframe",
+ "embed-resource",
+ "flate2",
+ "image",
+ "rand",
+ "rayon",
+ "regex",
+ "ring",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "time",
+ "ureq",
+ "windows-sys 0.59.0",
+]
 
 [[package]]
 name = "memchr"

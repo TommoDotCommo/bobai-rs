@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use bobai::{data, log::*, model::*, view::*};
+use mechabob::{data, log::*, model::*, view::*};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -77,7 +77,7 @@ fn replay(path: &Path, cat: &Catalog, verbose: bool) -> Result<Value> {
         parser.feed(&l, cat);
         if parser.teams.len() > before_team
             && let Some((turn, boards)) = parser.teams.last_key_value()
-            && let Some(o) = bobai::combat::duos(boards.each_ref(), cat, true)
+            && let Some(o) = mechabob::combat::duos(boards.each_ref(), cat, true)
         {
             ensure!(o.iter().sum::<i32>() == 100, "Team odds");
             team_reviews += 1;
@@ -87,7 +87,7 @@ fn replay(path: &Path, cat: &Catalog, verbose: bool) -> Result<Value> {
         }
         if parser.history.len() > before {
             let w = parser.history.last().unwrap();
-            let Some(o) = bobai::combat::captured_odds(w, cat, 200) else {
+            let Some(o) = mechabob::combat::captured_odds(w, cat, 200) else {
                 continue;
             };
             ensure!(o.iter().sum::<i32>() == 100, "Odds");
@@ -99,7 +99,7 @@ fn replay(path: &Path, cat: &Catalog, verbose: bool) -> Result<Value> {
                     w.right.hero,
                     o,
                     if w.left.secrets.is_empty() && w.right.secrets.is_empty() {
-                        bobai::combat::order(
+                        mechabob::combat::order(
                             &w.left.board,
                             &w.right.board,
                             cat,
@@ -127,12 +127,19 @@ fn run_app() -> Result<()> {
     );
     if matches!(cmd, "--help" | "help" | "-h") {
         println!(
-            "bobai check | combat-check | combat-auto | engine-check [--details] | engine-play [GAMES] | engine-games [GAMES [PLAYER PLAYER]] | engine-boards [GAMES [PLAYER]] | engine-learn | insights | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
+            "mechabob check | combat-check | combat-auto | engine-check [--details] | engine-play [GAMES] | engine-games [GAMES [PLAYER PLAYER]] | engine-boards [GAMES [PLAYER]] | engine-learn | insights | recheck | watch | overlay | centre | coach | replay LOG | review [LOG_DIR] | validate [LOG_DIR] | baseline [LOG_DIR] | import [LOG_DIR] | history | recover | recommend STATE.json | refresh | refresh-turns | doctor | serve | audit FILE_OR_DIR | jsonl FILE"
         );
         return Ok(());
     }
     #[cfg(windows)]
     if env::var_os("BOBAI_PREVIEW_DIR").is_none() && env::var_os("BOBAI_CENTRE_TEST").is_none() {
+        if matches!(cmd, "overlay" | "wait-game" | "centre")
+            && let Some(startup) = mechabob::setup::startup_folder()
+            && let Some(local) = env::var_os("LOCALAPPDATA")
+        {
+            // Not worth stopping for: the old launcher then simply stays.
+            let _ = mechabob::setup::renew_launcher(&startup, local.as_ref());
+        }
         if matches!(cmd, "overlay" | "wait-game") {
             return windows::tray::run();
         }
@@ -150,7 +157,7 @@ fn run_app() -> Result<()> {
     if cmd == "refresh-turns" {
         println!(
             "Firestone turn stats · {} cards",
-            bobai::turn_stats::refresh(&root)?
+            mechabob::turn_stats::refresh(&root)?
         );
         return Ok(());
     }
@@ -179,11 +186,11 @@ fn run_app() -> Result<()> {
         #[cfg(windows)]
         "game-worker" | "wait-game" => windows::run(cat, logs, &root)?,
         "combat-check" | "combat-auto" => {
-            let r = bobai::regression::run(&root, &cat, cmd == "combat-check")?;
+            let r = mechabob::regression::run(&root, &cat, cmd == "combat-check")?;
             println!("{}", r.summary());
             println!("{}", r.calibration.summary());
             // Refresh the decision report in the same background pass.
-            println!("{}", bobai::insights::run(&root, &cat)?.summary());
+            println!("{}", mechabob::insights::run(&root, &cat)?.summary());
             let c = r.regression;
             println!(
                 "{} games reused · {} cases reproduced · {} unmatched · {} blocked · {} regressions",
@@ -191,9 +198,9 @@ fn run_app() -> Result<()> {
             );
         }
         "engine-play" => {
-            let rules = bobai::game::rules::Rules::new(&cat);
+            let rules = mechabob::game::rules::Rules::new(&cat);
             let games = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(2000);
-            let t = bobai::game::play::random_games(&rules, games, 15, 1);
+            let t = mechabob::game::play::random_games(&rules, games, 15, 1);
             println!(
                 "{} random games · {} turns · {} actions · {:.0} turns per second · {} illegal positions",
                 t.games,
@@ -207,11 +214,11 @@ fn run_app() -> Result<()> {
             }
         }
         "engine-learn" => {
-            let rules = bobai::game::rules::Rules::new(&cat);
-            bobai::game::learn::serve(&rules, &cat)?
+            let rules = mechabob::game::rules::Rules::new(&cat);
+            mechabob::game::learn::serve(&rules, &cat)?
         }
         "engine-boards" => {
-            use bobai::game::{
+            use mechabob::game::{
                 bots::{Brain, Greedy},
                 learn::{Learner, Net},
                 rules::Rules,
@@ -227,7 +234,7 @@ fn run_app() -> Result<()> {
                     None => Box::new(Greedy::new(seed)),
                 }
             };
-            let tapes = bobai::history::History::open(&root)?.recordings()?;
+            let tapes = mechabob::history::History::open(&root)?.recordings()?;
             println!(
                 "{} recorded games against {games} simulated ones",
                 tapes.len()
@@ -251,12 +258,12 @@ fn run_app() -> Result<()> {
             }
         }
         "engine-games" => {
-            use bobai::game::{
+            use mechabob::game::{
                 bots::{Brain, Greedy, Plan, Planner, Random},
                 learn::{Learner, Net},
                 lobby::{TEAMS, series},
             };
-            let rules = bobai::game::rules::Rules::new(&cat);
+            let rules = mechabob::game::rules::Rules::new(&cat);
             println!("{} heroes with a known Hero Power", rules.heroes.len());
             let games: usize = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(200);
             // Planning is slow, so it gets fewer games.
@@ -296,7 +303,7 @@ fn run_app() -> Result<()> {
                 };
                 let all = series(&rules, &cat, games, 1, make);
                 let time = clock.elapsed().as_secs_f64();
-                let sum = |f: fn(&bobai::game::lobby::Outcome) -> usize| -> usize {
+                let sum = |f: fn(&mechabob::game::lobby::Outcome) -> usize| -> usize {
                     all.iter().map(f).sum()
                 };
                 let mut turns: Vec<i32> = all.iter().map(|g| g.turns).collect();
@@ -358,8 +365,11 @@ fn run_app() -> Result<()> {
             }
         }
         "engine-check" => {
-            use bobai::game::replay::{Verdict, run};
-            let r = run(&cat, &bobai::history::History::open(&root)?.recordings()?);
+            use mechabob::game::replay::{Verdict, run};
+            let r = run(
+                &cat,
+                &mechabob::history::History::open(&root)?.recordings()?,
+            );
             println!("{}", r.summary());
             for a in [
                 "BUY", "PLAY", "SELL", "ROLL", "LEVEL", "FREEZE", "POWER", "BOARD", "PASS", "PICK",
@@ -369,7 +379,7 @@ fn run_app() -> Result<()> {
                     "  {a:<7}{ok:>4} reproduced {gift:>4} with partner card {gap:>4} missing rules {bad:>4} differ"
                 );
             }
-            let same = |f: fn(&bobai::game::replay::TurnCheck) -> bool| {
+            let same = |f: fn(&mechabob::game::replay::TurnCheck) -> bool| {
                 r.turns.iter().filter(|t| f(t)).count()
             };
             let (right, all) = r
@@ -387,7 +397,7 @@ fn run_app() -> Result<()> {
                 .flat_map(|t| t.fought.iter().map(move |f| (t.turn, f)))
                 .collect();
             let fits =
-                |f: &bobai::game::replay::Fought| (f.range.0..=f.range.1).contains(&f.recorded);
+                |f: &mechabob::game::replay::Fought| (f.range.0..=f.range.1).contains(&f.recorded);
             println!(
                 "{}/{} minions left the recorded fight as some simulated fight had it · grew by {} in the recordings and {:.0} in the average simulation",
                 all.iter().filter(|x| fits(x.1)).count(),
@@ -443,14 +453,14 @@ fn run_app() -> Result<()> {
             }
         }
         "insights" => {
-            let r = bobai::insights::run(&root, &cat)?;
+            let r = mechabob::insights::run(&root, &cat)?;
             println!("{}", r.summary());
             for g in &r.groups {
                 println!("{} · {} · {}", g.title(), g.detail(), g.verdict);
             }
         }
         "recheck" => {
-            let games = bobai::history::History::open(&root)?.recordings()?;
+            let games = mechabob::history::History::open(&root)?.recordings()?;
             let mut counts = std::collections::BTreeMap::new();
             let mut checked = 0;
             let mut skipped = 0;
@@ -460,7 +470,7 @@ fn run_app() -> Result<()> {
                     let plan = step.reconsider(&cat);
                     if let Some(a) = plan.first() {
                         *counts.entry(a.kind).or_insert(0usize) += 1;
-                        flags += bobai::validation::check_plan(&step.state, &cat, &plan)?.len();
+                        flags += mechabob::validation::check_plan(&step.state, &cat, &plan)?.len();
                         checked += 1;
                     } else {
                         skipped += 1;
@@ -473,7 +483,7 @@ fn run_app() -> Result<()> {
             );
         }
         "coach" => {
-            let games = bobai::history::History::open(&root)?.recordings()?;
+            let games = mechabob::history::History::open(&root)?.recordings()?;
             for (i, (name, tape)) in games.iter().enumerate() {
                 println!(
                     "{}",
@@ -508,10 +518,10 @@ fn run_app() -> Result<()> {
             }
         }
         "recover" => {
-            let mut db = bobai::history::History::open(&root)?;
+            let mut db = mechabob::history::History::open(&root)?;
             let count = db.catch_up(&logs, &cat)?;
-            if db.take_review_request() || bobai::regression::due(&root) {
-                bobai::regression::run(&root, &cat, false)?;
+            if db.take_review_request() || mechabob::regression::due(&root) {
+                mechabob::regression::run(&root, &cat, false)?;
             }
             let tapes = db.recordings()?;
             println!(
@@ -525,7 +535,7 @@ fn run_app() -> Result<()> {
         }
         "history" => println!(
             "{}",
-            serde_json::to_string_pretty(&bobai::history::History::open(&root)?.recent()?)?
+            serde_json::to_string_pretty(&mechabob::history::History::open(&root)?.recent()?)?
         ),
         "replay" | "review" | "import" | "validate" | "baseline" => {
             let mut paths = vec![];
@@ -550,7 +560,7 @@ fn run_app() -> Result<()> {
             paths.sort();
             ensure!(!paths.is_empty(), "No Power.log files");
             if matches!(cmd, "validate" | "baseline") {
-                let report = bobai::validation::run(&root, &paths, &cat, cmd == "baseline")?;
+                let report = mechabob::validation::run(&root, &paths, &cat, cmd == "baseline")?;
                 println!("{}", report.summary());
                 println!("{}", report.calibration.summary());
                 for (mode, c) in &report.recruit {
@@ -563,14 +573,17 @@ fn run_app() -> Result<()> {
                 return Ok(());
             }
             if cmd == "import" {
-                let mut db = bobai::history::History::open(&root)?;
+                let mut db = mechabob::history::History::open(&root)?;
                 let mut total = 0;
                 for path in paths {
                     total += db.import(&path, &cat)?
                 }
                 println!("Added {total} completed matches");
-                if db.take_review_request() || bobai::regression::due(&root) {
-                    println!("{}", bobai::regression::run(&root, &cat, false)?.summary());
+                if db.take_review_request() || mechabob::regression::due(&root) {
+                    println!(
+                        "{}",
+                        mechabob::regression::run(&root, &cat, false)?.summary()
+                    );
                 }
                 return Ok(());
             }
@@ -591,11 +604,11 @@ fn run_app() -> Result<()> {
             root.display(),
             data::latest(&logs)
         ),
-        "serve" => bobai::compat::serve(&cat)?,
+        "serve" => mechabob::compat::serve(&cat)?,
         "recommend" => {
             let file = args.get(1).context("Missing state file")?;
             let v: Value = serde_json::from_slice(&fs::read(file)?)?;
-            println!("{}", bobai::compat::recommend(&v, &cat)?)
+            println!("{}", mechabob::compat::recommend(&v, &cat)?)
         }
         "audit" | "jsonl" => {
             ensure!(args.len() > 1, "Recording path required");
@@ -612,11 +625,11 @@ fn run_app() -> Result<()> {
                 println!(
                     "{} {}",
                     f.display(),
-                    bobai::compat::audit(&f, &cat, cmd == "jsonl")?
+                    mechabob::compat::audit(&f, &cat, cmd == "jsonl")?
                 )
             }
         }
-        _ => anyhow::bail!("Unknown command. Use bobai --help"),
+        _ => anyhow::bail!("Unknown command. Use mechabob --help"),
     }
     Ok(())
 }
@@ -643,7 +656,7 @@ fn main() -> Result<()> {
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
         let message: Vec<_> = format!(
-            "{err:#}\n\nFor missing data, run bobai.exe refresh in the Rust install directory.\0"
+            "{err:#}\n\nFor missing data, run mechabob.exe refresh in the Rust install directory.\0"
         )
         .encode_utf16()
         .collect();

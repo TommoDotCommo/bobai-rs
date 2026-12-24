@@ -1,5 +1,5 @@
 //! The Timewarped Tavern of the game engine on a small made-up card set.
-use bobai::{
+use mechabob::{
     game::{
         bots::{Brain, Greedy},
         engine::*,
