@@ -247,53 +247,6 @@ fn secret(t: &Table) -> [i16; SECRET] {
     r.done()
 }
 
-/// Whether anything this script does needs a chosen card.
-fn aims(s: &Script) -> bool {
-    let text = format!("{:?}{:?}", s.on, s.choose);
-    [
-        "Target",
-        "IfTribe",
-        "Toggle",
-        "DoubleSt",
-        "SameType",
-        "ShareT",
-        "Battlecry",
-        "Remove",
-        "Absorb",
-        "Imprison",
-        "TurnInto",
-        "SetStats",
-        "WinBuff",
-        "FixStats",
-        "TransformUp",
-        "Golden",
-        "Consume",
-        "BoostSpell",
-        "HurtByTier",
-        "Clone",
-        "Devour",
-        "Feast",
-        "GiveStats",
-        "HalfBest",
-        "TurnEnd",
-        "Inherit",
-        "CastDrawn",
-    ]
-    .iter()
-    .any(|w| text.contains(w))
-}
-
-/// Whether a card may be aimed at this minion. Both halves of a Choose One
-/// card have to agree on what is forbidden.
-fn takes(rules: &Rules, s: &Script, t: &Unit) -> bool {
-    let d = rules.get(t.id);
-    if s.choose.is_empty() {
-        s.aim.fits(d)
-    } else {
-        s.halves.iter().any(|a| a.fits(d))
-    }
-}
-
 /// A trained network and everything it needs to read this card table.
 pub struct Net {
     /// Row of every card. Cards the training never met share an empty row.
@@ -666,21 +619,7 @@ impl<'a> Learner<'a> {
                 if d.script.activation().is_none() || u.used {
                     continue;
                 }
-                let row = if d.script.discards {
-                    &me.hand
-                } else if d.script.eats() {
-                    &me.shop
-                } else {
-                    &me.board
-                };
-                let fits = |t: &&Unit| d.script.discards || takes(rules, &d.script, t);
-                let to = row.iter().filter(fits).map(|t| t.uid);
-                let to = to.filter(|t| *t != u.uid);
-                let all: Vec<i32> = if d.script.discards || aims(&d.script) {
-                    to.collect()
-                } else {
-                    vec![0]
-                };
+                let all = rules.marks(me, u);
                 from.extend(
                     all.into_iter()
                         .map(|t| (8, Act::Activate(u.uid, t), u.uid, t)),
@@ -689,20 +628,20 @@ impl<'a> Learner<'a> {
             for (n, u) in me.hand.iter().enumerate().filter(|x| !x.1.locked) {
                 let d = rules.get(u.id);
                 // Equal cards in hand need only one look.
-                if me.hand[..n].iter().any(|o| same(o, u)) {
+                if me.hand[..n].iter().any(|o| o.like(u)) {
                     continue;
                 }
                 let end = me.board.len() + 1;
                 let mut play =
                     |to: i32, at: usize| from.push((6, Act::Play(u.uid, to, at), u.uid, to));
                 play(0, end);
-                if aims(&d.script) {
+                if d.aimed {
                     let shop = me
                         .shop
                         .iter()
                         .filter(|_| !d.minion() && !d.script.aim.friendly);
                     let all = me.board.iter().chain(shop);
-                    for t in all.filter(|t| takes(rules, &d.script, t)) {
+                    for t in all.filter(|t| rules.takes(d, t)) {
                         play(t.uid, end)
                     }
                 }
@@ -755,15 +694,6 @@ impl<'a> Learner<'a> {
             (v.choices.iter()).position(|c| matches!(c.act, Some(Act::Play(id, 0, _)) if id == uid))
         })
     }
-}
-/// Two cards in hand that do the same.
-fn same(a: &Unit, b: &Unit) -> bool {
-    let key = |u: &Unit| {
-        (
-            u.id, u.a, u.h, u.kw, u.golden, u.locked, u.n, u.bonus, u.tier,
-        )
-    };
-    key(a) == key(b) && (a.growth, a.rituals, &a.parts) == (b.growth, b.rituals, &b.parts)
 }
 impl Brain for Learner<'_> {
     fn table(&mut self, table: &Table) {

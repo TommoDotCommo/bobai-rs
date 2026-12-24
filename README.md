@@ -28,7 +28,7 @@ To update, close the tray tracker and the Control Centre between games, then rep
 
 - Ranks buy, play, sell, pass, refresh and level sequences, and draws the next move on the table itself
 - Speaks up right away, only when you pause, or only before the shop closes
-- Can add a second opinion that plays your position two turns ahead (Duos, off by default)
+- Can add a second opinion that plays your position through this turn and the next (Duos, off by default)
 - Answers when you rest the pointer on a card, and names what you would leave undone at the end of a turn
 - Shows the next opponents with their last seen boards, and your own notes when their moment comes
 - Sets your board's stats beside the average for the turn

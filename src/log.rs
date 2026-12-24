@@ -1253,6 +1253,10 @@ impl Parser {
                 }
             }
             s.observed_tribes = tribes.into_iter().collect();
+            // Every lobby has five types. Once five were in a shop, the rest are out.
+            if s.observed_tribes.len() == crate::game::lobby::TYPES {
+                s.available_tribes = s.observed_tribes.clone()
+            }
             if let Some(past) = self.recruit_boards.get(&(s.turn - 1)) {
                 let current = self.recruit_boards.get(&s.turn).unwrap_or(&s.board);
                 for c in current {

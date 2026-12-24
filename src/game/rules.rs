@@ -2,9 +2,13 @@
 use super::{
     power,
     script::{self, *},
+    state::{Player, Unit},
 };
 use crate::model::{Catalog, Def};
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::RwLock,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -32,6 +36,8 @@ pub struct CardDef {
     pub warp: bool,
     /// A Timewarped card shows up if any of these types is in the lobby.
     pub needs: u16,
+    /// Something it does needs a chosen card.
+    pub aimed: bool,
     pub script: Script,
 }
 impl CardDef {
@@ -68,6 +74,10 @@ pub struct Hero {
 }
 #[derive(Default)]
 pub struct Rules {
+    /// The pool: Tavern spells, then minions.
+    pools: [Vec<Id>; 2],
+    /// Cards by a word in their name, listed when an effect first asks.
+    words: RwLock<HashMap<&'static str, Vec<Id>>>,
     pub cards: Vec<CardDef>,
     /// Heroes whose power the engine understands.
     pub heroes: Vec<Hero>,
@@ -99,6 +109,54 @@ fn named_types(text: &str) -> u16 {
         let named = words.any(|w| w.trim_end_matches('s') == t.1);
         let gems = t.0 == "QUILBOAR" && text.contains("Blood Gem");
         m | u16::from(named || gems) << n
+    })
+}
+/// Whether anything this script does needs a chosen card.
+fn aimed(s: &Script) -> bool {
+    let play = s.on.iter().filter(|x| {
+        // Only playing or activating a card asks for a target.
+        matches!(x.0, When::Play | When::Activate(_))
+    });
+    let does: Vec<_> = play.map(|x| &x.1).chain(&s.choose).collect();
+    // The same word also stands for all Golden minions.
+    let text = format!("{does:?}").replace("who: Golden", "");
+    text.split(|c: char| !c.is_alphanumeric()).any(|word| {
+        matches!(
+            word,
+            "Target"
+                | "TripleTarget"
+                | "It"
+                | "IfTribe"
+                | "Toggle"
+                | "DoubleStats"
+                | "DoubleStolenHealth"
+                | "SameType"
+                | "TavernSameType"
+                | "ShareType"
+                | "Battlecry"
+                | "Remove"
+                | "Absorb"
+                | "SellAbsorb"
+                | "Imprison"
+                | "TurnInto"
+                | "SetStats"
+                | "WinBuff"
+                | "FixStats"
+                | "TransformUp"
+                | "Golden"
+                | "Clone"
+                | "Consume"
+                | "BoostSpell"
+                | "Devour"
+                | "Feast"
+                | "GiveStats"
+                | "HalfBest"
+                | "TurnEnd"
+                | "Inherit"
+                | "CastDrawn"
+                | "MagnetizeTo"
+                | "Ritual"
+        )
     })
 }
 impl Rules {
@@ -227,6 +285,7 @@ impl Rules {
                     pool: d.is_pool_minion || d.is_pool_spell,
                     warp: d.is_warp,
                     needs: tribes | named_types(&d.text),
+                    aimed: aimed(&s),
                     script: s,
                 }
             })
@@ -267,7 +326,16 @@ impl Rules {
             })
             .map(|(n, _)| n as Id)
             .collect();
+        let pools = [false, true].map(|minions| {
+            (cards.iter().enumerate())
+                .filter(|(_, c)| c.pool && !c.golden_copy())
+                .filter(|(_, c)| (c.kind == Kind::Minion) == minions)
+                .map(|(n, _)| n as Id)
+                .collect()
+        });
         Self {
+            pools,
+            words: RwLock::default(),
             cards,
             heroes,
             warps,
@@ -292,11 +360,59 @@ impl Rules {
     }
     /// Cards in the current pool that match a filter and tier range.
     pub fn pool(&self, minions: bool) -> impl Iterator<Item = (Id, &CardDef)> {
-        self.cards
-            .iter()
-            .enumerate()
-            .filter(move |(_, c)| c.pool && !c.golden_copy() && (c.kind == Kind::Minion) == minions)
-            .map(|(n, c)| (n as Id, c))
+        let ids = &self.pools[usize::from(minions)];
+        ids.iter().map(|id| (*id, self.get(*id)))
+    }
+    /// Cards that an effect names by one word, such as a random Bounty.
+    pub fn worded(&self, word: &'static str) -> Vec<Id> {
+        if let Ok(words) = self.words.read()
+            && let Some(ids) = words.get(word)
+        {
+            return ids.clone();
+        }
+        let ids: Vec<Id> = (self.cards.iter().enumerate())
+            .filter(|(_, c)| match word {
+                "Invocation" => c.name.starts_with("Invocation of "),
+                "Bounty" => c.pool && c.name.ends_with(" Bounty"),
+                _ => c.minion() && c.name.ends_with(word) && c.twin.is_some() && !c.golden,
+            })
+            .map(|(n, _)| n as Id)
+            .collect();
+        if let Ok(mut words) = self.words.write() {
+            words.insert(word, ids.clone());
+        }
+        ids
+    }
+    /// Whether a card may be aimed at this minion. Both halves of a Choose One
+    /// card have to agree on what is forbidden.
+    pub fn takes(&self, d: &CardDef, target: &Unit) -> bool {
+        let t = self.get(target.id);
+        let s = &d.script;
+        if s.choose.is_empty() {
+            s.aim.fits(t)
+        } else {
+            s.halves.iter().any(|a| a.fits(t))
+        }
+    }
+    /// What activating this minion may be aimed at: a card to discard, one to eat
+    /// or another minion. Zero if it needs none.
+    pub fn marks(&self, p: &Player, u: &Unit) -> Vec<i32> {
+        let d = self.get(u.id);
+        let uids = |row: &[Unit]| -> Vec<i32> {
+            let row = row.iter().filter(|t| t.uid != u.uid);
+            row.filter(|t| d.script.discards || self.takes(d, t))
+                .map(|t| t.uid)
+                .collect()
+        };
+        if d.script.discards {
+            uids(&p.hand)
+        } else if !d.aimed {
+            vec![0]
+        } else if d.script.eats() {
+            uids(&p.shop)
+        } else {
+            uids(&p.board)
+        }
     }
 }
 impl CardDef {

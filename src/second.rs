@@ -1,9 +1,9 @@
 //! A second opinion on the next move.
 //!
 //! The planner scores the end of this turn. This plays the position forward in
-//! the practice engine instead: the same luck for every option, two more turns,
-//! and the board it ends up with. That takes too long for a panel that has to
-//! answer at once, so a thread of its own does the thinking.
+//! the practice engine instead: this turn and the next with the same luck for
+//! every option, and then compares the boards. That takes too long for a panel
+//! that has to answer at once, so a thread of its own does the thinking.
 use crate::{
     game::{
         bots::{Brain, Plan, Planner},
@@ -24,11 +24,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PLAN: Plan = Plan {
-    ahead: 2,
-    tries: 3,
-    width: 5,
-};
 /// Strength is counted in logarithms of the board, one for each turn. In
 /// simulated games 0.3 to 1.0 gave the usual upgrades and no weaker play.
 const NUDGE: f64 = 0.5;
@@ -114,6 +109,11 @@ fn words(act: Act, s: &State) -> Option<Action> {
     };
     match act {
         Act::Buy(n) => aimed("BUY", n, s.get(n)?.cost, 0),
+        Act::Play(n, 0, at) => {
+            // A Magnetic minion joins the Mech whose place it takes.
+            let host = at.checked_sub(1).and_then(|i| s.board.get(i));
+            aimed("PLAY", n, 0, host.map_or(0, |c| c.entity_id))
+        }
         Act::Play(n, aim, _) => aimed("PLAY", n, 0, aim),
         Act::Sell(n) => aimed("SELL", n, -1, 0),
         Act::Pass(n) => aimed("PASS", n, 1, 0),
@@ -173,7 +173,7 @@ pub fn consider(
     };
     let (mate, _) = observe(&mate, rules, None);
     // The same position always gets the same answer.
-    let mut brain = Planner::new(cat, PLAN, 7)
+    let mut brain = Planner::new(cat, Plan::default(), 7)
         .nudge(NUDGE)
         .until(Instant::now() + LIMIT)
         .stop(stop);

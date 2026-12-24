@@ -112,6 +112,47 @@ fn log_phases_and_masks() {
     assert!(p.snapshot(&cat).is_none())
 }
 #[test]
+fn five_types_in_the_shop_settle_the_lobby() {
+    let types = ["BEAST", "DEMON", "DRAGON", "MURLOC", "NAGA"];
+    let mut cat = Catalog::default();
+    for t in types {
+        let d = mechabob::model::Def {
+            card_id: t.into(),
+            card_type: "MINION".into(),
+            is_pool_minion: true,
+            tribes: vec![t.into()],
+            ..Default::default()
+        };
+        cat.cards.insert(t.into(), d);
+    }
+    let mut p = Parser::default();
+    for l in stream().lines() {
+        p.feed(l, &cat)
+    }
+    for (n, t) in types.iter().enumerate() {
+        let s = p.snapshot(&cat).unwrap();
+        assert_eq!(s.observed_tribes.len(), n);
+        assert!(s.available_tribes.is_empty(), "{n} types say too little");
+        let id = 60 + n;
+        for m in [
+            format!("FULL_ENTITY - Creating ID={id} CardID={t}"),
+            "tag=CONTROLLER value=12".into(),
+            "tag=ZONE value=PLAY".into(),
+            "tag=CARDTYPE value=MINION".into(),
+            format!("tag=ZONE_POSITION value={}", n + 2),
+        ] {
+            p.feed(&format!("D 12:00 GameState.DebugPrintPower() - {m}"), &cat)
+        }
+    }
+    let s = p.snapshot(&cat).unwrap();
+    assert_eq!(s.available_tribes, types);
+    // The next game has its own five.
+    for l in stream().lines() {
+        p.feed(l, &cat)
+    }
+    assert!(p.snapshot(&cat).unwrap().available_tribes.is_empty());
+}
+#[test]
 fn partial_stream_and_truncation() {
     let p = std::env::temp_dir().join(format!("mechabob-rust-test-{}.log", std::process::id()));
     let cat = Catalog::default();

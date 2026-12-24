@@ -520,7 +520,7 @@ impl Desk {
             return;
         }
         let id = ui.id().with(("ahead", name, self.step));
-        section(ui, "Look two turns ahead", |ui| {
+        section(ui, "Look ahead", |ui| {
             ui.small("Plays each move forward in the practice engine with random shops. It wins more in simulated games, but players make its moves less often than MechaBob's.");
             let step = &self.records[game].1.steps[n];
             let plan = ui

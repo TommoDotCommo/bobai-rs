@@ -1,7 +1,8 @@
 //! Computer players for `lobby`.
 //!
-//! None of them learns anything, unlike `learn::Learner`. `Random` and `Greedy` show whether the engine
-//! holds up, and `Planner` looks several turns ahead.
+//! None of them learns anything, unlike `learn::Learner`. `Random` shows whether
+//! the engine holds up. `Greedy` takes the best-looking move at once, and
+//! `Planner` plays its moves out in its head first.
 use super::{
     engine::*,
     lobby::{Table, seen},
@@ -45,8 +46,23 @@ impl Brain for Random {
 
 /// Earliest turn to leave each tier. Close to the pace of recorded games.
 const LEVEL_FROM: [i32; 7] = [0, 2, 5, 7, 9, 11, 99];
+/// From this turn on an upgrade may cost no more than `CHEAP`. By then the same
+/// Gold in refreshes makes a board grow faster.
+const LATE: i32 = 11;
+const CHEAP: i32 = 5;
+/// From this turn on the last Gold buys a refresh as well.
+const LAST_ROLL: i32 = 8;
 /// What one Gold is worth in points. One point is one Attack or Health.
 const GOLD: f64 = 2.;
+/// A strong board gains little from one more small minion, and much from what a
+/// refresh may find. So one Gold is worth at least this share of the board.
+const SHARE: f64 = 0.04;
+/// The last Gold of a turn buys no minion and is lost, so it keeps its low price.
+const SPARE: i32 = 2;
+/// The usual price of a minion.
+const PRICE: i32 = 3;
+/// Minions compared when a full board has to make room.
+const ROOM: usize = 2;
 /// Points per tier for every effect that works as long as its minion stays.
 const ENGINE: f64 = 2.;
 /// How many future turns an end-of-turn effect counts for.
@@ -64,6 +80,9 @@ impl Chance for Guess {
             0 => None,
             n => Some(options[self.0.gen_range(0..n)]),
         }
+    }
+    fn joins(&mut self) -> bool {
+        true
     }
 }
 
@@ -83,32 +102,47 @@ impl Greedy {
         Some(next)
     }
     fn value(&mut self, rules: &Rules, p: &Player) -> f64 {
-        let now = points(rules, p);
+        let (board, rest) = parts(rules, p);
+        let coin = GOLD.max(SHARE * board);
+        let purse = |p: &Player| {
+            let gold = p.wallet();
+            coin * f64::from((gold - SPARE).max(0))
+                + GOLD * f64::from(gold.min(SPARE))
+                + coin / GOLD * f64::from(p.free)
+        };
+        let now = board + rest + purse(p);
         let mut later = p.clone();
         Engine::new(rules, &mut later, &mut self.0).end_turn();
-        now + AHEAD * (points(rules, &later) - now)
+        let (board, rest) = parts(rules, &later);
+        now + AHEAD * (board + rest + purse(&later) - now)
+    }
+    /// Every way to play one card from hand that can make a difference.
+    fn ways(rules: &Rules, p: &Player, u: &Unit) -> Vec<Act> {
+        let d = rules.get(u.id);
+        let end = p.board.len() + 1;
+        let mut out = vec![];
+        if d.aimed {
+            let shop = p.shop.iter().filter(|u| rules.get(u.id).minion());
+            let shop = shop.max_by_key(|u| u.a + u.h).filter(|_| !d.minion());
+            let row = p.board.iter().chain(shop).filter(|t| rules.takes(d, t));
+            out.extend(row.map(|t| Act::Play(u.uid, t.uid, end)))
+        }
+        if out.is_empty() || d.minion() {
+            out.push(Act::Play(u.uid, 0, end))
+        }
+        if u.kw & MAGNETIC != 0 {
+            // It joins the Mech whose place it takes.
+            let mech = |t: &Unit| rules.get(t.id).tribes & tribe_bit("MECHANICAL") != 0;
+            let row = p.board.iter().enumerate().filter(|x| mech(x.1));
+            out.extend(row.map(|(n, _)| Act::Play(u.uid, 0, n + 1)))
+        }
+        out
     }
     /// The best way to play one card from hand, and the position it leads to.
     fn best_play(&mut self, rules: &Rules, p: &Player, uid: i32) -> Option<(Act, Player, f64)> {
         let u = p.hand.iter().find(|u| u.uid == uid && !u.locked)?;
-        let d = rules.get(u.id);
-        let mut board: Vec<&Unit> = p.board.iter().collect();
-        board.sort_by_key(|u| -(u.a + u.h));
-        let mut aims: Vec<i32> = board
-            .iter()
-            .take(2)
-            .chain(board.last())
-            .map(|u| u.uid)
-            .collect();
-        aims.dedup();
-        aims.push(0);
-        let shop = p.shop.iter().filter(|u| rules.get(u.id).minion());
-        if !d.minion() {
-            aims.extend(shop.max_by_key(|u| u.a + u.h).map(|u| u.uid))
-        }
         let mut out: Option<(Act, Player, f64)> = None;
-        for aim in aims {
-            let act = Act::Play(uid, aim, p.board.len() + 1);
+        for act in Self::ways(rules, p, u) {
             if let Some(next) = self.after(rules, p, act) {
                 let v = self.value(rules, &next);
                 if out.as_ref().is_none_or(|o| v > o.2) {
@@ -118,9 +152,29 @@ impl Greedy {
         }
         out
     }
+    /// The best minion to sell for one in hand, and what the position is worth then.
+    ///
+    /// The smallest minion may be the one that makes the others grow, and a tiny
+    /// one from the hand may be worth more than a big one on the board.
+    fn swap(&mut self, rules: &Rules, p: &Player, uid: i32) -> Option<(i32, f64)> {
+        let mut row: Vec<(f64, i32)> = (p.board.iter())
+            .map(|u| (worth(rules, p, u), u.uid))
+            .collect();
+        row.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut out: Option<(i32, f64)> = None;
+        for (_, old) in row.into_iter().take(ROOM) {
+            if let Some(room) = self.after(rules, p, Act::Sell(old))
+                && let Some((_, _, v)) = self.best_play(rules, &room, uid)
+                && out.is_none_or(|o| v > o.1)
+            {
+                out = Some((old, v))
+            }
+        }
+        out
+    }
     /// Points gained by getting a card and using it right away.
     fn gain(&mut self, rules: &Rules, p: &Player, act: Act, now: f64) -> Option<f64> {
-        let mut next = self.after(rules, p, act)?;
+        let next = self.after(rules, p, act)?;
         let mut best = self.value(rules, &next);
         let new = next
             .hand
@@ -130,10 +184,9 @@ impl Greedy {
         if let Some((uid, minion)) = new {
             if minion
                 && next.board.len() >= BOARD
-                && let Some(weak) = weakest(rules, &next)
-                && let Some(room) = self.after(rules, &next, Act::Sell(weak.0))
+                && let Some(x) = self.swap(rules, &next, uid)
             {
-                next = room
+                best = best.max(x.1)
             }
             if let Some(x) = self.best_play(rules, &next, uid) {
                 best = best.max(x.2)
@@ -162,8 +215,13 @@ impl Brain for Greedy {
             return Some(Act::Pick(best.1));
         }
         let now = self.value(rules, me);
+        let most = if me.turn < LATE {
+            me.gold
+        } else {
+            me.gold.min(CHEAP)
+        };
         if me.turn >= LEVEL_FROM[me.tier.clamp(0, 6) as usize]
-            && me.upgrade.is_some_and(|n| n <= me.gold)
+            && me.upgrade.is_some_and(|n| n <= most)
         {
             return Some(Act::Level);
         }
@@ -182,8 +240,16 @@ impl Brain for Greedy {
                 return Some(Act::Pass(u.uid));
             }
         }
-        for u in &me.hand {
-            if rules.get(u.id).minion() && me.board.len() >= BOARD {
+        let full = me.board.len() >= BOARD;
+        // Equal cards in hand need only one look.
+        let same = |n: usize, u: &Unit| me.hand[..n].iter().any(|o| o.like(u));
+        let hand = me.hand.iter().enumerate().filter(|(n, u)| !same(*n, u));
+        let hand: Vec<&Unit> = hand.map(|x| x.1).collect();
+        // The last free place goes to the best minion in hand.
+        let mut last: Option<(f64, Act)> = None;
+        for u in &hand {
+            let minion = rules.get(u.id).minion();
+            if minion && full && u.kw & MAGNETIC == 0 {
                 continue;
             }
             // A full hand must be emptied even when nothing gains from it.
@@ -195,10 +261,33 @@ impl Brain for Greedy {
             if let Some(x) = self.best_play(rules, me, u.uid)
                 && x.2 - now > floor
             {
-                return Some(x.0);
+                if !minion || me.board.len() + 1 != BOARD {
+                    return Some(x.0);
+                }
+                if last.is_none_or(|l| x.2 > l.0) {
+                    last = Some((x.2, x.0))
+                }
             }
         }
-        if me.board.len() >= BOARD
+        if let Some((_, act)) = last {
+            return Some(act);
+        }
+        if full {
+            let mut best = (now + 1., None);
+            for u in &hand {
+                if rules.get(u.id).minion()
+                    && !u.locked
+                    && let Some((old, v)) = self.swap(rules, me, u.uid)
+                    && v > best.0
+                {
+                    best = (v, Some(Act::Sell(old)))
+                }
+            }
+            if best.1.is_some() {
+                return best.1;
+            }
+        }
+        if full
             && let Some((weak, low)) = weakest(rules, me)
             && me
                 .hand
@@ -216,8 +305,10 @@ impl Brain for Greedy {
         if best.1.is_some() {
             return best.1;
         }
-        let rolls = me.free > 0 || me.gold > me.refresh_cost;
-        // One roll with the last Gold buys nothing, so a good shop waits instead.
+        // Early on, one roll with the last Gold buys nothing. Later it may set off
+        // an effect or find a spell.
+        let keep = i32::from(me.turn < LAST_ROLL);
+        let rolls = me.free > 0 || me.gold >= me.refresh_cost + keep;
         rolls.then_some(Act::Roll)
     }
 }
@@ -230,16 +321,10 @@ impl Greedy {
             out.extend(self.gain(rules, me, act, now).map(|v| (v, act)))
         }
         for u in &me.board {
-            let script = &rules.get(u.id).script;
-            if script.activation().is_none() || u.used {
+            if rules.get(u.id).script.activation().is_none() || u.used {
                 continue;
             }
-            for aim in (if script.eats() { &me.shop } else { &me.board })
-                .iter()
-                .filter(|t| t.uid != u.uid)
-                .map(|t| t.uid)
-                .chain([0])
-            {
+            for aim in rules.marks(me, u) {
                 let act = Act::Activate(u.uid, aim);
                 out.extend(self.gain(rules, me, act, now).map(|v| (v, act)))
             }
@@ -264,11 +349,13 @@ pub struct Plan {
     pub width: usize,
 }
 impl Default for Plan {
+    /// Many futures of one more turn found better moves in recorded games than
+    /// few futures of two, and so did comparing all purchases instead of five.
     fn default() -> Self {
         Self {
-            ahead: 3,
-            tries: 6,
-            width: 8,
+            ahead: 1,
+            tries: 12,
+            width: 14,
         }
     }
 }
@@ -455,6 +542,9 @@ impl Brain for Planner<'_> {
                 .collect();
             row.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut from: Vec<_> = row.iter().take(3).map(|x| Some(Act::Sell(x.1))).collect();
+            if !from.contains(&easy) {
+                from.push(easy)
+            }
             from.push(None);
             let act = self.choose(rules, me, from);
             if act.is_some() {
@@ -534,6 +624,11 @@ fn lasting(d: &CardDef) -> f64 {
 }
 /// A rough value of a whole position between actions.
 pub(super) fn points(rules: &Rules, p: &Player) -> f64 {
+    let (board, rest) = parts(rules, p);
+    board + rest + GOLD * f64::from(p.wallet()) + f64::from(p.free)
+}
+/// The same without Gold and free refreshes, and with the board on its own.
+fn parts(rules: &Rules, p: &Player) -> (f64, f64) {
     let sum = |v: (i32, i32)| f64::from(v.0 + v.1);
     let board: f64 = p.board.iter().map(|u| worth(rules, p, u)).sum();
     let hand: f64 = p
@@ -559,13 +654,17 @@ pub(super) fn points(rules: &Rules, p: &Player) -> f64 {
             .filter(|t| !t.3)
             .map(|t| sum((t.1, t.2)))
             .sum::<f64>();
-    board
-        + hand
+    // Stats waiting for the next purchase, if there will be one.
+    let waiting = (p.next_buy.iter())
+        .filter(|_| p.wallet() >= PRICE)
+        .map(|b| f64::from((b.0 + b.1) * b.2))
+        .sum::<f64>();
+    let rest = hand
+        + 0.5 * waiting
         + 2. * lasting
-        + GOLD * f64::from(p.wallet())
         + 2. * f64::from(p.gold_next + 3 * p.gold_max)
-        + f64::from(p.free)
         + if p.choices.is_empty() { 0. } else { 8. }
         + if p.second.is_some() { 14. } else { 0. }
-        + 0.5 * f64::from(p.hp + p.armor)
+        + 0.5 * f64::from(p.hp + p.armor);
+    (board, rest)
 }

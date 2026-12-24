@@ -54,6 +54,18 @@ pub struct Unit {
     /// How often its limited trigger worked this turn.
     pub hits: i32,
 }
+impl Unit {
+    /// Another card in hand that does the same.
+    pub fn like(&self, o: &Self) -> bool {
+        let key = |u: &Self| {
+            (
+                u.id, u.a, u.h, u.kw, u.golden, u.locked, u.n, u.bonus, u.tier,
+            )
+        };
+        key(self) == key(o)
+            && (self.growth, self.rituals, &self.parts) == (o.growth, o.rituals, &o.parts)
+    }
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Fight {
     #[default]

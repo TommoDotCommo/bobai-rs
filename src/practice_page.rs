@@ -454,7 +454,7 @@ impl Desk {
                 (
                     Skill::Thoughtful,
                     "Thoughtful opponents",
-                    "They try a few turns ahead first. Late turns take some seconds.",
+                    "They try moves out in their heads first. Late turns take a moment.",
                 ),
             ]) {
                 if choice(ui, self.table.skill == skill, name, detail) {

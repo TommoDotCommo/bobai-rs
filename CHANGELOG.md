@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.50 · Stronger late turns
+
+Boards that the second opinion built from recorded positions fell behind from about turn 10. This version goes after the reasons.
+
+- **Second opinion.** It now makes room for small minions that grow your whole board, aims cards at any minion that gains from them, puts Magnetic minions on a Mech and names that Mech. It refreshes instead of buying filler late, and discards cards for minions that ask for it. In 160 simulated Duos games, following it finished 1.63 on average against the normal advice (2.50 is even, 1.50 the best possible). Against the second opinion of v0.49 it finished 2.10. It is still off by default and only for Duos.
+- **It compares more.** Every purchase in the shop is played through this turn and the next, instead of the best five through three turns.
+- **No more made-up targets.** The second opinion sometimes named a target for a card that has none.
+- **Lobby types.** Once five minion types have been in your shops, MechaBob knows the lobby. The other types then leave the odds of finding key cards, the build guides mark their cards as *Out of lobby*, and the second opinion stops expecting them.
+- **Practice table.** Quick and Thoughtful opponents play the same stronger late turns.
+
 ## 0.49 · BobAI is now MechaBob
 
 - **New name and logo.** A robot barkeep in a gold ring replaces the star, in the Control Centre, the overlay, the tray and the taskbar. Small icons have their own simpler drawing, so his face stays readable.

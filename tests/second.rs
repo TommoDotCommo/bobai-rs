@@ -99,6 +99,32 @@ fn agreement_counts_copies_and_later_steps() {
     assert!(matches!(ask(&s, &plan, &cat), Second::Same));
 }
 #[test]
+fn a_magnetic_card_is_named_with_the_mech_it_joins() {
+    let mut cat = catalog();
+    let mut mech = def("BG_MECH", "Tinker", 2, 2);
+    mech.tribes = vec!["MECHANICAL".into()];
+    let mut bolt = def("BG_BOLT", "Boltling", 4, 4);
+    bolt.tribes = mech.tribes.clone();
+    bolt.mechanics = vec!["MAGNETIC".into()];
+    for d in [mech, bolt] {
+        cat.cards.insert(d.card_id.clone(), d);
+    }
+    let mut s = shop(&cat);
+    (s.gold, s.shop) = (0, vec![]);
+    s.board = (1..=7).map(|n| card(&cat, "BG_SMALL", n, n)).collect();
+    s.board[2] = card(&cat, "BG_MECH", 3, 3);
+    s.hand = vec![card(&cat, "BG_BOLT", 20, 1)];
+    let out = ask(&s, &[], &cat);
+    let Second::Other { action, .. } = out else {
+        panic!("Joining the Mech makes the board stronger, not {out:?}");
+    };
+    assert_eq!(action.text, "Play Boltling → Tinker");
+    assert_eq!(
+        (action.target_entity_id, action.effect_target_entity_id),
+        (20, 3)
+    );
+}
+#[test]
 fn an_unknown_card_is_admitted() {
     let cat = catalog();
     let mut s = shop(&cat);

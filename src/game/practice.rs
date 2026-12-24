@@ -30,7 +30,7 @@ pub enum Skill {
     /// Takes the best-looking move, one at a time.
     #[default]
     Quick,
-    /// Plays a few turns ahead in its head first. Slower to respond.
+    /// Plays this turn and the next in its head first. Slower to respond.
     Thoughtful,
 }
 /// What the person asks for.
@@ -216,10 +216,11 @@ impl<'a> Practice<'a> {
                 match skill {
                     Skill::Quick => Box::new(Greedy::new(seed)),
                     Skill::Thoughtful => {
+                        // Seven of them think after every turn, so none may take long.
                         let plan = Plan {
-                            ahead: 2,
-                            tries: 3,
+                            tries: 6,
                             width: 5,
+                            ..Default::default()
                         };
                         Box::new(Planner::new(cat, plan, seed))
                     }

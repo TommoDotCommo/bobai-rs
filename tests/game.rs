@@ -1192,6 +1192,118 @@ fn planning_looks_past_this_turn() {
     assert_eq!(me, p);
 }
 #[test]
+fn quick_players_make_room_for_a_small_minion_that_grows_the_others() {
+    let mut cat = catalog();
+    for d in [
+        def("BG_BIG", "Ogre", "MINION", 9, 9, ""),
+        def(
+            "BG_COACH",
+            "Coach",
+            "MINION",
+            1,
+            5,
+            "At the end of your turn, give your other minions +3/+3.",
+        ),
+    ] {
+        cat.cards.insert(d.card_id.clone(), d);
+    }
+    let rules = Rules::new(&cat);
+    let mut p = player();
+    (p.gold, p.upgrade) = (0, None);
+    p.board = (1..=7).map(|n| unit(&rules, "BG_BIG", n)).collect();
+    p.hand = vec![unit(&rules, "BG_COACH", 8)];
+    let mut bot = Greedy::new(1);
+    let mate = player();
+    let sale = bot.act(&rules, &p, &mate).unwrap();
+    assert!(matches!(sale, Act::Sell(1..=7)), "{sale:?}");
+    act(&rules, &mut p, sale).unwrap();
+    assert_eq!(bot.act(&rules, &p, &mate), Some(Act::Play(8, 0, 7)));
+    // Another plain minion of the same size is no reason to sell one.
+    let mut p = player();
+    (p.gold, p.upgrade) = (0, None);
+    p.board = (1..=7).map(|n| unit(&rules, "BG_BIG", n)).collect();
+    p.hand = vec![unit(&rules, "BG_BIG", 8)];
+    assert_eq!(bot.act(&rules, &p, &mate), None);
+}
+#[test]
+fn quick_players_aim_only_what_can_be_aimed() {
+    let rules = Rules::new(&catalog());
+    let mate = player();
+    let mut p = player();
+    (p.gold, p.upgrade) = (0, None);
+    p.board = vec![unit(&rules, "BG_BLANK", 1), unit(&rules, "BG_MECH", 2)];
+    // Its text names no target, so there is none.
+    p.hand = vec![unit(&rules, "BG_RALLY", 3)];
+    let mut bot = Greedy::new(1);
+    assert_eq!(bot.act(&rules, &p, &mate), Some(Act::Play(3, 0, 3)));
+    p.hand = vec![unit(&rules, "BG_GREET", 3)];
+    let step = bot.act(&rules, &p, &mate);
+    assert!(matches!(step, Some(Act::Play(3, 1 | 2, 3))), "{step:?}");
+    // A Magnetic minion still helps a full board: it joins the only Mech.
+    p.board = (1..=7).map(|n| unit(&rules, "BG_RALLY", n)).collect();
+    p.board[3] = unit(&rules, "BG_MECH", 4);
+    p.hand = vec![unit(&rules, "BG_BOLT", 8)];
+    let join = bot.act(&rules, &p, &mate).unwrap();
+    assert_eq!(join, Act::Play(8, 0, 4));
+    act(&rules, &mut p, join).unwrap();
+    assert_eq!((p.board.len(), stats(&p.board[3])), (7, (3, 6)));
+}
+#[test]
+fn quick_players_discard_and_save_stats_for_a_purchase() {
+    let mut cat = catalog();
+    for d in [
+        def(
+            "BG_BANKER",
+            "Banker",
+            "MINION",
+            2,
+            2,
+            "<b>Activate (0):</b> Discard a card to give your minions +4/+4.",
+        ),
+        def(
+            "BG_SLAB",
+            "Slab",
+            "MINION",
+            2,
+            2,
+            "<b>Activate (0):</b> Give the next minion you buy this turn +9/+9 and double its stats.",
+        ),
+    ] {
+        cat.cards.insert(d.card_id.clone(), d);
+    }
+    let rules = Rules::new(&cat);
+    for key in ["BG_BANKER", "BG_SLAB"] {
+        assert!(rules.get(rules.id(key).unwrap()).script.gaps.is_empty());
+    }
+    let mate = player();
+    let mut bot = Greedy::new(1);
+    let mut p = player();
+    (p.gold, p.upgrade) = (0, None);
+    p.board = (1..=6).map(|n| unit(&rules, "BG_RALLY", n)).collect();
+    p.board.push(unit(&rules, "BG_BANKER", 7));
+    p.hand = vec![unit(&rules, "BG_ODD", 8)];
+    assert_eq!(bot.act(&rules, &p, &mate), Some(Act::Activate(7, 8)));
+    // First the stats, then the minion that gets them.
+    p.board = vec![unit(&rules, "BG_SLAB", 7)];
+    (p.gold, p.hand) = (3, vec![]);
+    p.shop = vec![unit(&rules, "BG_BLANK", 9)];
+    let step = bot.act(&rules, &p, &mate).unwrap();
+    assert_eq!(step, Act::Activate(7, 0));
+    act(&rules, &mut p, step).unwrap();
+    assert_eq!(bot.act(&rules, &p, &mate), Some(Act::Buy(9)));
+}
+#[test]
+fn quick_players_spend_their_last_gold_late() {
+    let rules = Rules::new(&catalog());
+    let mate = player();
+    let mut p = player();
+    (p.gold, p.upgrade, p.turn) = (1, None, 7);
+    let mut bot = Greedy::new(1);
+    assert_eq!(bot.act(&rules, &p, &mate), None);
+    p.turn = 8;
+    assert_eq!(bot.act(&rules, &p, &mate), Some(Act::Roll));
+}
+#[test]
 fn planners_finish_games_and_repeat_them() {
     let cat = catalog();
     let rules = Rules::new(&cat);

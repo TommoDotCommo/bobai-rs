@@ -42,6 +42,10 @@ pub trait Chance {
     fn pick(&mut self, n: usize) -> usize;
     /// Picks a card that arrives at `place`.
     fn card(&mut self, options: &[Id], place: Place) -> Option<Id>;
+    /// Whether a Magnetic minion put before a Mech joins it. A recording does not tell.
+    fn joins(&mut self) -> bool {
+        self.pick(2) == 0
+    }
 }
 pub struct Engine<'a> {
     pub rules: &'a Rules,
@@ -613,21 +617,7 @@ impl<'a> Engine<'a> {
                 all.extend(spells.map(|x| x.0));
                 all
             }
-            Draw::Named(word) => rules
-                .cards
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| {
-                    if word == "Invocation" {
-                        c.name.starts_with("Invocation of ")
-                    } else if word == "Bounty" {
-                        c.pool && c.name.ends_with(" Bounty")
-                    } else {
-                        c.minion() && c.name.ends_with(word) && c.twin.is_some() && !c.golden
-                    }
-                })
-                .map(|(n, _)| n as Id)
-                .collect(),
+            Draw::Named(word) => rules.worded(word),
         }
     }
 
@@ -892,7 +882,7 @@ impl<'a> Engine<'a> {
             }
             let host = (self.tribes(host) & to != 0).then_some(host.uid);
             if let Some(host) = host
-                && (self.p.counting || self.p.board.len() >= BOARD || self.chance.pick(2) == 0)
+                && (self.p.counting || self.p.board.len() >= BOARD || self.chance.joins())
             {
                 self.p.hand.remove(n);
                 self.attach(&u, host);

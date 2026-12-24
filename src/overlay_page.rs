@@ -101,7 +101,7 @@ impl Desk {
                     (
                         &mut s.second,
                         "Second opinion",
-                        "Plays two turns ahead and names a stronger move. Duos only",
+                        "Plays ahead and names a stronger move. Duos only",
                     ),
                     (
                         &mut s.compact,
